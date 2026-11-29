@@ -1,24 +1,56 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Store,
+  AlertCircle,
   Check,
-  Trash2,
+  CheckCircle2,
+  Copy,
+  Plus,
+  Receipt,
   Save,
   ShieldCheck,
-  Receipt,
-  AlertCircle,
-  Plus,
-  CheckCircle2,
+  Store,
+  Trash2,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
+import { resolveStoreCheckoutOptions, toBanglaDigits } from '../lib/checkoutFlow';
+import { copyTextToClipboard } from '../lib/connectors';
+import { formatBanglaDateTime, formatBdt } from '../lib/money';
+import { DEFAULT_STORE_ACCENT, type PaySessionDoc } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
 import { XadikConnectorStatusLine } from './XadikConnectorStatusLine';
-import { formatBanglaDateTime } from '../lib/money';
-import { DEFAULT_STORE_ACCENT } from '../types/payment';
 
 interface SuperAdminPlatformStoreTabProps {
   onOpenConnectors?: () => void;
+}
+
+function sessionStatusPill(status: PaySessionDoc['status']): {
+  label: string;
+  className: string;
+} {
+  switch (status) {
+    case 'paid':
+      return {
+        label: 'পরিশোধিত',
+        className: 'bg-emerald-50 border-emerald-200 text-emerald-800',
+      };
+    case 'waiting':
+      return {
+        label: 'অপেক্ষমান',
+        className: 'bg-amber-50 border-amber-200 text-amber-800',
+      };
+    case 'expired':
+      return {
+        label: 'মেয়াদোত্তীর্ণ',
+        className: 'bg-slate-100 border-slate-200 text-slate-700',
+      };
+    case 'cancelled':
+    case 'failed':
+      return {
+        label: status === 'cancelled' ? 'বাতিল' : 'ব্যর্থ',
+        className: 'bg-rose-50 border-rose-200 text-rose-800',
+      };
+  }
 }
 
 export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProps> = ({
@@ -39,32 +71,53 @@ export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProp
   const isSuperAdmin = Boolean(account?.isSuperAdmin);
 
   const [selectedExistingId, setSelectedExistingId] = useState('');
-  const [newStoreName, setNewStoreName] = useState('প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর');
+  const [newStoreName, setNewStoreName] = useState('PayVerify Subscription');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [copiedStoreId, setCopiedStoreId] = useState(false);
 
   // Editable store settings state when subscriptionStoreId is active
   const [nameInput, setNameInput] = useState('');
   const [uniquePaisa, setUniquePaisa] = useState(false);
   const [sessionMinutes, setSessionMinutes] = useState(15);
+  const [webhookUrlInput, setWebhookUrlInput] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [accentColor, setAccentColor] = useState(DEFAULT_STORE_ACCENT);
   const [savingGeneral, setSavingGeneral] = useState(false);
+  const [generalSavedAt, setGeneralSavedAt] = useState<number | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
 
   const subStoreId = platformConfig.subscriptionStoreId;
-  const subStore = allStores.find((s) => s.id === subStoreId) || null;
+  const subStore = useMemo(
+    () => (subStoreId ? allStores.find((s) => s.id === subStoreId) || null : null),
+    [allStores, subStoreId]
+  );
 
   useEffect(() => {
     if (subStore) {
       setNameInput(subStore.name);
       setUniquePaisa(subStore.uniquePaisa);
       setSessionMinutes(subStore.sessionMinutes);
-      setLogoUrl(subStore.logoUrl);
+      setWebhookUrlInput(subStore.webhookUrl || '');
+      setLogoUrl(subStore.logoUrl || '');
       setAccentColor(subStore.accentColor || DEFAULT_STORE_ACCENT);
     }
   }, [subStore]);
+
+  const activeCheckoutOptions = useMemo(() => {
+    if (!subStore) return [];
+    return resolveStoreCheckoutOptions({
+      numberEnabled: subStore.numberEnabled,
+      numbers: subStore.numbers,
+      paymentAccounts: subStore.paymentAccounts,
+    });
+  }, [subStore]);
+
+  const activeNumbersCount = useMemo(
+    () => activeCheckoutOptions.reduce((sum, opt) => sum + (opt.accountCount || 0), 0),
+    [activeCheckoutOptions]
+  );
 
   if (!isSuperAdmin) {
     return (
@@ -73,6 +126,15 @@ export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProp
       </div>
     );
   }
+
+  const handleCopyStoreId = async () => {
+    if (!subStore) return;
+    const ok = await copyTextToClipboard(subStore.id);
+    if (ok) {
+      setCopiedStoreId(true);
+      window.setTimeout(() => setCopiedStoreId(false), 2000);
+    }
+  };
 
   const handleLinkExisting = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,11 +148,11 @@ export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProp
     try {
       await adminSavePlatformSettings(
         { subscriptionStoreId: selectedExistingId },
-        'বিদ্যমান স্টোর প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর হিসেবে সেট করা হয়েছে'
+        'বিদ্যমান স্টোর প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর হিসেবে সেট করা হয়েছে'
       );
-      setSuccess('প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর সফলভাবে যুক্ত হয়েছে।');
+      setSuccess('প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর সফলভাবে নির্ধারণ করা হয়েছে।');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'স্টোর লিংক করা যায়নি।');
+      setError(err instanceof Error ? err.message : 'স্টোর নির্ধারণ করা যায়নি।');
     } finally {
       setBusy(false);
     }
@@ -110,11 +172,11 @@ export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProp
       const { store } = await createStore(trimmed);
       await adminSavePlatformSettings(
         { subscriptionStoreId: store.id },
-        'নতুন প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর তৈরি ও সেট করা হয়েছে'
+        'নতুন প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর তৈরি ও সেট করা হয়েছে'
       );
-      setSuccess('নতুন প্ল্যাটফর্ম স্টোর তৈরি এবং সফলভাবে সেট করা হয়েছে।');
+      setSuccess('নতুন প্ল্যাটফর্ম স্টোর তৈরি করে সাবস্ক্রিপশন স্টোর হিসেবে চালু করা হয়েছে।');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'স্টোর তৈরি করা যায়নি।');
+      setError(err instanceof Error ? err.message : 'স্টোর তৈরি করা যায়নি।');
     } finally {
       setBusy(false);
     }
@@ -128,11 +190,11 @@ export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProp
     try {
       await adminSavePlatformSettings(
         { subscriptionStoreId: null },
-        'প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর আনলিংক করা হয়েছে'
+        'প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোর আনলিংক করা হয়েছে'
       );
-      setSuccess('প্ল্যাটফর্ম স্টোর সফলভাবে আনলিংক করা হয়েছে।');
+      setSuccess('প্ল্যাটফর্ম স্টোর সংযোগ সরানো হয়েছে।');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'আনলিংক করা যায়নি।');
+      setError(err instanceof Error ? err.message : 'আনলিংক করা যায়নি।');
     } finally {
       setBusy(false);
     }
@@ -151,308 +213,539 @@ export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProp
         sessionMinutes,
         logoUrl,
         accentColor,
-        webhookUrl: subStore.webhookUrl,
+        webhookUrl: webhookUrlInput,
       });
-      setSuccess('প্ল্যাটফর্ম স্টোরের তথ্য সফলভাবে সংরক্ষণ করা হয়েছে।');
+      setGeneralSavedAt(Date.now());
+      setSuccess('প্ল্যাটফর্ম স্টোরের সাধারণ সেটিংস সংরক্ষণ করা হয়েছে।');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি।');
+      setError(err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি।');
     } finally {
       setSavingGeneral(false);
     }
   };
 
-  // Recent subscription sessions associated with this store
   const storeSessions = allSessions.filter(
     (s) => subStoreId && (s.storeId === subStoreId || subscriptionPurchases.some((p) => p.sessionId === s.id))
   );
 
   return (
-    <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-gradient-to-r from-teal-900 to-indigo-900 rounded-3xl p-6 sm:p-8 text-white shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-        <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/20 border border-teal-400/30 text-teal-300 text-xs font-semibold">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            সুপার অ্যাডমিন প্ল্যাটফর্ম কন্ট্রোল
+    <div className="space-y-6" data-testid="super-admin-platform-store-tab">
+      {/* Top Overview Card (Clean, Single Card, Status Pills) */}
+      <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-800">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                সুপার অ্যাডমিন
+              </span>
+              {subStore ? (
+                <span
+                  data-testid="platform-store-status-pill"
+                  className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800"
+                >
+                  সক্রিয়
+                </span>
+              ) : (
+                <span
+                  data-testid="platform-store-status-pill"
+                  className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800"
+                >
+                  নির্ধারিত নয়
+                </span>
+              )}
+              {subStore && (
+                <span
+                  data-testid="platform-store-readiness-pill"
+                  className={`px-2.5 py-1 rounded-full border text-xs font-bold ${
+                    activeNumbersCount > 0
+                      ? 'bg-teal-50 border-teal-200 text-teal-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {activeNumbersCount > 0
+                    ? `চেকআউটে নম্বর চালু (${toBanglaDigits(String(activeNumbersCount))}টি)`
+                    : 'কোনো পেমেন্ট নম্বর চালু নেই'}
+                </span>
+              )}
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+              প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+              প্ল্যান বিক্রির টাকা যে স্টোরে জমা হবে, তার পেমেন্ট নম্বর, সাধারণ সেটিংস ও API সংযোগ এখান থেকেই সরাসরি পরিচালনা করুন।
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)</h1>
-          <p className="text-sm text-teal-100/80 max-w-2xl leading-relaxed">
-            যে স্টোরটি প্ল্যাটফর্মের প্ল্যান বিক্রি করে এবং প্ল্যাটফর্মের নিজের পেমেন্ট রিসিভ করে, তার নম্বর ও সেটিংস এখান থেকে সরাসরি পরিচালনা করুন। এখানে এডিট করা নম্বরই চেকআউটে গ্রাহকদের দেখানো হবে।
-          </p>
+
+          {subStore && (
+            <button
+              type="button"
+              onClick={() => setConfirmUnlink(true)}
+              disabled={busy}
+              data-testid="platform-store-unlink-btn"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 min-h-[42px]"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              স্টোর বদলান / আনলিংক
+            </button>
+          )}
         </div>
+
+        {/* Store Identity & Copyable Store ID Bar */}
         {subStore && (
-          <div className="flex items-center gap-3 bg-white/10 backdrop-blur-md px-4 py-3 rounded-2xl border border-white/20">
-            <div className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
-            <div>
-              <div className="text-xs text-teal-200">সক্রিয় প্ল্যাটফর্ম স্টোর</div>
-              <div className="text-sm font-bold truncate max-w-[200px]">{subStore.name}</div>
+          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-semibold text-slate-500">সক্রিয় স্টোর ও Store ID</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-slate-900">{subStore.name}</span>
+                <span className="text-slate-300">·</span>
+                <code
+                  data-testid="platform-store-id-text"
+                  className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 font-mono text-xs text-slate-800 break-all select-all"
+                >
+                  {subStore.id}
+                </code>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyStoreId()}
+              data-testid="copy-platform-store-id-btn"
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors shrink-0 min-h-[40px] ${
+                copiedStoreId
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              {copiedStoreId ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  কপি হয়েছে
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Store ID কপি করুন
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {confirmUnlink && (
+          <div
+            data-testid="platform-store-unlink-confirm"
+            className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5 text-sm text-amber-950"
+          >
+            <div className="font-bold">প্ল্যাটফর্ম স্টোর থেকে এই স্টোরটি সরাতে চান?</div>
+            <p className="text-xs text-amber-900 leading-relaxed">
+              স্টোরের কোনো তথ্য মুছে যাবে না, তবে নতুন সাবস্ক্রিপশন পেমেন্টের জন্য আবার একটি স্টোর নির্ধারণ করতে হবে।
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleUnlink()}
+                className="px-4 py-2 rounded-xl bg-amber-700 text-white text-xs font-bold hover:bg-amber-800 disabled:opacity-50 min-h-[40px]"
+              >
+                {busy ? 'সরানো হচ্ছে...' : 'হ্যাঁ, আনলিংক করুন'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmUnlink(false)}
+                className="px-4 py-2 rounded-xl border border-amber-300 bg-white text-amber-900 text-xs font-bold hover:bg-amber-100 min-h-[40px]"
+              >
+                বাতিল
+              </button>
             </div>
           </div>
         )}
-      </div>
+      </section>
 
       {error && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+        <div
+          data-testid="platform-store-error"
+          className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-start gap-2"
+        >
+          <AlertCircle className="w-4.5 h-4.5 text-rose-600 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
       )}
 
       {success && (
-        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+        <div
+          data-testid="platform-store-success"
+          className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 flex items-start gap-2"
+        >
+          <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0 mt-0.5" />
           <span>{success}</span>
         </div>
       )}
 
       {!subStoreId || !subStore ? (
-        /* Setup / Picker Card */
-        <div className="bg-white rounded-3xl border border-slate-200/80 p-8 shadow-xs space-y-8">
-          <div className="space-y-2">
-            <h2 className="text-lg font-bold text-slate-900">কোনো প্ল্যাটফর্ম স্টোর নির্ধারিত নেই</h2>
+        /* Setup / Picker Section */
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* Option 1: Pick Existing Store */}
+          <form
+            onSubmit={handleLinkExisting}
+            className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                ১
+              </span>
+              <h2 className="text-base font-bold text-slate-900">বিদ্যমান স্টোর নির্বাচন করুন</h2>
+            </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              প্ল্যাটফর্মের জন্য একটি নির্দিষ্ট স্টোর নির্ধারণ করতে হবে যা ব্যবহারকারীদের সাবস্ক্রিপশন পেমেন্ট গ্রহণ করবে। আপনি চাইলে আপনার বিদ্যমান কোনো স্টোর লিংক করতে পারেন অথবা নতুন একটি প্ল্যাটফর্ম স্টোর তৈরি করতে পারেন।
+              আগে থেকে তৈরি কোনো স্টোরকে সাবস্ক্রিপশন পেমেন্ট গ্রহণের জন্য নির্ধারণ করুন।
             </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            {/* Option A: Link Existing */}
-            <form onSubmit={handleLinkExisting} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
-              <div className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                <Store className="w-4 h-4 text-teal-700" />
-                বিদ্যমান স্টোর নির্বাচন করুন
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1.5">আপনার অ্যাকাউন্ট বা সিস্টেমের স্টোর তালিকা</label>
-                <select
-                  value={selectedExistingId}
-                  onChange={(e) => setSelectedExistingId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
-                >
-                  <option value="">-- স্টোর নির্বাচন করুন --</option>
-                  {allStores.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="submit"
-                disabled={busy || !selectedExistingId}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50 shadow-xs"
+            <div>
+              <label
+                htmlFor="existing-sub-store-select"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
               >
-                <Check className="w-4 h-4" />
-                এই স্টোরটি প্ল্যাটফর্ম স্টোর হিসেবে সেট করুন
-              </button>
-            </form>
-
-            {/* Option B: Create New */}
-            <form onSubmit={handleCreateNew} className="p-6 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-4">
-              <div className="font-bold text-sm text-indigo-950 flex items-center gap-2">
-                <Plus className="w-4 h-4 text-indigo-700" />
-                নতুন প্ল্যাটফর্ম স্টোর তৈরি করুন
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-indigo-900 mb-1.5">স্টোরের নাম</label>
-                <input
-                  type="text"
-                  required
-                  value={newStoreName}
-                  onChange={(e) => setNewStoreName(e.target.value)}
-                  placeholder="যেমন: PayVerify Subscription"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-indigo-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50 shadow-xs"
+                স্টোরের তালিকা
+              </label>
+              <select
+                id="existing-sub-store-select"
+                value={selectedExistingId}
+                onChange={(e) => setSelectedExistingId(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
               >
-                <Store className="w-4 h-4" />
-                স্টোর তৈরি করে প্ল্যাটফর্ম স্টোর সেট করুন
-              </button>
-            </form>
-          </div>
+                <option value="">-- স্টোর নির্বাচন করুন --</option>
+                {allStores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={busy || !selectedExistingId}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B3B36] disabled:opacity-50"
+            >
+              <Check className="w-4 h-4" />
+              এই স্টোর সেট করুন
+            </button>
+          </form>
+
+          {/* Option 2: Create New Store */}
+          <form
+            onSubmit={handleCreateNew}
+            className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                ২
+              </span>
+              <h2 className="text-base font-bold text-slate-900">নতুন প্ল্যাটফর্ম স্টোর তৈরি করুন</h2>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              সাবস্ক্রিপশনের জন্য একদম আলাদা নতুন একটি স্টোর খুলে সরাসরি চালু করুন।
+            </p>
+            <div>
+              <label
+                htmlFor="new-sub-store-name"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                নতুন স্টোরের নাম
+              </label>
+              <input
+                id="new-sub-store-name"
+                type="text"
+                required
+                value={newStoreName}
+                onChange={(e) => setNewStoreName(e.target.value)}
+                placeholder="যেমন: PayVerify Subscription"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" />
+              তৈরি করে সেট করুন
+            </button>
+          </form>
         </div>
       ) : (
-        /* Management View when subStore is active */
-        <div className="space-y-8">
-          {/* Unlink bar */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-teal-50 text-teal-700">
-                <Store className="w-5 h-5" />
+        <div className="space-y-6">
+          {/* ১. পেমেন্ট নম্বরসমূহ (বিকাশ / নগদ / রকেট / উপায়) */}
+          <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    ১
+                  </span>
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                    পেমেন্ট নম্বরসমূহ (বিকাশ / নগদ / রকেট / উপায়)
+                  </h2>
+                </div>
+                <p className="text-sm text-slate-600">
+                  এখানে যে নম্বর যোগ ও চালু করবেন, গ্রাহক প্ল্যান কেনার সময় সেই নম্বরেই টাকা পাঠাবেন।
+                </p>
               </div>
-              <div>
-                <div className="text-xs text-slate-500">সংযুক্ত প্ল্যাটফর্ম স্টোর আইডি</div>
-                <div className="font-mono text-sm font-bold text-slate-900">{subStore.id}</div>
-              </div>
-            </div>
-            <div>
-              <button
-                type="button"
-                onClick={() => setConfirmUnlink(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              <span
+                className={`px-2.5 py-1 rounded-full border text-xs font-bold shrink-0 ${
+                  activeNumbersCount > 0
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                প্ল্যাটফর্ম স্টোর পরিবর্তন / আনলিংক করুন
-              </button>
-            </div>
-          </div>
-
-          {confirmUnlink && (
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
-              <div className="font-bold">আপনি কি নিশ্চিত যে এই স্টোরটিকে প্ল্যাটফর্ম স্টোর থেকে সরাতে চান?</div>
-              <div className="text-slate-700">এর ফলে কোনো স্টোর ডেটা মুছে যাবে না, তবে প্ল্যাটফর্মের পেমেন্ট রিসিভ করার স্টোর সংযোগ বিচ্ছিন্ন হবে।</div>
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleUnlink}
-                  className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800"
-                >
-                  হ্যাঁ, আনলিংক করুন
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmUnlink(false)}
-                  className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 font-semibold hover:bg-amber-100"
-                >
-                  বাতিল
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Slim status line linking to the dedicated Super Admin Connectors tab */}
-          {onOpenConnectors && (
-            <XadikConnectorStatusLine
-              storeId={subStore.id}
-              onOpenConnector={onOpenConnectors}
-            />
-          )}
-
-          {/* 1. Payment Numbers & Methods Manager */}
-          <div className="bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-8 shadow-xs space-y-6">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-teal-700" />
-                পেমেন্ট নম্বরসমূহ (বিকাশ / নগদ / রকেট / উপায়)
-              </h2>
-              <span className="text-xs text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
-                এখানে পরিবর্তন করলে সরাসরি চেকআউটে আপডেট হবে
+                {activeNumbersCount > 0
+                  ? `${toBanglaDigits(String(activeNumbersCount))}টি নম্বর সক্রিয়`
+                  : 'নম্বর যোগ করা নেই'}
               </span>
             </div>
+
             <PaymentMethodsManager
               store={subStore}
               canEdit={true}
               onSaveMethods={async (accounts, enabled) => {
+                setError(null);
                 await saveStorePaymentMethods(subStore.id, accounts, enabled);
+                setSuccess('প্ল্যাটফর্ম স্টোরের পেমেন্ট নম্বর সফলভাবে আপডেট হয়েছে।');
               }}
             />
-          </div>
+          </section>
 
-          {/* 2. General Store Settings */}
-          <div className="bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-8 shadow-xs space-y-6">
-            <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <Store className="w-5 h-5 text-teal-700" />
-              স্টোর পরিচিতি ও সাধারণ সেটিংস
-            </h2>
+          {/* ২. সাধারণ স্টোর ও ওয়েববুক সেটিংস */}
+          <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  ২
+                </span>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                  সাধারণ স্টোর ও ওয়েববুক সেটিংস
+                </h2>
+              </div>
+              {generalSavedAt && (
+                <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+                  সর্বশেষ সেভ: {formatBanglaDateTime(generalSavedAt)}
+                </span>
+              )}
+            </div>
+
             <form onSubmit={handleSaveGeneral} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">স্টোরের নাম</label>
+                  <label
+                    htmlFor="platform-store-name-input"
+                    className="block text-xs font-bold text-slate-700 mb-1.5"
+                  >
+                    স্টোরের নাম
+                  </label>
                   <input
+                    id="platform-store-name-input"
                     type="text"
                     required
+                    maxLength={80}
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">সেশনের মেয়াদ (মিনিট)</label>
+                  <label
+                    htmlFor="platform-store-session-minutes"
+                    className="block text-xs font-bold text-slate-700 mb-1.5"
+                  >
+                    পেমেন্ট সেশনের মেয়াদ (মিনিট)
+                  </label>
                   <input
+                    id="platform-store-session-minutes"
                     type="number"
                     min={5}
                     max={120}
+                    required
                     value={sessionMinutes}
                     onChange={(e) => setSessionMinutes(Number(e.target.value) || 15)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="platform-store-webhook-url"
+                    className="block text-xs font-bold text-slate-700 mb-1.5"
+                  >
+                    Webhook URL (ঐচ্ছিক)
+                  </label>
+                  <input
+                    id="platform-store-webhook-url"
+                    type="url"
+                    value={webhookUrlInput}
+                    onChange={(e) => setWebhookUrlInput(e.target.value)}
+                    placeholder="https://your-service.example.com/api/payverify-webhook"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
               </div>
-              <div className="flex justify-end">
+
+              <div className="flex items-center justify-between gap-4 pt-3 border-t border-slate-100">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    ইউনিক পয়সা যোগ করুন (uniquePaisa)
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    একই সময়ে একাধিক পেমেন্ট আলাদা করতে সামান্য পয়সা যোগ হয়
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={uniquePaisa}
+                  aria-label="ইউনিক পয়সা চালু বা বন্ধ করুন"
+                  onClick={() => setUniquePaisa((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    uniquePaisa ? 'bg-teal-600' : 'bg-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      uniquePaisa ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex justify-end pt-2">
                 <button
                   type="submit"
                   disabled={savingGeneral}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50 shadow-xs"
+                  data-testid="save-platform-store-general-btn"
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B3B36] disabled:opacity-50 shadow-xs"
                 >
                   <Save className="w-4 h-4" />
-                  {savingGeneral ? 'সংরক্ষণ হচ্ছে...' : 'স্টোর তথ্য সংরক্ষণ করুন'}
+                  {savingGeneral ? 'সংরক্ষণ হচ্ছে...' : 'স্টোর সেটিংস সংরক্ষণ করুন'}
                 </button>
               </div>
             </form>
-          </div>
+          </section>
 
-          {/* 3. API Credential Card for Connected Apps (e.g. XADIK AI) — Worker v5.1 backed */}
-          <StoreApiCredentialCard
-            storeId={subStore.id}
-            canEdit={true}
-            isPlatformStore={true}
-          />
-
-          {/* 4. Recent Platform Subscription Sessions / Transactions */}
-          <div className="bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-8 shadow-xs space-y-4">
-            <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <Receipt className="w-5 h-5 text-teal-700" />
-              এই প্ল্যাটফর্ম স্টোরের সাম্প্রতিক লেনদেন সেশন ({storeSessions.length})
-            </h2>
-            {storeSessions.length === 0 ? (
-              <div className="text-xs text-slate-400 py-6 text-center">এখনো কোনো লেনদেন সেশন নেই।</div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
-                    <tr>
-                      <th className="px-4 py-3">সেশন আইডি / অর্ডার</th>
-                      <th className="px-4 py-3">পদ্ধতি</th>
-                      <th className="px-4 py-3">পরিমাণ</th>
-                      <th className="px-4 py-3">স্ট্যাটাস</th>
-                      <th className="px-4 py-3">TrxID</th>
-                      <th className="px-4 py-3">সময়</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono">
-                    {storeSessions.slice(0, 10).map((sess) => (
-                      <tr key={sess.id} className="hover:bg-slate-50/60">
-                        <td className="px-4 py-3 font-semibold text-slate-900">{sess.id.slice(0, 10)}...</td>
-                        <td className="px-4 py-3 uppercase">{sess.method}</td>
-                        <td className="px-4 py-3 font-bold text-slate-800">৳{(sess.amountPaisa / 100).toLocaleString('en-IN')}</td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`px-2 py-0.5 rounded font-semibold ${
-                              sess.status === 'paid'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : sess.status === 'waiting'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {sess.status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">{sess.trxId || '—'}</td>
-                        <td className="px-4 py-3 text-slate-500 text-[11px]">
-                          {formatBanglaDateTime(sess.createdAtMs || Date.now())}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+          {/* ৩. সংযুক্ত সার্ভিস ও API (Slim XADIK Billing link + API Credential card) */}
+          <div className="space-y-4">
+            {onOpenConnectors && (
+              <XadikConnectorStatusLine
+                storeId={subStore.id}
+                onOpenConnector={onOpenConnectors}
+              />
             )}
+
+            <StoreApiCredentialCard
+              storeId={subStore.id}
+              canEdit={true}
+              isPlatformStore={true}
+            />
           </div>
+
+          {/* ৪. সাম্প্রতিক সাবস্ক্রিপশন লেনদেন সেশন */}
+          <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-4.5 h-4.5 text-teal-700" />
+                <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                  সাম্প্রতিক সাবস্ক্রিপশন সেশন
+                </h2>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 tabular-nums">
+                {toBanglaDigits(String(storeSessions.length))}টি সেশন
+              </span>
+            </div>
+
+            {storeSessions.length === 0 ? (
+              <div className="py-8 px-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-sm text-slate-500">
+                এই প্ল্যাটফর্ম স্টোরে এখনো কোনো সাবস্ক্রিপশন সেশন তৈরি হয়নি।
+              </div>
+            ) : (
+              <>
+                {/* Mobile Card List */}
+                <div className="space-y-2.5 sm:hidden">
+                  {storeSessions.slice(0, 10).map((sess) => {
+                    const pill = sessionStatusPill(sess.status);
+                    return (
+                      <div
+                        key={sess.id}
+                        className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-sm text-slate-900 tabular-nums">
+                            {formatBdt(sess.amountPaisa)}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${pill.className}`}
+                          >
+                            {pill.label}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                          <span className="uppercase font-semibold">{sess.method}</span>
+                          <span className="font-mono">{sess.trxId || 'TrxID নেই'}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="font-mono truncate max-w-[160px]">{sess.id}</span>
+                          <span>{formatBanglaDateTime(sess.createdAtMs || Date.now())}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden sm:block overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="px-4 py-3 font-bold">সেশন আইডি</th>
+                        <th className="px-4 py-3 font-bold">মাধ্যম</th>
+                        <th className="px-4 py-3 font-bold">পরিমাণ</th>
+                        <th className="px-4 py-3 font-bold">অবস্থা</th>
+                        <th className="px-4 py-3 font-bold">TrxID</th>
+                        <th className="px-4 py-3 font-bold">সময়</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {storeSessions.slice(0, 10).map((sess) => {
+                        const pill = sessionStatusPill(sess.status);
+                        return (
+                          <tr key={sess.id} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3 font-mono font-semibold text-slate-900">
+                              {sess.id.slice(0, 14)}...
+                            </td>
+                            <td className="px-4 py-3 uppercase font-semibold text-slate-700">
+                              {sess.method}
+                            </td>
+                            <td className="px-4 py-3 font-bold text-slate-900 tabular-nums">
+                              {formatBdt(sess.amountPaisa)}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`inline-flex px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${pill.className}`}
+                              >
+                                {pill.label}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-slate-700">
+                              {sess.trxId || '—'}
+                            </td>
+                            <td className="px-4 py-3 text-slate-500">
+                              {formatBanglaDateTime(sess.createdAtMs || Date.now())}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
         </div>
       )}
     </div>

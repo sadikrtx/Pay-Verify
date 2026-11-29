@@ -2300,12 +2300,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       rawNumberEnabled: WalletEnabledMap
     ) => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
-      if (pausedStoreIds.has(storeId)) {
+      const isPlatformSubStoreAdmin = Boolean(
+        account.isSuperAdmin && platformConfig.subscriptionStoreId === storeId
+      );
+      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
       }
-      const target = accessibleStores.find((s) => s.id === storeId);
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = getStorePermissions(target || null, account);
-      if (!target || !perms.canEditSettings) {
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের পেমেন্ট মাধ্যম পরিবর্তন করার অনুমতি আপনার নেই।');
       }
 
@@ -2334,13 +2339,29 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           paymentAccounts: cleanedAccounts,
           numbers: syncedNumbers,
           numberEnabled: nextEnabled,
+          ...(isPlatformSubStoreAdmin
+            ? {
+                uniquePaisa: Boolean(target.uniquePaisa),
+                sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(target.sessionMinutes) || 15))),
+                webhookUrl: target.webhookUrl || '',
+                webhookSecretSet: Boolean(target.webhookSecretSet),
+              }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
-    [activeUser, account, accessibleStores, pausedStoreIds, isAutoTest]
+    [
+      activeUser,
+      account,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+    ]
   );
 
   const saveStoreSettings = useCallback(
@@ -2359,12 +2380,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     ) => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
-      if (pausedStoreIds.has(storeId)) {
+      const isPlatformSubStoreAdmin = Boolean(
+        account.isSuperAdmin && platformConfig.subscriptionStoreId === storeId
+      );
+      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
       }
-      const target = accessibleStores.find((s) => s.id === storeId);
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = getStorePermissions(target || null, account);
-      if (!target || !perms.canEditSettings) {
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
       }
 
@@ -2441,7 +2467,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
-    [activeUser, account, accessibleStores, pausedStoreIds, isAutoTest]
+    [
+      activeUser,
+      account,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+    ]
   );
 
   const savePaymentPageSettings = useCallback(
@@ -2457,12 +2491,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     ) => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
-      if (pausedStoreIds.has(storeId)) {
+      const isPlatformSubStoreAdmin = Boolean(
+        account.isSuperAdmin && platformConfig.subscriptionStoreId === storeId
+      );
+      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
       }
-      const target = accessibleStores.find((s) => s.id === storeId);
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = getStorePermissions(target || null, account);
-      if (!target || !perms.canEditSettings) {
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের পেমেন্ট পেজ সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
       }
 
@@ -2600,7 +2639,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // Non-blocking audit write
       }
     },
-    [activeUser, account, accessibleStores, pausedStoreIds, isAutoTest]
+    [
+      activeUser,
+      account,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+    ]
   );
 
   const rotateStoreKey = useCallback(
@@ -3818,8 +3865,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const provider: ChatWidgetProvider =
         input.provider === 'xadik' || input.provider === 'custom' ? input.provider : 'none';
       const trimmedCode = provider === 'none' ? '' : String(input.embedCode || '').trim();
-      if (provider !== 'none' && !trimmedCode) {
-        throw new Error('Embed code খালি রাখা যাবে না।');
+      if (provider === 'custom' && !trimmedCode) {
+        throw new Error('অন্য সার্ভিস নির্বাচন করলে Embed code খালি রাখা যাবে না।');
       }
       if (trimmedCode.length > 12_000) {
         throw new Error('Embed code সর্বোচ্চ ১২,০০০ অক্ষরের মধ্যে হতে হবে।');
@@ -3832,7 +3879,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const note =
         provider === 'none'
           ? 'পাবলিক সাইটের Chat Widget বন্ধ করা হয়েছে'
-          : `পাবলিক সাইটের Chat Widget আপডেট (${provider === 'xadik' ? 'XADIK AI' : 'কাস্টম সার্ভিস'})`;
+          : provider === 'xadik' && !trimmedCode
+            ? 'পাবলিক সাইটের Chat Widget: PayVerify সহায়ক (বিল্ট-ইন) চালু করা হয়েছে'
+            : `পাবলিক সাইটের Chat Widget আপডেট (${provider === 'xadik' ? 'PayVerify সহায়ক' : 'কাস্টম সার্ভিস'})`;
       await adminSavePlatformSettings({ chatWidget: nextWidget }, note);
     },
     [account?.isSuperAdmin, adminSavePlatformSettings]

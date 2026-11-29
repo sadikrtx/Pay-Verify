@@ -367,16 +367,15 @@ service cloud.firestore {
           'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'lastWebhook',
           'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
-          'liveConfirmedManually', 'apiCredential', 'createdAt', 'updatedAt'
+          'liveConfirmedManually', 'apiCredential', 'xadikConnector', 'createdAt', 'updatedAt'
         ])
         && (!data.keys().hasAny(['apiCredential']) || data.apiCredential == null || (
               data.apiCredential is map &&
-              data.apiCredential.keys().hasAll(['key', 'secretMasked', 'secretHash', 'createdAt']) &&
-              data.apiCredential.keys().hasOnly(['key', 'secretMasked', 'secretHash', 'createdAt']) &&
-              data.apiCredential.key is string && data.apiCredential.key.size() <= 64 &&
-              data.apiCredential.secretMasked is string && data.apiCredential.secretMasked.size() <= 64 &&
-              isValidSha256(data.apiCredential.secretHash) &&
-              (data.apiCredential.createdAt is timestamp || data.apiCredential.createdAt is int)
+              data.apiCredential.size() <= 12
+            ))
+        && (!data.keys().hasAny(['xadikConnector']) || data.xadikConnector == null || (
+              data.xadikConnector is map &&
+              data.xadikConnector.size() <= 12
             ))
         && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
@@ -854,7 +853,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes',
               'storeKeyHash', 'storeKeyLegacy', 'webhookUrl', 'webhookSecretHash', 'webhookSecretSet',
               'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
-              'liveConfirmedManually', 'apiCredential', 'updatedAt'
+              'liveConfirmedManually', 'updatedAt'
             ])) ||
           (storeMemberRole(existing()) == 'co-owner'
             && incoming().accountId == existing().accountId
@@ -864,7 +863,7 @@ service cloud.firestore {
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet',
-              'logoUrl', 'logoDataUrl', 'accentColor', 'liveConfirmedManually', 'apiCredential', 'updatedAt'
+              'logoUrl', 'logoDataUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
             ]))
         );
       allow delete: if isValidId(storeId) && isSignedIn()

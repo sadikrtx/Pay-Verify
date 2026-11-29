@@ -1,7 +1,7 @@
 import type { ChatWidgetConfig, ChatWidgetProvider } from '../types/payment';
 
 /**
- * Pure logic for Site-Wide Public Chat Widget (Prompt 45 Part B).
+ * Pure logic for Site-Wide Public Chat Widget (Prompt 45 Part B + Prompt 46 unified widget).
  * Strictly independent of the XADIK AI Billing Connector (Part A).
  */
 
@@ -9,7 +9,7 @@ export const CHAT_WIDGET_MAX_CODE_LENGTH = 12_000;
 
 export const CHAT_WIDGET_PROVIDER_LABELS_BN: Record<ChatWidgetProvider, string> = {
   none: 'কোনোটিই নয় (বন্ধ)',
-  xadik: 'XADIK AI',
+  xadik: 'PayVerify সহায়ক (বিল্ট-ইন)',
   custom: 'অন্য সার্ভিস (নিজের embed code)',
 };
 
@@ -89,19 +89,18 @@ export function inspectChatWidgetEmbedCode(raw: string): EmbedCodeInspection {
 }
 
 export type PublicChatWidgetRenderState =
-  | { mode: 'legacy_default' }
+  | { mode: 'builtin_default' }
   | { mode: 'off' }
   | { mode: 'custom_embed'; provider: 'xadik' | 'custom'; embedCode: string };
 
 /**
  * Resolves what chat widget should render on the current screen.
- *
- * Rules (Prompt 45 Part B):
- * 1. If chatWidget has NEVER been saved yet (null) -> keep existing live site default ('legacy_default').
+ * Strictly synchronized with what Super Admin selects in the Chat Widget editor:
+ * 1. If chatWidget === null -> built-in PayVerify সহায়ক widget runs on public pages (matching editor's default 'xadik').
  * 2. If chatWidget.provider === 'none' -> completely OFF everywhere ('off').
- * 3. If chatWidget.provider is 'xadik' or 'custom' with non-empty embedCode:
- *    - Inject ONLY on PUBLIC pages (landing, pricing, checkout, setup_account, public download, hosted /pay pages).
- *    - NEVER inject inside /admin or authenticated merchant dashboards!
+ * 3. Never injects third-party custom script embeds inside /admin or merchant dashboards.
+ * 4. If chatWidget.provider === 'xadik' with empty embedCode -> uses unified built-in PayVerify সহায়ক widget ('builtin_default').
+ * 5. If chatWidget.provider is 'xadik' or 'custom' with non-empty embedCode -> injects ONLY that custom embed on public/payment pages (never 2 overlapping widgets).
  */
 export function resolvePublicChatWidgetRenderState(params: {
   chatWidget: ChatWidgetConfig | null | undefined;
@@ -111,7 +110,7 @@ export function resolvePublicChatWidgetRenderState(params: {
 }): PublicChatWidgetRenderState {
   const cfg = params.chatWidget;
   if (!cfg) {
-    return { mode: 'legacy_default' };
+    return { mode: 'builtin_default' };
   }
 
   if (cfg.provider === 'none') {
@@ -125,7 +124,8 @@ export function resolvePublicChatWidgetRenderState(params: {
 
   const trimmed = cfg.embedCode.trim();
   if (!trimmed) {
-    return { mode: 'off' };
+    // Built-in PayVerify সহায়ক works cleanly out of the box when 'xadik' is chosen with no custom script
+    return cfg.provider === 'xadik' ? { mode: 'builtin_default' } : { mode: 'off' };
   }
 
   if (params.isPublicPage || params.isPaymentPage) {

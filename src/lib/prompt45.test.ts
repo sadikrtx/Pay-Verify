@@ -209,7 +209,7 @@ test('Prompt 45 Part B: Embed code inspection detects <script> tags, warns on pl
 });
 
 test('Prompt 45 Independence Matrix: Chat Widget works strictly independently of XADIK billing connector and NEVER loads in /admin or dashboard', () => {
-  // 1. Never saved yet (chatWidget: null) -> preserves existing live site default
+  // 1. Never saved yet (chatWidget: null) -> runs unified built-in PayVerify সহায়ক widget (synced with editor default)
   assert.deepEqual(
     resolvePublicChatWidgetRenderState({
       chatWidget: null,
@@ -217,7 +217,18 @@ test('Prompt 45 Independence Matrix: Chat Widget works strictly independently of
       isPaymentPage: false,
       isDashboardOrAdmin: false,
     }),
-    { mode: 'legacy_default' }
+    { mode: 'builtin_default' }
+  );
+
+  // 1b. Explicitly saved built-in PayVerify সহায়ক (xadik with empty embedCode) -> runs unified built-in widget
+  assert.deepEqual(
+    resolvePublicChatWidgetRenderState({
+      chatWidget: { provider: 'xadik', embedCode: '', updatedAtMs: 1_764_380_000_000 },
+      isPublicPage: true,
+      isPaymentPage: false,
+      isDashboardOrAdmin: false,
+    }),
+    { mode: 'builtin_default' }
   );
 
   // 2. Widget OFF ('none') -> OFF everywhere, completely unaffected even if XADIK billing is connected

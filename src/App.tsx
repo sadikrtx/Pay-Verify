@@ -275,7 +275,11 @@ const DashboardShell: React.FC = () => {
   });
 
   const renderSupportWidget = (hasMobileStickyBar = false) => {
-    if (chatWidgetRenderState.mode === 'off') {
+    const isOffEverywhere = platformConfig.chatWidget?.provider === 'none';
+    if (isOffEverywhere) {
+      return null;
+    }
+    if (chatWidgetRenderState.mode === 'off' && !isDashboardOrAdminScreen) {
       return null;
     }
     if (chatWidgetRenderState.mode === 'custom_embed') {

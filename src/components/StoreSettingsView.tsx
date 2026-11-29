@@ -11,6 +11,7 @@ import {
   Palette,
   RefreshCw,
   Save,
+  Store,
   Trash2,
   UserPlus,
   Users,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
+import { copyTextToClipboard } from '../lib/connectors';
 import { generateWebhookSecret } from '../lib/crypto';
 import { formatBanglaDateTime, parseTimestampMs } from '../lib/money';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
@@ -65,6 +67,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookSecretInput, setWebhookSecretInput] = useState('');
   const [showWebhookSecret, setShowWebhookSecret] = useState(false);
+  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
   const [confirmReplaceSecret, setConfirmReplaceSecret] = useState(false);
 
@@ -76,6 +79,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   const [rotating, setRotating] = useState(false);
   const [newStoreKey, setNewStoreKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedStoreId, setCopiedStoreId] = useState(false);
 
   // Team Member Form
   const [memberEmail, setMemberEmail] = useState('');
@@ -97,6 +101,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
     setWebhookUrl(selectedStore.webhookUrl);
     setWebhookSecretInput('');
     setShowWebhookSecret(false);
+    setCopiedWebhookUrl(false);
     setCopiedWebhookSecret(false);
     setConfirmReplaceSecret(false);
     setError(null);
@@ -105,9 +110,9 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
 
   if (!selectedStore) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-5 max-w-4xl">
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">স্টোর সেটিংস</h1>
-        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-600">
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-10 text-center text-[15px] leading-relaxed text-slate-700 shadow-xs">
           প্রথমে একটি স্টোর নির্বাচন করুন অথবা নতুন স্টোর তৈরি করুন।
         </div>
       </div>
@@ -161,30 +166,22 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
     applyFreshGeneratedSecret();
   };
 
+  const handleCopyWebhookUrl = async () => {
+    const cleanUrl = webhookUrl.trim();
+    if (!cleanUrl) return;
+    const ok = await copyTextToClipboard(cleanUrl);
+    if (ok) {
+      setCopiedWebhookUrl(true);
+      window.setTimeout(() => setCopiedWebhookUrl(false), 2000);
+    }
+  };
+
   const handleCopyWebhookSecret = async () => {
     if (!webhookSecretInput) return;
-    try {
-      await navigator.clipboard.writeText(webhookSecretInput);
+    const ok = await copyTextToClipboard(webhookSecretInput);
+    if (ok) {
       setCopiedWebhookSecret(true);
       window.setTimeout(() => setCopiedWebhookSecret(false), 2000);
-    } catch {
-      try {
-        const el = document.createElement('textarea');
-        el.value = webhookSecretInput;
-        el.setAttribute('readonly', '');
-        el.style.position = 'fixed';
-        el.style.opacity = '0';
-        document.body.appendChild(el);
-        el.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(el);
-        if (ok) {
-          setCopiedWebhookSecret(true);
-          window.setTimeout(() => setCopiedWebhookSecret(false), 2000);
-        }
-      } catch {
-        // Ignore clipboard unavailability
-      }
     }
   };
 
@@ -210,12 +207,10 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
 
   const handleCopyKey = async () => {
     if (!newStoreKey) return;
-    try {
-      await navigator.clipboard.writeText(newStoreKey);
+    const ok = await copyTextToClipboard(newStoreKey);
+    if (ok) {
       setCopiedKey(true);
       window.setTimeout(() => setCopiedKey(false), 2000);
-    } catch {
-      // Ignore
     }
   };
 
@@ -273,52 +268,122 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
     <div className="space-y-6 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">স্টোর সেটিংস</h1>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {selectedStoreIsPaused && (
-            <span className="px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900">
+            <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-300 text-sm font-semibold text-amber-900">
               প্ল্যান লিমিটের বাইরে — পজ
             </span>
           )}
-          <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700">
+          <span className="px-3 py-1 rounded-full bg-white border border-slate-200 text-sm font-semibold text-slate-800">
             আপনার ভূমিকা: {selectedStorePermissions.roleLabelBn}
           </span>
         </div>
       </div>
 
       {selectedStoreIsPaused && (
-        <div className="flex items-start gap-2.5 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-          <span>
+        <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
+          <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+          <span className="break-words">
             <strong>প্ল্যান লিমিটের বাইরে — পজ:</strong> আপনার বর্তমান প্ল্যানের স্টোর সীমার বাইরে থাকায় এই স্টোরটি শুধু পড়ার জন্য পজ করা আছে। প্ল্যান আপগ্রেড বা লিমিট বাড়ালে এটি স্বয়ংক্রিয়ভাবে পুনরায় চালু হবে।
           </span>
         </div>
       )}
 
       {!selectedStoreIsPaused && !selectedStorePermissions.canEditSettings && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
           এই স্টোরে আপনার ভূমিকা ({selectedStorePermissions.roleLabelBn}) হওয়ায় সেটিংস পরিবর্তন করা যাবে না।
         </div>
       )}
 
       {error && (
-        <div className="flex items-center gap-2 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="flex items-start gap-2.5 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-[15px] leading-relaxed text-rose-800">
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-600" />
+          <span className="break-words">{error}</span>
         </div>
       )}
 
       {savedNotice && (
-        <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+        <div className="flex items-center gap-2.5 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-[15px] leading-relaxed font-medium text-emerald-900">
+          <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600" />
           <span>স্টোর সেটিংস সংরক্ষিত হয়েছে।</span>
         </div>
       )}
 
+      {/* স্টোর পরিচিতি ও Store ID কপি কার্ড */}
+      <div
+        data-testid="store-settings-id-card"
+        className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
+            <Store className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-base sm:text-lg font-bold text-slate-900 break-words">
+                {selectedStore.name}
+              </span>
+              <span
+                className={`px-3 py-0.5 rounded-full border text-sm font-semibold ${
+                  selectedStoreIsPaused
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
+              >
+                {selectedStoreIsPaused ? 'পজ করা' : 'সক্রিয়'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[15px] font-semibold text-slate-700">Store ID:</span>
+              <code
+                data-testid="store-settings-store-id"
+                className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-mono text-sm text-slate-900 break-all select-all"
+              >
+                {selectedStore.id}
+              </code>
+            </div>
+            <p className="text-[15px] leading-relaxed text-slate-700 break-words">
+              API ডকুমেন্টেশন বা XADIK AI-এর মতো এক্সটার্নাল অ্যাপে এই স্টোর যুক্ত করতে Store ID-টি কপি করুন।
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-testid="copy-store-id-btn"
+          onClick={() => {
+            void copyTextToClipboard(selectedStore.id).then((ok) => {
+              if (ok) {
+                setCopiedStoreId(true);
+                window.setTimeout(() => setCopiedStoreId(false), 2000);
+              }
+            });
+          }}
+          className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors shrink-0 min-h-[44px] ${
+            copiedStoreId
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+              : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+          }`}
+        >
+          {copiedStoreId ? (
+            <>
+              <Check className="w-4 h-4 text-emerald-600" />
+              কপি হয়েছে
+            </>
+          ) : (
+            <>
+              <Copy className="w-4 h-4" />
+              Store ID কপি করুন
+            </>
+          )}
+        </button>
+      </div>
+
       {/* Unified Single-Source Payment Methods & Numbers (independent explicit save per number) */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900">রিসিভিং পেমেন্ট নম্বর ও মাধ্যম</h2>
-          <span className="text-xs text-slate-500">
+      <section className="space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+          <h2 className="text-lg font-bold text-slate-900">রিসিভিং পেমেন্ট নম্বর ও মাধ্যম</h2>
+          <span className="text-sm leading-relaxed text-slate-700">
             পেমেন্ট পেজ সেটিংস এবং স্টোর সেটিংস একই তালিকা ব্যবহার করে
           </span>
         </div>
@@ -336,15 +401,17 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
 
       <form onSubmit={handleSave} className="space-y-6">
         {/* Store General + Payment Page Branding */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-5">
-          <div className="flex items-center gap-2">
-            <Palette className="w-4 h-4 text-teal-700" />
-            <h2 className="text-base font-bold text-slate-900">স্টোর তথ্য ও পেমেন্ট পেজ ব্র্যান্ডিং</h2>
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+          <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
+              <Palette className="w-4.5 h-4.5" />
+            </div>
+            <h2 className="text-lg font-bold text-slate-900">স্টোর তথ্য ও পেমেন্ট পেজ ব্র্যান্ডিং</h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
                 স্টোরের নাম
               </label>
               <input
@@ -354,12 +421,12 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 maxLength={80}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-[15px] text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
                 সেশনের মেয়াদ (মিনিট)
               </label>
               <input
@@ -370,12 +437,12 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 disabled={!canEdit}
                 value={sessionMinutes}
                 onChange={(e) => setSessionMinutes(Number(e.target.value))}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm tabular-nums text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-[15px] tabular-nums text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
                 লোগো URL (ঐচ্ছিক)
               </label>
               <input
@@ -384,12 +451,12 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 value={logoUrl}
                 onChange={(e) => setLogoUrl(e.target.value)}
                 placeholder="https://your-shop.com/logo.png"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
                 অ্যাকসেন্ট রঙ
               </label>
               <div className="flex items-center gap-2.5">
@@ -398,7 +465,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                   disabled={!canEdit}
                   value={accentColor}
                   onChange={(e) => setAccentColor(e.target.value)}
-                  className="w-11 h-10 rounded-lg border border-slate-200 p-1 bg-white cursor-pointer disabled:opacity-50"
+                  className="w-12 h-[46px] rounded-xl border border-slate-300 p-1 bg-white cursor-pointer disabled:opacity-50 shrink-0"
                 />
                 <input
                   type="text"
@@ -406,20 +473,20 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                   value={accentColor}
                   onChange={(e) => setAccentColor(e.target.value)}
                   maxLength={7}
-                  className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 disabled:bg-slate-50"
+                  className="flex-1 min-w-0 min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                 />
               </div>
             </div>
           </div>
 
           <div className="flex items-center justify-between gap-4 pt-4 border-t border-slate-100">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[15px] font-semibold text-slate-900 leading-snug">
                 ইউনিক পয়সা চালু করুন (uniquePaisa)
               </div>
-              <div className="text-xs text-slate-500 mt-0.5">
+              <p className="text-[15px] leading-relaxed text-slate-700 break-words">
                 একই সময়ে সমপরিমাণ অর্ডার আলাদা করতে সামান্য পয়সা যোগ হয়
-              </div>
+              </p>
             </div>
             <button
               type="button"
@@ -428,12 +495,12 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               aria-checked={uniquePaisa}
               aria-label="ইউনিক পয়সা চালু বা বন্ধ করুন"
               onClick={() => setUniquePaisa((v) => !v)}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
-                uniquePaisa ? 'bg-teal-600' : 'bg-slate-200'
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                uniquePaisa ? 'bg-[#0F766E]' : 'bg-slate-300'
               }`}
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-2xs transition-transform ${
                   uniquePaisa ? 'translate-x-6' : 'translate-x-1'
                 }`}
               />
@@ -441,55 +508,117 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Webhook URL & Secret (Re-auth gated on change) */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Webhook className="w-4 h-4 text-indigo-700" />
-              <h2 className="text-base font-bold text-slate-900">ওয়েববুক কনফিগারেশন</h2>
+        {/* Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা (আলাদা পরিষ্কার কার্ড) */}
+        <div
+          data-testid="webhook-config-card"
+          className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5"
+        >
+          {/* Header + Corner Generate Button + Adjacent Warning */}
+          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3.5 pb-4 border-b border-slate-100">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
+                <Webhook className="w-5 h-5" />
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 leading-snug break-words">
+                Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা
+              </h2>
             </div>
-            {selectedStore.webhookSecretSet && (
-              <span className="px-2.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
-                সিক্রেট: সেট করা আছে
-              </span>
-            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 lg:max-w-lg lg:justify-end">
+              <p className="text-sm leading-relaxed text-amber-950 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 break-words">
+                নতুন secret বানালে পুরনোটা মরে যাবে। নতুনটা সাথে সাথে connected app-এর (যেমন XADIK AI) connector-এও বসাতে হবে।
+              </p>
+              <button
+                type="button"
+                disabled={!canEdit}
+                data-testid="generate-webhook-secret-btn"
+                onClick={handleGenerateWebhookSecretClick}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 shrink-0 transition-colors"
+              >
+                <RefreshCw className="w-4 h-4 text-[#0F766E]" />
+                Generate
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-5">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Webhook URL
-              </label>
+          {/* Row 1: Webhook URL + Copy button */}
+          <div className="space-y-2">
+            <label
+              htmlFor="store-webhook-url-input"
+              className="block text-[15px] font-semibold text-slate-800"
+            >
+              Webhook URL
+            </label>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
               <input
+                id="store-webhook-url-input"
                 type="url"
                 disabled={!canEdit}
                 value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
+                onChange={(e) => {
+                  setWebhookUrl(e.target.value);
+                  if (copiedWebhookUrl) setCopiedWebhookUrl(false);
+                }}
                 placeholder="https://your-shop.com/api/payverify-webhook"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                className="flex-1 min-w-0 min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
               />
+              <button
+                type="button"
+                disabled={!webhookUrl.trim()}
+                data-testid="copy-webhook-url-btn"
+                onClick={() => void handleCopyWebhookUrl()}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors shrink-0 disabled:opacity-50 ${
+                  copiedWebhookUrl
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                {copiedWebhookUrl ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    কপি হয়েছে
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    Copy
+                  </>
+                )}
+              </button>
             </div>
+          </div>
 
-            <div className="lg:col-span-7">
+          {/* Row 2: Webhook Secret (শেষ ৪ অক্ষর + "সেট করা আছে" সবুজ pill) */}
+          <div className="space-y-2.5 pt-4 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="store-webhook-secret-input"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
+                className="text-[15px] font-semibold text-slate-800"
               >
-                Webhook Secret {selectedStore.webhookSecretSet ? '(নতুন দিতে লিখুন)' : ''}
+                Webhook Secret
               </label>
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                <div className="relative flex-1 min-w-[180px]">
-                  {selectedStore.webhookSecretSet && !webhookSecretInput ? (
-                    <div
-                      data-testid="webhook-secret-locked-preview"
-                      className="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono text-xs text-slate-700 flex items-center justify-between"
-                    >
-                      <span className="truncate">whsec_••••••••••••••••••••9042</span>
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/70 px-2 py-0.5 rounded shrink-0">
-                        লকড (সংরক্ষিত)
-                      </span>
-                    </div>
-                  ) : (
+              {selectedStore.webhookSecretSet && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-sm font-semibold text-emerald-800">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  সেট করা আছে
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                {selectedStore.webhookSecretSet && !webhookSecretInput ? (
+                  <div
+                    data-testid="webhook-secret-locked-preview"
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono text-sm sm:text-[15px] text-slate-900 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="break-all">whsec_••••••••••••••••••••9042</span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 font-sans text-xs font-semibold text-emerald-800 shrink-0">
+                      সেট করা আছে
+                    </span>
+                  </div>
+                ) : (
+                  <>
                     <input
                       id="store-webhook-secret-input"
                       data-testid="webhook-secret-input"
@@ -504,123 +633,116 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                       }}
                       placeholder={
                         selectedStore.webhookSecretSet
-                          ? 'নতুন সিক্রেট generate করতে Generate বোতাম চাপুন'
-                          : 'নতুন ওয়েববুক সিক্রেট লিখুন বা generate করুন'
+                          ? 'নতুন secret বানাতে উপরের Generate বোতাম চাপুন'
+                          : 'নতুন secret লিখুন বা উপরের Generate চাপুন'
                       }
-                      className="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      className="w-full min-h-[46px] pl-3.5 pr-11 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                     />
-                  )}
-                  <button
-                    type="button"
-                    disabled={!canEdit || (selectedStore.webhookSecretSet && !webhookSecretInput)}
-                    data-testid="toggle-webhook-secret-visibility-btn"
-                    onClick={() => setShowWebhookSecret((v) => !v)}
-                    aria-label={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
-                    title={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30"
-                  >
-                    {showWebhookSecret ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      disabled={!canEdit}
+                      data-testid="toggle-webhook-secret-visibility-btn"
+                      onClick={() => setShowWebhookSecret((v) => !v)}
+                      aria-label={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
+                      title={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-30"
+                    >
+                      {showWebhookSecret ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={!webhookSecretInput}
+                data-testid="copy-webhook-secret-btn"
+                onClick={() => void handleCopyWebhookSecret()}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors shrink-0 disabled:opacity-50 ${
+                  copiedWebhookSecret
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                {copiedWebhookSecret ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    কপি হয়েছে
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    Copy
+                  </>
+                )}
+              </button>
+            </div>
+
+            {confirmReplaceSecret && (
+              <div
+                data-testid="confirm-replace-webhook-secret"
+                className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950"
+              >
+                <span className="font-semibold">আগের secret বদলে যাবে</span>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={!canEdit}
-                    data-testid="generate-webhook-secret-btn"
-                    onClick={handleGenerateWebhookSecretClick}
-                    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                    data-testid="confirm-replace-webhook-secret-yes"
+                    onClick={applyFreshGeneratedSecret}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-700 text-white text-sm font-semibold hover:bg-amber-800 transition-colors"
                   >
-                    <RefreshCw className="w-3.5 h-3.5 text-indigo-700" />
-                    Generate
+                    বদলে দিন
                   </button>
                   <button
                     type="button"
-                    disabled={!webhookSecretInput}
-                    data-testid="copy-webhook-secret-btn"
-                    onClick={() => void handleCopyWebhookSecret()}
-                    className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-50 ${
-                      copiedWebhookSecret
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
+                    data-testid="confirm-replace-webhook-secret-cancel"
+                    onClick={() => setConfirmReplaceSecret(false)}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-amber-300 bg-white text-amber-900 text-sm font-semibold hover:bg-amber-100 transition-colors"
                   >
-                    {copiedWebhookSecret ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        কপি হয়েছে
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy
-                      </>
-                    )}
+                    বাতিল
                   </button>
                 </div>
               </div>
+            )}
 
-              {confirmReplaceSecret && (
-                <div
-                  data-testid="confirm-replace-webhook-secret"
-                  className="mt-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"
-                >
-                  <span className="font-medium">আগের secret বদলে যাবে</span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="confirm-replace-webhook-secret-yes"
-                      onClick={applyFreshGeneratedSecret}
-                      className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800"
-                    >
-                      বদলে দিন
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="confirm-replace-webhook-secret-cancel"
-                      onClick={() => setConfirmReplaceSecret(false)}
-                      className="px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-900 font-semibold hover:bg-amber-100"
-                    >
-                      বাতিল
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-                এই একই secret-টি connected app-এর (যেমন XADIK AI) Billing Settings-এও বসাতে হবে — দুই জায়গায় হুবহু এক না হলে webhook মিলবে না।
-              </p>
-            </div>
+            <p className="text-[15px] leading-relaxed text-slate-700 break-words">
+              এই secret দিয়ে পেমেন্টের খবরে সই করা হয়, যাতে অন্য কেউ ভুয়া খবর পাঠাতে না পারে। এটা API Secret থেকে আলাদা।
+            </p>
           </div>
 
-          <div className="pt-3 border-t border-slate-100">
-            <div className="text-xs font-semibold text-slate-600 mb-2">সর্বশেষ ওয়েববুক ফলাফল</div>
+          {/* Row 3: শেষ webhook-এর ফল */}
+          <div className="pt-4 border-t border-slate-100 space-y-2">
+            <div className="text-[15px] font-semibold text-slate-800">শেষ webhook-এর ফল</div>
             {!lastWebhook ? (
-              <div className="text-xs text-slate-400">এখনো কোনো ওয়েববুক পাঠানো হয়নি।</div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-[15px] leading-relaxed text-slate-700">
+                এখনো কোনো পেমেন্টের খবর (webhook) পাঠানো হয়নি।
+              </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-3 text-xs bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <div className="flex flex-wrap items-center gap-3 text-[15px] bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
                 <span
-                  className={`px-2 py-0.5 rounded font-semibold ${
+                  className={`px-3 py-0.5 rounded-full border text-sm font-semibold ${
                     lastWebhook.ok
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-rose-100 text-rose-800'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
                   }`}
                 >
                   {lastWebhook.ok ? 'সফল' : 'ব্যর্থ'}
                 </span>
-                <span className="font-mono text-slate-700">
+                <span className="font-mono text-sm text-slate-800 break-all">
                   অর্ডার: {lastWebhook.orderId || '—'}
                 </span>
-                <span className="font-mono text-slate-700">
+                <span className="font-mono text-sm tabular-nums text-slate-800">
                   HTTP: {lastWebhook.status !== undefined ? String(lastWebhook.status) : '—'}
                 </span>
-                <span className="text-slate-500">{formatBanglaDateTime(lastWebhookMs)}</span>
+                <span className="text-sm text-slate-700">{formatBanglaDateTime(lastWebhookMs)}</span>
                 {lastWebhook.error && (
-                  <span className="font-mono text-rose-700">{lastWebhook.error}</span>
+                  <span className="font-mono text-sm text-rose-700 break-words">
+                    {lastWebhook.error}
+                  </span>
                 )}
               </div>
             )}
@@ -633,7 +755,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               type="submit"
               disabled={saving}
               data-testid="save-store-general-settings-btn"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-60 shadow-xs"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-2.5 rounded-xl bg-[#0F766E] text-white text-[15px] font-semibold hover:bg-[#0B3B36] disabled:opacity-60 shadow-xs transition-colors"
             >
               <Save className="w-4 h-4" />
               {saving ? 'সংরক্ষণ হচ্ছে...' : 'স্টোর তথ্য সংরক্ষণ করুন'}
@@ -643,11 +765,13 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
       </form>
 
       {/* Store Key & Rotation (Primary Owner ONLY + Re-auth Gated) */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-teal-700" />
-            <h2 className="text-base font-bold text-slate-900">স্টোর API কী (x-store-key)</h2>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
+              <KeyRound className="w-4.5 h-4.5" />
+            </div>
+            <h2 className="text-lg font-bold text-slate-900">স্টোর API কী (x-store-key)</h2>
           </div>
 
           {selectedStorePermissions.canRotateStoreKey && !selectedStoreIsPaused && (
@@ -656,21 +780,21 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               disabled={rotating}
               onClick={() => setPendingConfirm({ kind: 'rotate_key' })}
               data-testid="rotate-store-key-btn"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 transition-colors"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-4 h-4" />
               {rotating ? 'তৈরি হচ্ছে...' : 'নতুন কী তৈরি করুন (রোটেট)'}
             </button>
           )}
         </div>
 
-        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
-          <span className="font-mono">
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-[15px] leading-relaxed text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span className="font-mono text-sm text-slate-900 break-all">
             {selectedStore.storeKeyLegacy
               ? 'পূর্ববর্তী স্টোর কী সক্রিয় রয়েছে (কোনো পরিবর্তন ছাড়াই চলবে)'
               : `কী হ্যাশ: ${selectedStore.storeKeyHash.slice(0, 12)}••••••••••••`}
           </span>
-          <span className="text-slate-500">নিরাপত্তার জন্য আসল কী পুনরায় দেখানো হয় না</span>
+          <span className="text-sm text-slate-700 shrink-0">নিরাপত্তার জন্য আসল কী পুনরায় দেখানো হয় না</span>
         </div>
       </div>
 
@@ -693,44 +817,46 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
         )}
 
       {/* Shared Access / Store Members (Re-auth Gated) */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-teal-700" />
-            <h2 className="text-base font-bold text-slate-900">টিম মেম্বার (শেয়ার্ড অ্যাক্সেস)</h2>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
+              <Users className="w-4.5 h-4.5" />
+            </div>
+            <h2 className="text-lg font-bold text-slate-900">টিম মেম্বার (শেয়ার্ড অ্যাক্সেস)</h2>
           </div>
           {effectivePlan && (
-            <span className="text-xs text-slate-500 tabular-nums">
+            <span className="text-sm font-medium text-slate-700 tabular-nums">
               প্ল্যান মেম্বার সীমা: {effectivePlan.features.members.toLocaleString('bn-BD')} জন
             </span>
           )}
         </div>
 
         {memberError && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-[15px] leading-relaxed text-rose-800">
             {memberError}
           </div>
         )}
         {memberSuccess && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[15px] leading-relaxed text-emerald-900">
             {memberSuccess}
           </div>
         )}
 
         {selectedStorePermissions.canManageMembers && !selectedStoreIsPaused && (
-          <form onSubmit={handleAddMemberSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <form onSubmit={handleAddMemberSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <input
               type="email"
               required
               value={memberEmail}
               onChange={(e) => setMemberEmail(e.target.value)}
               placeholder="মেম্বারের অ্যাকাউন্ট ইমেইল লিখুন"
-              className="sm:col-span-6 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="sm:col-span-6 min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-[15px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
             />
             <select
               value={memberRole}
               onChange={(e) => setMemberRole(e.target.value as StoreMemberRole)}
-              className="sm:col-span-3 px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="sm:col-span-3 min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-[15px] bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
             >
               <option value="co-owner">সহ-মালিক</option>
               <option value="manager">ম্যানেজার</option>
@@ -739,7 +865,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
             <button
               type="submit"
               disabled={memberBusy}
-              className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50"
+              className="sm:col-span-3 min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-[15px] font-semibold hover:bg-[#0B3B36] disabled:opacity-50 transition-colors"
             >
               <UserPlus className="w-4 h-4" />
               যুক্ত করুন
@@ -748,30 +874,30 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
         )}
 
         {memberEntries.length === 0 ? (
-          <div className="text-xs text-slate-400 py-2">
+          <div className="text-[15px] leading-relaxed text-slate-700 py-1">
             এখনো কোনো অতিরিক্ত মেম্বার যুক্ত করা হয়নি।
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+          <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
             {memberEntries.map(([uid, role]) => (
               <div
                 key={uid}
-                className="px-4 py-3 flex items-center justify-between gap-3 bg-white text-sm"
+                className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-white"
               >
                 <div className="min-w-0">
-                  <div className="font-mono text-xs font-semibold text-slate-900 truncate">
+                  <div className="font-mono text-sm font-semibold text-slate-900 break-all">
                     {selectedStore.memberEmails[uid] || uid}
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">{ROLE_LABELS_BN[role]}</div>
+                  <div className="text-sm text-slate-700 mt-0.5">{ROLE_LABELS_BN[role]}</div>
                 </div>
                 {selectedStorePermissions.canManageMembers && !selectedStoreIsPaused && (
                   <button
                     type="button"
                     disabled={memberBusy}
                     onClick={() => setPendingConfirm({ kind: 'remove_member', uid })}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-sm font-semibold text-rose-800 hover:bg-rose-100 transition-colors shrink-0"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                     সরান
                   </button>
                 )}
@@ -790,7 +916,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
         >
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-slate-900">
                 {pendingConfirm.kind === 'rotate_key'
                   ? 'স্টোর কী পরিবর্তন করবেন?'
                   : 'টিম মেম্বার সরাবেন?'}
@@ -798,28 +924,28 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setPendingConfirm(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
+            <p className="text-[15px] text-slate-700 leading-relaxed">
               {pendingConfirm.kind === 'rotate_key'
                 ? 'নতুন স্টোর কী তৈরি করলে পুরোনো কী সাথে সাথেই বাতিল হয়ে যাবে।'
                 : 'এই টিম মেম্বার আর এই স্টোরে অ্যাক্সেস করতে পারবেন না।'}
             </p>
-            <div className="flex justify-end gap-2 pt-1">
+            <div className="flex justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => setPendingConfirm(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
                 বাতিল
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmDestructive()}
-                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700"
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 text-white text-sm font-semibold hover:bg-rose-700"
               >
                 নিশ্চিত করুন
               </button>
@@ -840,12 +966,12 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setNewStoreKey(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
               এই কীটি শুধুমাত্র <strong>একবারই</strong> দেখানো হচ্ছে। নিরাপদ স্থানে সংরক্ষণ করুন।
             </div>
             <div className="flex items-center gap-2">
@@ -853,21 +979,21 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 type="text"
                 readOnly
                 value={newStoreKey}
-                className="flex-1 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-900"
+                className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 font-mono text-sm text-slate-900"
               />
               <button
                 type="button"
                 onClick={() => void handleCopyKey()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0B3B36] shrink-0"
               >
-                {copiedKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                 {copiedKey ? 'কপি হয়েছে' : 'কপি'}
               </button>
             </div>
             <button
               type="button"
               onClick={() => setNewStoreKey(null)}
-              className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold"
+              className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white text-[15px] font-semibold"
             >
               সংরক্ষণ করেছি, বন্ধ করুন
             </button>

@@ -203,6 +203,8 @@
         "memberEmails": { "type": "object" },
         "memberUids": { "type": "array" },
         "liveConfirmedManually": { "type": "boolean" },
+        "apiCredential": { "type": "object" },
+        "xadikConnector": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

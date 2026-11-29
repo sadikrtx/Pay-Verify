@@ -892,7 +892,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => selectAdminTab('plans')}
+            onClick={() => selectAdminTab('platform_store')}
             className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 shrink-0"
           >
             স্টোর নির্ধারণ করুন
