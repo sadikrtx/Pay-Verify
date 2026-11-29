@@ -71,6 +71,7 @@ import {
 import { HostedPaymentPage } from './HostedPaymentPage';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { PaymentLogo } from './PaymentLogo';
+import { ApiDocsView } from './ApiDocsView';
 
 export type AdminTab =
   | 'summary'
@@ -103,7 +104,7 @@ const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'connectors',
 ]);
 
-function readInitialUrlArea(): AdminTab | null {
+export function readInitialUrlArea(): AdminTab | null {
   if (typeof window === 'undefined') return null;
   const raw = new URLSearchParams(window.location.search).get('area');
   if (!raw) return null;
@@ -114,24 +115,71 @@ function readInitialUrlArea(): AdminTab | null {
   return null;
 }
 
-function readInitialUrlConnector(): 'xadik' | null {
+export function readInitialUrlConnector(): 'xadik' | null {
   if (typeof window === 'undefined') return null;
   const raw = new URLSearchParams(window.location.search).get('connector');
   return raw === 'xadik' ? 'xadik' : null;
+}
+
+export interface AdminNavItemMeta {
+  id: AdminTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  badge?: number;
+}
+
+export function isAdminTabPermitted(
+  t: AdminTab,
+  isSuperAdmin: boolean,
+  canAdmin: (area: 'reports' | 'merchants' | 'plans' | 'payments' | 'app_updates' | 'merchant_notes', action: 'view') => boolean
+): boolean {
+  if (isSuperAdmin) return true;
+  switch (t) {
+    case 'summary':
+      return canAdmin('reports', 'view');
+    case 'accounts':
+      return canAdmin('merchants', 'view');
+    case 'plans':
+      return canAdmin('plans', 'view');
+    case 'payments':
+      return canAdmin('payments', 'view');
+    case 'app_updates':
+      return canAdmin('app_updates', 'view');
+    case 'merchant_notes':
+      return canAdmin('merchant_notes', 'view');
+    case 'staff':
+    case 'landing':
+    case 'notifications':
+    case 'stores':
+    case 'changelog':
+    case 'platform_store':
+    case 'connectors':
+      return false;
+    default:
+      return false;
+  }
 }
 
 interface SuperAdminViewProps {
   initialArea?: AdminTab | null;
   initialConnector?: 'xadik' | null;
   deepLinkNonce?: number;
+  embeddedInAdminShell?: boolean;
+  activeTabOverride?: AdminTab | null;
+  onSelectAdminTab?: (nextTab: AdminTab, connector?: 'xadik' | null) => void;
   onOpenApiDocs?: () => void;
+  onSignedOut?: () => void;
 }
 
 export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   initialArea = null,
   initialConnector = null,
   deepLinkNonce = 0,
+  embeddedInAdminShell = false,
+  activeTabOverride = null,
+  onSelectAdminTab,
   onOpenApiDocs,
+  onSignedOut,
 }) => {
   const {
     account,
@@ -169,33 +217,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
 
   // Determine which tabs this actor (Super Admin or Staff Member) is permitted to view
   const isTabPermitted = useMemo(() => {
-    return (t: AdminTab): boolean => {
-      if (isSuperAdmin) return true;
-      switch (t) {
-        case 'summary':
-          return canAdmin('reports', 'view');
-        case 'accounts':
-          return canAdmin('merchants', 'view');
-        case 'plans':
-          return canAdmin('plans', 'view');
-        case 'payments':
-          return canAdmin('payments', 'view');
-        case 'app_updates':
-          return canAdmin('app_updates', 'view');
-        case 'merchant_notes':
-          return canAdmin('merchant_notes', 'view');
-        case 'staff':
-        case 'landing':
-        case 'notifications':
-        case 'stores':
-        case 'changelog':
-        case 'platform_store':
-        case 'connectors':
-          return false;
-        default:
-          return false;
-      }
-    };
+    return (t: AdminTab): boolean => isAdminTabPermitted(t, isSuperAdmin, canAdmin);
   }, [isSuperAdmin, canAdmin]);
 
   const nowMs = Date.now();
@@ -264,6 +286,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   ]);
 
   const [tab, setTab] = useState<AdminTab>(() => {
+    if (activeTabOverride) return activeTabOverride;
     if (initialArea) return initialArea;
     const fromUrl = readInitialUrlArea();
     if (fromUrl) return fromUrl;
@@ -272,8 +295,16 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [requestedConnector, setRequestedConnector] = useState<'xadik' | null>(
     () => initialConnector ?? readInitialUrlConnector()
   );
+  const [apiDocsModalOpen, setApiDocsModalOpen] = useState(false);
 
-  // Sync deep-links from parent (e.g., Store Settings -> Connector খুলুন)
+  // Sync tab when driven by standalone AdminPortalShell sidebar
+  useEffect(() => {
+    if (activeTabOverride && activeTabOverride !== tab) {
+      setTab(activeTabOverride);
+    }
+  }, [activeTabOverride, tab]);
+
+  // Sync deep-links from parent
   useEffect(() => {
     if (!initialArea) return;
     setTab(initialArea);
@@ -285,10 +316,16 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   // Auto-select first permitted tab if no URL ?area= was explicitly requested and current tab is forbidden
   useEffect(() => {
     const fromUrl = readInitialUrlArea();
-    if (!fromUrl && !initialArea && !isTabPermitted(tab) && visibleTabs.length > 0) {
+    if (
+      !fromUrl &&
+      !initialArea &&
+      !activeTabOverride &&
+      !isTabPermitted(tab) &&
+      visibleTabs.length > 0
+    ) {
       setTab(visibleTabs[0].id);
     }
-  }, [isTabPermitted, tab, visibleTabs, initialArea]);
+  }, [isTabPermitted, tab, visibleTabs, initialArea, activeTabOverride]);
 
   const selectAdminTab = (nextTab: AdminTab, connector?: 'xadik' | null) => {
     setTab(nextTab);
@@ -297,6 +334,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     } else if (nextTab !== 'connectors') {
       setRequestedConnector(null);
     }
+    onSelectAdminTab?.(nextTab, connector);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('area', nextTab);
@@ -538,7 +576,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           <div className="flex items-center justify-between gap-3 pt-2">
             <button
               type="button"
-              onClick={() => void signOutUser()}
+              onClick={() => void signOutUser().finally(() => onSignedOut?.())}
               className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
             >
               লগআউট
@@ -796,20 +834,93 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   };
 
   const currentTabPermitted = isTabPermitted(tab);
+  const currentTabMeta = visibleTabs.find((t) => t.id === tab);
 
   return (
     <div className="space-y-6">
-      {/* Top Admin Header — Shows Staff Member's Own Name & Role (Part F.4) */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <PayVerifyBrandMark mode="icon" size="sm" />
+      {/* Top Admin Header & Sub-navigation — hidden when embedded inside standalone AdminPortalShell */}
+      {!embeddedInAdminShell ? (
+        <>
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <PayVerifyBrandMark mode="icon" size="sm" />
+              <div>
+                <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+                  {isSuperAdmin ? 'সুপার অ্যাডমিন' : 'অ্যাডমিন প্যানেল'}
+                </h1>
+                {currentStaff && !isSuperAdmin && (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 mt-0.5"
+                    data-testid="staff-header-identity"
+                  >
+                    <span className="font-bold text-slate-900">{currentStaff.name}</span>
+                    <span>·</span>
+                    <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 font-bold">
+                      {currentStaff.roleName}
+                    </span>
+                    {currentStaff.hasCustomOverride && (
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
+                        কাস্টম নিয়ম
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {!isSuperAdmin && currentStaff && (
+              <button
+                type="button"
+                onClick={() => void signOutUser().finally(() => onSignedOut?.())}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                লগআউট
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {visibleTabs.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-testid={`super-admin-tab-${t.id}`}
+                  onClick={() => selectAdminTab(t.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {t.label}
+                  {typeof t.badge === 'number' && t.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                        active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {t.badge.toLocaleString('bn-BD')}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              {isSuperAdmin ? 'সুপার অ্যাডমিন' : 'অ্যাডমিন প্যানেল'}
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+              {currentTabMeta?.label || 'অ্যাডমিন পোর্টাল'}
             </h1>
             {currentStaff && !isSuperAdmin && (
               <div
-                className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 mt-0.5"
+                className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 mt-1"
                 data-testid="staff-header-identity"
               >
                 <span className="font-bold text-slate-900">{currentStaff.name}</span>
@@ -826,51 +937,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             )}
           </div>
         </div>
-
-        {!isSuperAdmin && currentStaff && (
-          <button
-            type="button"
-            onClick={() => void signOutUser()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            লগআউট
-          </button>
-        )}
-      </div>
-
-      {/* Sub-navigation Tabs — Only shows areas the user has at least View on (Part F.1) */}
-      <div className="flex items-center gap-2 flex-wrap">
-        {visibleTabs.map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              data-testid={`super-admin-tab-${t.id}`}
-              onClick={() => selectAdminTab(t.id)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                active
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {t.label}
-              {typeof t.badge === 'number' && t.badge > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
-                    active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
-                  }`}
-                >
-                  {t.badge.toLocaleString('bn-BD')}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      )}
 
       {isSuperAdmin && !platformConfig.subscriptionStoreId && (
         <div
@@ -1161,7 +1228,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         <SuperAdminConnectorsTab
           initialConnector={requestedConnector}
           onOpenPlatformStore={() => selectAdminTab('platform_store')}
-          onOpenApiDocs={onOpenApiDocs}
+          onOpenApiDocs={onOpenApiDocs ?? (() => setApiDocsModalOpen(true))}
         />
       )}
       {isSuperAdmin && tab === 'staff' && <SuperAdminStaffTab />}
@@ -2504,6 +2571,37 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
               onClosePreview: () => setAdminPreviewStore(null),
             }}
           />
+        </div>
+      )}
+      {/* In-Portal API Docs Modal (keeps /admin completely isolated from merchant shell) */}
+      {apiDocsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          data-testid="admin-apidocs-modal"
+        >
+          <div className="w-full max-w-5xl bg-[#F6F8FB] rounded-2xl border border-slate-200 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Plug className="w-4 h-4 text-indigo-700" />
+                <span className="text-sm font-bold text-slate-900">
+                  API ডকুমেন্ট — অ্যাডমিন পোর্টাল
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApiDocsModalOpen(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <X className="w-3.5 h-3.5" />
+                সংযোগে ফিরুন
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <ApiDocsView />
+            </div>
+          </div>
         </div>
       )}
     </div>

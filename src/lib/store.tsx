@@ -125,6 +125,14 @@ import {
 } from './storeMappers';
 import { pickLatestPublishedRelease, validateVersionCode } from './appReleases';
 import {
+  ADMIN_NO_PERMISSION_ERROR_BN,
+  STAFF_USE_ADMIN_PORTAL_ERROR_BN,
+  clearStoredPortalContext,
+  readStoredPortalContext,
+  writeStoredPortalContext,
+  type PortalContext,
+} from './portalSession';
+import {
   buildStarterStaffRoles,
   checkAdminPermission,
   normalizeStaffRuleMatrix,
@@ -248,6 +256,7 @@ interface PayVerifyContextValue {
   platformConfig: PayPlatformConfig;
   account: PayAccountDoc | null;
   currentStaff: StaffMemberDoc | null;
+  portalContext: PortalContext | null;
   isAdminPortalUser: boolean;
   staffBlockedReason: string | null;
   clearStaffBlockedReason: () => void;
@@ -534,6 +543,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(isAutoTest);
   const [dataLoading, setDataLoading] = useState(!isAutoTest);
+  const [portalContext, setPortalContext] = useState<PortalContext | null>(() => {
+    if (!isAutoTest) return null;
+    if (autoRole === 'staff') return 'admin';
+    if (
+      autoRole === 'superadmin' &&
+      typeof window !== 'undefined' &&
+      window.location.pathname.startsWith('/admin')
+    ) {
+      return 'admin';
+    }
+    return 'merchant';
+  });
 
   const [platformConfig, setPlatformConfig] = useState<PayPlatformConfig>(DEFAULT_PLATFORM_CONFIG);
   const [plans, setPlans] = useState<PayPlanDoc[]>(() => (isAutoTest ? buildSeededPlans() : []));
@@ -731,6 +752,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const funnelSignupInProgressRef = useRef(false);
   const adminPortalCheckingRef = useRef(false);
+  const buyerPortalCheckingRef = useRef(false);
 
   const clearStaffBlockedReason = useCallback(() => setStaffBlockedReason(null), []);
 
@@ -743,10 +765,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
-  // Public platform config listener (works even before sign-in so Steps 1-5 get live brand, support, landing & workerBaseUrl)
+  // Public platform config listener (works even before portal sign-in so Steps 1-5 get live brand, support, landing & workerBaseUrl)
   useEffect(() => {
     if (isAutoTest) return;
-    if (fbUser) return; // Authenticated listener below takes over
+    if (fbUser && portalContext) return; // Authenticated portal listener below takes over
     const unsub = onSnapshot(
       doc(db, 'payPlatform', 'config'),
       (snap) => {
@@ -763,12 +785,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     );
     return unsub;
-  }, [isAutoTest, fbUser]);
+  }, [isAutoTest, fbUser, portalContext]);
 
-  // Public visible marketing plans listener (works even before sign-in so Step 1/2 & /pricing work)
+  // Public visible marketing plans listener (works even before portal sign-in so Step 1/2 & /pricing work)
   useEffect(() => {
     if (isAutoTest) return;
-    if (fbUser) return; // Authenticated listener below takes over
+    if (fbUser && portalContext) return; // Authenticated portal listener below takes over
     const qVisible = query(collection(db, 'payPlans'), where('visibleOnMarketing', '==', true));
     const unsub = onSnapshot(
       qVisible,
@@ -784,7 +806,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     );
     return unsub;
-  }, [isAutoTest, fbUser]);
+  }, [isAutoTest, fbUser, portalContext]);
 
   // Public published Android App release listener (works for logged-out visitors on /app & /download and logged-in merchants)
   useEffect(() => {
@@ -810,10 +832,22 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     if (isAutoTest) return;
     const unsub = onAuthStateChanged(auth, (u) => {
-      // During Step 4 account creation or /admin super-admin verification, hold auth transition
-      // so the buyer never skips Step 5 and a regular user never enters /admin.
-      if (u && (funnelSignupInProgressRef.current || adminPortalCheckingRef.current)) {
+      // During Step 4 account creation or portal-entry verification, hold auth transition
+      // so the buyer never skips Step 5 and a non-admin never enters /admin.
+      if (
+        u &&
+        (funnelSignupInProgressRef.current ||
+          adminPortalCheckingRef.current ||
+          buyerPortalCheckingRef.current)
+      ) {
         return;
+      }
+      if (u) {
+        const storedPortal = readStoredPortalContext(u.uid);
+        setPortalContext(storedPortal);
+      } else {
+        clearStoredPortalContext();
+        setPortalContext(null);
       }
       setFbUser(u);
       setAuthReady(true);
@@ -853,9 +887,55 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Bootstrap account or staff profile, run idempotent migrations, record login event, and attach listeners
   useEffect(() => {
     if (isAutoTest || !authReady || !fbUser) return;
+    if (!portalContext) {
+      // Auth exists without an active portal login context (e.g. fresh/cross-portal gate):
+      // do NOT subscribe to admin or merchant portal data until the user signs into that portal.
+      setDataLoading(false);
+      setCurrentStaff(null);
+      setAllAccounts([]);
+      setAllStores([]);
+      setAllSessions([]);
+      setAllDevices([]);
+      setActivityLog([]);
+      setSubscriptionPurchases([]);
+      setStaffRoles([]);
+      setStaffMembers([]);
+      setMerchantSupportNotes([]);
+      setAppReleases([]);
+      setCoupons([]);
+      return;
+    }
+    const isAdminSession = portalContext === 'admin';
     let cancelled = false;
     let unsubs: Array<() => void> = [];
     setDataLoading(true);
+
+    if (!isAdminSession) {
+      // Strictly clear any admin-only state when entering Merchant Portal
+      setCurrentStaff(null);
+      setAllAccounts([]);
+      setAllStores([]);
+      setAllSessions([]);
+      setAllDevices([]);
+      setActivityLog([]);
+      setSubscriptionPurchases([]);
+      setStaffRoles([]);
+      setStaffMembers([]);
+      setMerchantSupportNotes([]);
+      setAppReleases([]);
+      setCoupons([]);
+    } else {
+      // Strictly clear merchant store/SMS/device arrays when entering Admin Portal
+      setOwnedStores([]);
+      setSharedStores([]);
+      setOwnedSessions([]);
+      setSharedSessions([]);
+      setSubscriptionReceipts([]);
+      setSmsList([]);
+      setDevices([]);
+      setPairingTokens([]);
+      setAccountActivities([]);
+    }
 
     const bootstrapAndSubscribe = async () => {
       const uid = fbUser.uid;
@@ -864,8 +944,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const isBootstrappedSuperAdmin =
         isSuperAdminEmail(emailLower) && fbUser.emailVerified === true;
 
-      // 0. Check if this user is a Staff account (/staff/{uid}) before creating any merchant account
-      if (!isBootstrappedSuperAdmin) {
+      // 0. Check if this user is a Staff account (/staff/{uid}) ONLY when in Admin Portal
+      if (isAdminSession && !isBootstrappedSuperAdmin) {
         try {
           const staffRef = doc(db, 'staff', uid);
           const staffSnap = await getDoc(staffRef);
@@ -1049,8 +1129,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
-      // 4. Super Admin idempotent A1 + A2 + Starter Roles migrations
-      if (isSuperAdminFlag) {
+      // 4. Super Admin idempotent A1 + A2 + Starter Roles migrations (Admin Portal ONLY)
+      if (isSuperAdminFlag && isAdminSession) {
         try {
           // 4a. A1 legacy paySettings/main migration
           const [legacySnap, migratedStoreSnap, platformSnap] = await Promise.all([
@@ -1274,9 +1354,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         (err) => handleFirestoreError(err, OperationType.GET, `payAccounts/${uid}`)
       );
 
-      const plansQuery = isSuperAdminFlag
-        ? collection(db, 'payPlans')
-        : query(collection(db, 'payPlans'), where('archived', '==', false));
+      const plansQuery =
+        isSuperAdminFlag && isAdminSession
+          ? collection(db, 'payPlans')
+          : query(collection(db, 'payPlans'), where('archived', '==', false));
       const uPlans = onSnapshot(
         plansQuery,
         (snap) => {
@@ -1289,9 +1370,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         () => {}
       );
 
-      const addonsQuery = isSuperAdminFlag
-        ? collection(db, 'payAddons')
-        : query(collection(db, 'payAddons'), where('active', '==', true));
+      const addonsQuery =
+        isSuperAdminFlag && isAdminSession
+          ? collection(db, 'payAddons')
+          : query(collection(db, 'payAddons'), where('active', '==', true));
       const uAddons = onSnapshot(
         addonsQuery,
         (snap) => {
@@ -1316,8 +1398,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         () => {}
       );
 
-      const uOwnedStores = onSnapshot(
-        query(collection(db, 'payStores'), where('accountId', '==', uid)),
+      unsubs = [uPlatform, uAccount, uPlans, uAddons, uChangelog];
+
+      if (!isAdminSession) {
+        const uOwnedStores = onSnapshot(
+          query(collection(db, 'payStores'), where('accountId', '==', uid)),
         (snap) => {
           setOwnedStores(
             snap.docs
@@ -1413,37 +1498,33 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         () => {}
       );
 
-      const uAccountActivity = onSnapshot(
-        query(collection(db, 'payActivity'), where('accountId', '==', uid)),
-        (snap) => {
-          setAccountActivities(
-            snap.docs
-              .map((d) => mapActivity(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs)
-          );
-        },
-        () => {}
-      );
+        const uAccountActivity = onSnapshot(
+          query(collection(db, 'payActivity'), where('accountId', '==', uid)),
+          (snap) => {
+            setAccountActivities(
+              snap.docs
+                .map((d) => mapActivity(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
+        );
 
-      unsubs = [
-        uPlatform,
-        uAccount,
-        uPlans,
-        uAddons,
-        uChangelog,
-        uOwnedStores,
-        uSharedStores,
-        uOwnedSessions,
-        uSharedSessions,
-        uReceipts,
-        uSms,
-        uDevices,
-        uTokens,
-        uAccountActivity,
-      ];
+        unsubs.push(
+          uOwnedStores,
+          uSharedStores,
+          uOwnedSessions,
+          uSharedSessions,
+          uReceipts,
+          uSms,
+          uDevices,
+          uTokens,
+          uAccountActivity
+        );
+      }
 
-      // 6. Super Admin platform-wide monitors
-      if (isSuperAdminFlag) {
+      // 6. Super Admin platform-wide monitors (ONLY attached when entered via /admin)
+      if (isSuperAdminFlag && isAdminSession) {
         const uAllAccounts = onSnapshot(
           collection(db, 'payAccounts'),
           (snap) => {
@@ -1599,11 +1680,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       cancelled = true;
       for (const u of unsubs) u();
     };
-  }, [isAutoTest, authReady, fbUser]);
+  }, [isAutoTest, authReady, fbUser, portalContext]);
 
-  // Dynamic permission-scoped listeners for active Staff Member (re-subscribes immediately if Super Admin updates their rules)
+  // Dynamic permission-scoped listeners for active Staff Member (Admin Portal ONLY)
   useEffect(() => {
-    if (isAutoTest || !authReady || !fbUser || !currentStaff || currentStaff.status !== 'active') {
+    if (
+      isAutoTest ||
+      !authReady ||
+      !fbUser ||
+      portalContext !== 'admin' ||
+      !currentStaff ||
+      currentStaff.status !== 'active'
+    ) {
       return;
     }
     if (account?.isSuperAdmin) return;
@@ -1729,7 +1817,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isAutoTest, authReady, fbUser, currentStaff, account?.isSuperAdmin]);
+  }, [isAutoTest, authReady, fbUser, portalContext, currentStaff, account?.isSuperAdmin]);
 
   // If an account is on an archived plan (hidden from active plans list), fetch it directly so limits stay live
   useEffect(() => {
@@ -1937,6 +2025,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (staffSnap.exists()) {
           const staffData = mapStaffMember(staffSnap.id, staffSnap.data());
           if (staffData.status === 'disabled') {
+            clearStoredPortalContext();
+            setPortalContext(null);
             await signOut(auth).catch(() => {});
             throw new Error(
               'আপনার স্টাফ অ্যাকাউন্টটি বর্তমানে বন্ধ আছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
@@ -1952,8 +2042,31 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
     if (!authorized) {
+      clearStoredPortalContext();
+      setPortalContext(null);
       await signOut(auth).catch(() => {});
-      throw new Error('এই পোর্টালটি শুধু অ্যাডমিনের জন্য');
+      throw new Error(ADMIN_NO_PERMISSION_ERROR_BN);
+    }
+  }, []);
+
+  const verifyMerchantPortalAuthorization = useCallback(async (signedInUser: User): Promise<void> => {
+    const emailLower = (signedInUser.email || '').trim().toLowerCase();
+    if (isSuperAdminEmail(emailLower)) return;
+    try {
+      const [accSnap, staffSnap] = await Promise.all([
+        getDoc(doc(db, 'payAccounts', signedInUser.uid)),
+        getDoc(doc(db, 'staff', signedInUser.uid)),
+      ]);
+      if (!accSnap.exists() && staffSnap.exists()) {
+        clearStoredPortalContext();
+        setPortalContext(null);
+        await signOut(auth).catch(() => {});
+        throw new Error(STAFF_USE_ADMIN_PORTAL_ERROR_BN);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === STAFF_USE_ADMIN_PORTAL_ERROR_BN) {
+        throw err;
+      }
     }
   }, []);
 
@@ -1965,6 +2078,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try {
           const cred = await signInWithPopup(auth, googleProvider);
           await verifyAdminPortalAuthorization(cred.user);
+          writeStoredPortalContext(cred.user.uid, 'admin');
+          setPortalContext('admin');
           adminPortalCheckingRef.current = false;
           setFbUser(cred.user);
           setAuthReady(true);
@@ -1978,9 +2093,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return;
       }
+      buyerPortalCheckingRef.current = true;
       try {
-        await signInWithPopup(auth, googleProvider);
+        const cred = await signInWithPopup(auth, googleProvider);
+        await verifyMerchantPortalAuthorization(cred.user);
+        writeStoredPortalContext(cred.user.uid, 'merchant');
+        setPortalContext('merchant');
+        buyerPortalCheckingRef.current = false;
+        setFbUser(cred.user);
+        setAuthReady(true);
       } catch (err) {
+        buyerPortalCheckingRef.current = false;
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('INTERNAL ASSERTION FAILED') || msg.includes('popup') || msg.includes('cancelled')) {
           throw new Error('ব্রাউজার পপআপ ব্লক করা হয়েছে বা আইফ্রেম পরিবেশে পপআপ সম্ভব নয়। অনুগ্রহ করে ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন।');
@@ -1988,7 +2111,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw err;
       }
     },
-    [isAutoTest, verifyAdminPortalAuthorization]
+    [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization]
   );
 
   const signInWithEmail = useCallback(
@@ -1999,6 +2122,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try {
           const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
           await verifyAdminPortalAuthorization(cred.user);
+          writeStoredPortalContext(cred.user.uid, 'admin');
+          setPortalContext('admin');
           adminPortalCheckingRef.current = false;
           setFbUser(cred.user);
           setAuthReady(true);
@@ -2008,9 +2133,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return;
       }
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      buyerPortalCheckingRef.current = true;
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        await verifyMerchantPortalAuthorization(cred.user);
+        writeStoredPortalContext(cred.user.uid, 'merchant');
+        setPortalContext('merchant');
+        buyerPortalCheckingRef.current = false;
+        setFbUser(cred.user);
+        setAuthReady(true);
+      } catch (err) {
+        buyerPortalCheckingRef.current = false;
+        throw err;
+      }
     },
-    [isAutoTest, verifyAdminPortalAuthorization]
+    [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization]
   );
 
   const signUpWithEmail = useCallback(
@@ -2171,6 +2308,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const signOutUser = useCallback(async () => {
+    clearStoredPortalContext();
+    setPortalContext(null);
     if (isAutoTest) return;
     await signOut(auth);
   }, [isAutoTest]);
@@ -2179,6 +2318,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!account) return { localSignedOut: false, workerRevocationPending: true };
     const now = Date.now();
     if (isAutoTest) {
+      clearStoredPortalContext();
+      setPortalContext(null);
       setAccount((prev) => (prev ? { ...prev, tokensRevokedAtMs: now } : prev));
       return { localSignedOut: true, workerRevocationPending: true };
     }
@@ -2190,6 +2331,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch {
       // Proceed to local signOut even if timestamp write fails
     }
+    clearStoredPortalContext();
+    setPortalContext(null);
     await signOut(auth);
     return { localSignedOut: true, workerRevocationPending: true };
   }, [account, isAutoTest]);
@@ -6321,6 +6464,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       platformConfig,
       account,
       currentStaff,
+      portalContext,
       isAdminPortalUser,
       staffBlockedReason,
       clearStaffBlockedReason,
@@ -6441,6 +6585,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       platformConfig,
       account,
       currentStaff,
+      portalContext,
       isAdminPortalUser,
       staffBlockedReason,
       clearStaffBlockedReason,

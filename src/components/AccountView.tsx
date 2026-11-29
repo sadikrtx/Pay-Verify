@@ -50,9 +50,13 @@ function thirtyDaysAgoIsoDate(): string {
 
 interface AccountViewProps {
   onOpenPlanComparison?: () => void;
+  onSignedOut?: () => void;
 }
 
-export const AccountView: React.FC<AccountViewProps> = ({ onOpenPlanComparison }) => {
+export const AccountView: React.FC<AccountViewProps> = ({
+  onOpenPlanComparison,
+  onSignedOut,
+}) => {
   const {
     account,
     planEvaluation,
@@ -231,6 +235,7 @@ export const AccountView: React.FC<AccountViewProps> = ({ onOpenPlanComparison }
         setRevokeNotice(
           'এই ডিভাইস থেকে সাইন আউট এবং সেশন বাতিলের সময় রেকর্ড করা হয়েছে। অন্যান্য ডিভাইসের সম্পূর্ণ রিফ্রেশ-টোকেন বাতিল Worker/Admin SDK সক্রিয় হলে কার্যকর হবে।'
         );
+        onSignedOut?.();
       }
     } finally {
       setRevokingSessions(false);
@@ -593,7 +598,7 @@ export const AccountView: React.FC<AccountViewProps> = ({ onOpenPlanComparison }
         <div className="text-sm font-semibold text-slate-800">অ্যাকাউন্ট থেকে বের হতে চান?</div>
         <button
           type="button"
-          onClick={() => void signOutUser()}
+          onClick={() => void signOutUser().finally(() => onSignedOut?.())}
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-sm font-semibold hover:bg-rose-100 transition-colors"
         >
           <LogOut className="w-4 h-4" />

@@ -22,6 +22,8 @@ export interface SupportWidgetModeInput {
   publicRoute: SupportWidgetRoute;
   /** True when a non-admin signed-in user is viewing the blocked /admin screen */
   isBlockedAdminScreen?: boolean;
+  /** True when rendering a portal login gate (e.g. /admin login or /login) while signed in to the other portal */
+  isPortalLoginScreen?: boolean;
 }
 
 export interface SupportWidgetEmbedConfig {
@@ -66,16 +68,16 @@ export const XADIK_WIDGET_COLOR = '#0F766E' as const;
  * Rules:
  * - NEVER on Hosted Payment Page (/pay/:sessionId or ?pay=...)
  * - NEVER on Subscription Checkout / Payment step (checkout)
- * - NEVER on Login pages (/login or logged-out /admin)
+ * - NEVER on Login pages (/login or logged-out /admin or cross-portal login gates)
  * - PUBLIC on Landing (/), Pricing (/pricing, /plans), Signup (/setup-account), logged-out /download
- * - INSIDE on ALL authenticated merchant dashboard & staff portal screens
+ * - INSIDE on ALL authenticated merchant dashboard & admin portal screens
  */
 export function resolveSupportWidgetMode(input: SupportWidgetModeInput): SupportWidgetMode {
   if (input.isHostedPaymentPage) return 'none';
   if (!input.authReady) return 'none';
 
   if (input.isAuthenticated) {
-    if (input.isBlockedAdminScreen) return 'none';
+    if (input.isBlockedAdminScreen || input.isPortalLoginScreen) return 'none';
     return 'inside';
   }
 

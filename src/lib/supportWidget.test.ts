@@ -122,6 +122,16 @@ test('resolveSupportWidgetMode enables inside mode across all authenticated merc
     }),
     'none'
   );
+  assert.equal(
+    resolveSupportWidgetMode({
+      isHostedPaymentPage: false,
+      authReady: true,
+      isAuthenticated: true,
+      publicRoute: 'admin',
+      isPortalLoginScreen: true,
+    }),
+    'none'
+  );
 });
 
 test('sanitizeWidgetScriptUrl allows HTTPS and localhost dev URLs while blocking unsafe schemes', () => {

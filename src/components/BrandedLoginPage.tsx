@@ -22,6 +22,7 @@ import {
   recoverSubscriptionPurchase,
   resolvePublicWorkerBaseUrl,
 } from '../lib/workerClient';
+import { ADMIN_NO_PERMISSION_ERROR_BN } from '../lib/portalSession';
 import type { PayPlatformConfig } from '../types/payment';
 
 interface BrandedLoginPageProps {
@@ -42,8 +43,12 @@ const GENERIC_RECOVERY_ERROR_BN =
   'কোনো অসম্পূর্ণ কেনা পাওয়া যায়নি। নম্বর ও TrxID আবার দেখে চেষ্টা করুন।';
 
 function mapLoginErrorBn(err: unknown): string {
-  if (err instanceof Error && err.message === 'এই পোর্টালটি শুধু অ্যাডমিনের জন্য') {
-    return 'এই পোর্টালটি শুধু অ্যাডমিনের জন্য';
+  if (
+    err instanceof Error &&
+    (err.message === ADMIN_NO_PERMISSION_ERROR_BN ||
+      err.message === 'এই পোর্টালটি শুধু অ্যাডমিনের জন্য')
+  ) {
+    return ADMIN_NO_PERMISSION_ERROR_BN;
   }
   const code =
     typeof err === 'object' && err !== null && 'code' in err
