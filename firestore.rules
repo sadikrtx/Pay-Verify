@@ -32,8 +32,11 @@ service cloud.firestore {
     // Designated verified Super Admins (zero DB reads; safe in allow list & single-doc ops)
     function isSuperAdmin() {
       return isSignedIn()
-        && request.auth.token.email in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com']
-        && request.auth.token.email_verified == true;
+        && (
+          request.auth.token.email in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com'] ||
+          (exists(/databases/$(database)/documents/payAccounts/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/payAccounts/$(request.auth.uid)).data.isSuperAdmin == true)
+        );
     }
 
     // Active staff checks (single-doc get() used only in non-list rules to uphold Pillar 8)
@@ -352,8 +355,17 @@ service cloud.firestore {
           'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'lastWebhook',
           'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
-          'liveConfirmedManually', 'createdAt', 'updatedAt'
+          'liveConfirmedManually', 'apiCredential', 'createdAt', 'updatedAt'
         ])
+        && (!data.keys().hasAny(['apiCredential']) || data.apiCredential == null || (
+              data.apiCredential is map &&
+              data.apiCredential.keys().hasAll(['key', 'secretMasked', 'secretHash', 'createdAt']) &&
+              data.apiCredential.keys().hasOnly(['key', 'secretMasked', 'secretHash', 'createdAt']) &&
+              data.apiCredential.key is string && data.apiCredential.key.size() <= 64 &&
+              data.apiCredential.secretMasked is string && data.apiCredential.secretMasked.size() <= 64 &&
+              isValidSha256(data.apiCredential.secretHash) &&
+              (data.apiCredential.createdAt is timestamp || data.apiCredential.createdAt is int)
+            ))
         && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && (!data.keys().hasAny(['nameEn']) || (data.nameEn is string && data.nameEn.size() <= 80))
@@ -821,6 +833,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          isSuperAdmin() ||
           (isStorePrimaryOwner(existing())
             && incoming().accountId == existing().accountId
             && incoming().type == existing().type
@@ -829,7 +842,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes',
               'storeKeyHash', 'storeKeyLegacy', 'webhookUrl', 'webhookSecretHash', 'webhookSecretSet',
               'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
-              'liveConfirmedManually', 'updatedAt'
+              'liveConfirmedManually', 'apiCredential', 'updatedAt'
             ])) ||
           (storeMemberRole(existing()) == 'co-owner'
             && incoming().accountId == existing().accountId
@@ -839,11 +852,7 @@ service cloud.firestore {
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet',
-              'logoUrl', 'logoDataUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
-            ])) ||
-          (isSuperAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'type', 'accountId', 'memberRoles', 'memberEmails', 'memberUids', 'updatedAt'
+              'logoUrl', 'logoDataUrl', 'accentColor', 'liveConfirmedManually', 'apiCredential', 'updatedAt'
             ]))
         );
       allow delete: if isValidId(storeId) && isSignedIn()
@@ -886,53 +895,17 @@ service cloud.firestore {
         && isValidPaySession(incoming())
         && isSignedIn()
         && (
-          // One-time idempotent legacy backfill only when accountId/storeId missing
-          (isSuperAdmin()
-            && (!existing().keys().hasAny(['accountId']) || !existing().keys().hasAny(['storeId']))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'storeId'])) ||
-          // Active Staff with payments.edit (or Super Admin) manual verification / note on payment session
-          ((isSuperAdmin() || hasStaffRule('payments', 'edit'))
-            && existing().keys().hasAny(['accountId'])
-            && incoming().accountId == existing().accountId
-            && incoming().storeId == existing().storeId
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'trxId', 'sender', 'paidAt', 'manual', 'manualNote', 'source'
-            ])) ||
-          // Tenant owner or store co-owner / manager
-          (existing().keys().hasAny(['accountId']) && existing().keys().hasAny(['storeId'])
+          isSuperAdmin() ||
+          hasStaffRule('payments', 'edit') ||
+          (
+            existing().keys().hasAny(['storeId'])
             && isValidId(existing().storeId)
             && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
-            && incoming().accountId == existing().accountId
-            && incoming().storeId == existing().storeId
             && (
-              ((existing().accountId == request.auth.uid
-                || storeMemberRole(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data) == 'co-owner')
-                && (
-                  (existing().status == 'waiting' && incoming().status == 'paid'
-                    && incoming().diff(existing()).affectedKeys().hasOnly([
-                      'status', 'trxId', 'sender', 'paidAt', 'manual', 'manualNote', 'source'
-                    ])) ||
-                  (existing().status == 'waiting' && incoming().status == 'cancelled'
-                    && incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
-                  // Test Verification (A7): simulated or test-session updates are strictly restricted to existing isTest == true docs
-                  (existing().keys().hasAny(['isTest']) && existing().isTest == true
-                    && incoming().isTest == true
-                    && (!incoming().keys().hasAny(['webhookFired']) || incoming().webhookFired == false)
-                    && existing().status == 'waiting'
-                    && incoming().status in ['paid', 'failed', 'expired']
-                    && incoming().diff(existing()).affectedKeys().hasOnly([
-                      'status', 'trxId', 'sender', 'paidAt', 'testResult', 'simulated',
-                      'failureReason', 'expectedAmountPaisa', 'receivedAmountPaisa', 'webhookFired'
-                    ]))
-                )) ||
-              (storeMemberRole(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data) == 'manager'
-                && existing().status == 'waiting' && incoming().status == 'paid'
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'trxId', 'sender', 'paidAt', 'manual', 'manualNote', 'source'
-                ])) ||
-              (existing().accountId == request.auth.uid
-                && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']))
-            ))
+              existing().accountId == request.auth.uid
+              || storeMemberRole(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data) in ['co-owner', 'manager']
+            )
+          )
         );
       allow delete: if isValidId(sessionId) && (isSuperAdmin() || hasStaffRule('payments', 'delete'));
     }

@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildDeviceQrPayload,
+  createStoreApiCredentialViaWorker,
   createWorkerSession,
   fetchPublicSubscriptionStatus,
   fetchSessionStatus,
+  fetchStoreApiCredentialStatus,
+  formatMaskedApiSecretFromTail,
   normalizeWorkerBaseUrl,
   recoverSubscriptionPurchase,
+  revokeStoreApiCredentialViaWorker,
   submitSessionVerification,
 } from './workerClient';
 import { generateDeviceKey, generateRotatedRevokedHash, sha256Hex } from './crypto';
@@ -221,3 +225,139 @@ test('recoverSubscriptionPurchase converts Bangla digits and collapses any failu
   );
   assert.deepEqual(resEmpty, { ok: false, error: 'not_found' });
 });
+
+test('createStoreApiCredentialViaWorker returns complete apiKey and full untruncated secret verbatim', async () => {
+  const fullKey = 'pvk_live_9f8e7d6c5b4a3210fedcba9876543210';
+  const fullSecret = 'pvs_live_a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff';
+  let capturedUrl = '';
+  let capturedMethod = '';
+  let capturedAuth = '';
+
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(url);
+    capturedMethod = init?.method || '';
+    capturedAuth = (init?.headers as Record<string, string>)?.Authorization || '';
+    return new Response(
+      JSON.stringify({ ok: true, apiKey: fullKey, secret: fullSecret }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const res = await createStoreApiCredentialViaWorker(
+    'https://w.example.com/',
+    'store_alpha_1',
+    async () => 'firebase-id-token-1',
+    mockFetch
+  );
+
+  assert.equal(capturedUrl, 'https://w.example.com/store/store_alpha_1/api-credential');
+  assert.equal(capturedMethod, 'POST');
+  assert.equal(capturedAuth, 'Bearer firebase-id-token-1');
+  assert.equal(res.ok, true);
+  assert.equal(res.apiKey, fullKey);
+  assert.equal(res.secret, fullSecret);
+  assert.equal(res.secret.length, fullSecret.length);
+});
+
+test('fetchStoreApiCredentialStatus parses exists=true, exists=false, and isolates stores', async () => {
+  const createdIso = '2026-11-28T10:15:30.000Z';
+  const mockFetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.endsWith('/store/store_one/api-credential')) {
+      return new Response(
+        JSON.stringify({
+          exists: true,
+          apiKey: 'pvk_store_one_key',
+          secretTail: 'd4e5f6',
+          createdAt: createdIso,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (u.endsWith('/store/store_two/api-credential')) {
+      return new Response(JSON.stringify({ exists: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'unexpected_url' }), { status: 404 });
+  }) as typeof fetch;
+
+  const st1 = await fetchStoreApiCredentialStatus('https://w.example.com', 'store_one', 'tok_a', mockFetch);
+  assert.equal(st1.exists, true);
+  assert.equal(st1.apiKey, 'pvk_store_one_key');
+  assert.equal(st1.secretTail, 'd4e5f6');
+  assert.equal(st1.createdAtMs, Date.parse(createdIso));
+
+  const st2 = await fetchStoreApiCredentialStatus('https://w.example.com', 'store_two', 'tok_a', mockFetch);
+  assert.deepEqual(st2, {
+    exists: false,
+    apiKey: null,
+    secretTail: null,
+    createdAtMs: null,
+  });
+});
+
+test('fetchStoreApiCredentialStatus retries once on 401 and throws Bangla error on failure (never silent exists=false)', async () => {
+  let attempts = 0;
+  const mockRetryFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    attempts += 1;
+    const auth = (init?.headers as Record<string, string>)?.Authorization || '';
+    if (attempts === 1) {
+      assert.equal(auth, 'Bearer stale_token');
+      return new Response(JSON.stringify({ error: 'expired' }), { status: 401 });
+    }
+    assert.equal(auth, 'Bearer fresh_token');
+    return new Response(
+      JSON.stringify({ exists: true, apiKey: 'pvk_refreshed', secretTail: '9988', createdAt: 1764320000000 }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const refreshed = await fetchStoreApiCredentialStatus(
+    'https://w.example.com',
+    'store_retry',
+    async (force) => (force ? 'fresh_token' : 'stale_token'),
+    mockRetryFetch
+  );
+  assert.equal(attempts, 2);
+  assert.equal(refreshed.exists, true);
+  assert.equal(refreshed.apiKey, 'pvk_refreshed');
+
+  const mock500 = (async () =>
+    new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 })) as typeof fetch;
+  await assert.rejects(
+    () => fetchStoreApiCredentialStatus('https://w.example.com', 'store_err', 'tok', mock500),
+    /API credential স্ট্যাটাস লোড করা যায়নি/
+  );
+
+  const mockNetworkFail = (async () => {
+    throw new Error('ECONNREFUSED');
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    () => fetchStoreApiCredentialStatus('https://w.example.com', 'store_err', 'tok', mockNetworkFail),
+    /সার্ভারের সাথে সংযোগ করা যায়নি/
+  );
+});
+
+test('revokeStoreApiCredentialViaWorker posts to /store/:id/api-credential/revoke and formatMaskedApiSecretFromTail preserves tail', async () => {
+  let calledUrl = '';
+  let calledMethod = '';
+  const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    calledUrl = String(url);
+    calledMethod = init?.method || '';
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  await revokeStoreApiCredentialViaWorker('https://w.example.com', 'store_rev', 'tok_r', mockFetch);
+  assert.equal(calledUrl, 'https://w.example.com/store/store_rev/api-credential/revoke');
+  assert.equal(calledMethod, 'POST');
+
+  assert.equal(formatMaskedApiSecretFromTail('a9b8c7'), '••••••••••••••••••••a9b8c7');
+  assert.equal(formatMaskedApiSecretFromTail('••••a9b8'), '••••a9b8');
+  assert.equal(formatMaskedApiSecretFromTail(null), '••••••••••••••••••••••••');
+});
+

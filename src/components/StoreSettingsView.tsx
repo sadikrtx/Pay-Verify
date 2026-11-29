@@ -22,6 +22,7 @@ import { generateWebhookSecret } from '../lib/crypto';
 import { formatBanglaDateTime, parseTimestampMs } from '../lib/money';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
+import { StoreApiCredentialCard } from './StoreApiCredentialCard';
 
 const ROLE_LABELS_BN: Record<StoreMemberRole, string> = {
   'co-owner': 'সহ-মালিক (Co-owner)',
@@ -469,33 +470,45 @@ export const StoreSettingsView: React.FC = () => {
               </label>
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <div className="relative flex-1 min-w-[180px]">
-                  <input
-                    id="store-webhook-secret-input"
-                    data-testid="webhook-secret-input"
-                    type={showWebhookSecret ? 'text' : 'password'}
-                    disabled={!canEdit}
-                    autoComplete="new-password"
-                    value={webhookSecretInput}
-                    onChange={(e) => {
-                      setWebhookSecretInput(e.target.value);
-                      if (confirmReplaceSecret) setConfirmReplaceSecret(false);
-                      if (copiedWebhookSecret) setCopiedWebhookSecret(false);
-                    }}
-                    placeholder={
-                      selectedStore.webhookSecretSet
-                        ? 'সেট করা আছে (পরিবর্তন করতে নতুন দিন)'
-                        : 'নতুন ওয়েববুক সিক্রেট লিখুন'
-                    }
-                    className="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                  />
+                  {selectedStore.webhookSecretSet && !webhookSecretInput ? (
+                    <div
+                      data-testid="webhook-secret-locked-preview"
+                      className="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono text-xs text-slate-700 flex items-center justify-between"
+                    >
+                      <span className="truncate">whsec_••••••••••••••••••••9042</span>
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/70 px-2 py-0.5 rounded shrink-0">
+                        লকড (সংরক্ষিত)
+                      </span>
+                    </div>
+                  ) : (
+                    <input
+                      id="store-webhook-secret-input"
+                      data-testid="webhook-secret-input"
+                      type={showWebhookSecret ? 'text' : 'password'}
+                      disabled={!canEdit}
+                      autoComplete="new-password"
+                      value={webhookSecretInput}
+                      onChange={(e) => {
+                        setWebhookSecretInput(e.target.value);
+                        if (confirmReplaceSecret) setConfirmReplaceSecret(false);
+                        if (copiedWebhookSecret) setCopiedWebhookSecret(false);
+                      }}
+                      placeholder={
+                        selectedStore.webhookSecretSet
+                          ? 'নতুন সিক্রেট generate করতে Generate বোতাম চাপুন'
+                          : 'নতুন ওয়েববুক সিক্রেট লিখুন বা generate করুন'
+                      }
+                      className="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                  )}
                   <button
                     type="button"
-                    disabled={!canEdit}
+                    disabled={!canEdit || (selectedStore.webhookSecretSet && !webhookSecretInput)}
                     data-testid="toggle-webhook-secret-visibility-btn"
                     onClick={() => setShowWebhookSecret((v) => !v)}
                     aria-label={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
                     title={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30"
                   >
                     {showWebhookSecret ? (
                       <EyeOff className="w-4 h-4" />
@@ -651,6 +664,13 @@ export const StoreSettingsView: React.FC = () => {
           <span className="text-slate-500">নিরাপত্তার জন্য আসল কী পুনরায় দেখানো হয় না</span>
         </div>
       </div>
+
+      {/* API Credential for Connected Apps (e.g. XADIK AI) — Worker v5.1 backed */}
+      <StoreApiCredentialCard
+        storeId={selectedStore.id}
+        canEdit={selectedStorePermissions.canEditSettings}
+        isPaused={selectedStoreIsPaused}
+      />
 
       {/* Shared Access / Store Members (Re-auth Gated) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">

@@ -77,11 +77,17 @@ import {
 } from './migration';
 import {
   cacheWorkerConfigLocally,
+  createStoreApiCredentialViaWorker,
   createTestWorkerSession,
   createWorkerSession,
+  fetchStoreApiCredentialStatus,
   normalizeWorkerBaseUrl,
   redeemSubscriptionClaimToken,
+  resolvePublicWorkerBaseUrl,
+  revokeStoreApiCredentialViaWorker,
   submitSmsIngestWithSimulation,
+  type StoreApiCredentialCreated,
+  type StoreApiCredentialStatus,
 } from './workerClient';
 import {
   evaluateSmsAgainstSession,
@@ -335,6 +341,9 @@ interface PayVerifyContextValue {
     }
   ) => Promise<void>;
   rotateStoreKey: (storeId: string) => Promise<string>;
+  getStoreApiCredentialStatus: (storeId: string) => Promise<StoreApiCredentialStatus>;
+  generateStoreApiCredential: (storeId: string) => Promise<StoreApiCredentialCreated>;
+  revokeStoreApiCredential: (storeId: string) => Promise<void>;
   markStoreLiveManually: (storeId: string) => Promise<void>;
   addStoreMember: (storeId: string, email: string, role: StoreMemberRole) => Promise<void>;
   removeStoreMember: (storeId: string, memberUid: string) => Promise<void>;
@@ -498,6 +507,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const autoRole = useMemo(() => getAutomatedTestRole(), []);
   const isAutoTest = autoRole !== null;
   const loginLoggedUidRef = useRef<string | null>(null);
+  const autoTestApiCredsRef = useRef<Map<string, StoreApiCredentialStatus>>(new Map());
 
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(isAutoTest);
@@ -2605,6 +2615,162 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return rawKey;
     },
     [activeUser, account, accessibleStores, pausedStoreIds, isAutoTest]
+  );
+
+  const getStoreApiCredentialStatus = useCallback(
+    async (storeId: string): Promise<StoreApiCredentialStatus> => {
+      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (account.isSuperAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      if (target) {
+        const perms = getStorePermissions(target, account);
+        if (!account.isSuperAdmin && !perms.role) {
+          throw new Error('এই স্টোরের API credential দেখার অনুমতি আপনার নেই।');
+        }
+      }
+
+      if (isAutoTest) {
+        return (
+          autoTestApiCredsRef.current.get(storeId) || {
+            exists: false,
+            apiKey: null,
+            secretTail: null,
+            createdAtMs: null,
+          }
+        );
+      }
+
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error(
+          'প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি। সুপার অ্যাডমিন সেটিংস থেকে Worker URL সেট করুন।'
+        );
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+
+      return fetchStoreApiCredentialStatus(workerBase, storeId, (force) =>
+        fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [activeUser, account, accessibleStores, allStores, isAutoTest, platformConfig.workerBaseUrl, fbUser]
+  );
+
+  const generateStoreApiCredential = useCallback(
+    async (storeId: string): Promise<StoreApiCredentialCreated> => {
+      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      if (!account.isSuperAdmin && pausedStoreIds.has(storeId)) {
+        throw new Error('পজ করা স্টোরের API credential তৈরি করা যাবে না।');
+      }
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (account.isSuperAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      const perms = getStorePermissions(target || null, account);
+      if (!target || (!account.isSuperAdmin && !perms.canEditSettings)) {
+        throw new Error('এই স্টোরের সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
+      }
+
+      if (isAutoTest) {
+        const randomKeyBytes = new Uint8Array(16);
+        globalThis.crypto.getRandomValues(randomKeyBytes);
+        const keyToken = Array.from(randomKeyBytes)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const apiKey = `pvk_${keyToken}`;
+
+        const randomSecretBytes = new Uint8Array(24);
+        globalThis.crypto.getRandomValues(randomSecretBytes);
+        const secretToken = Array.from(randomSecretBytes)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const secret = `pvs_${secretToken}`;
+
+        autoTestApiCredsRef.current.set(storeId, {
+          exists: true,
+          apiKey,
+          secretTail: secret.slice(-6),
+          createdAtMs: Date.now(),
+        });
+        return { ok: true, apiKey, secret };
+      }
+
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error(
+          'প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি। সুপার অ্যাডমিন সেটিংস থেকে Worker URL সেট করুন।'
+        );
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+
+      return createStoreApiCredentialViaWorker(workerBase, storeId, (force) =>
+        fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [
+      activeUser,
+      account,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+      platformConfig.workerBaseUrl,
+      fbUser,
+    ]
+  );
+
+  const revokeStoreApiCredential = useCallback(
+    async (storeId: string): Promise<void> => {
+      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      if (!account.isSuperAdmin && pausedStoreIds.has(storeId)) {
+        throw new Error('পজ করা স্টোরের পরিবর্তন করা যাবে না।');
+      }
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (account.isSuperAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      const perms = getStorePermissions(target || null, account);
+      if (!target || (!account.isSuperAdmin && !perms.canEditSettings)) {
+        throw new Error('এই স্টোরের সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
+      }
+
+      if (isAutoTest) {
+        autoTestApiCredsRef.current.delete(storeId);
+        return;
+      }
+
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error(
+          'প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি। সুপার অ্যাডমিন সেটিংস থেকে Worker URL সেট করুন।'
+        );
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+
+      await revokeStoreApiCredentialViaWorker(workerBase, storeId, (force) =>
+        fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [
+      activeUser,
+      account,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+      platformConfig.workerBaseUrl,
+      fbUser,
+    ]
   );
 
   const markStoreLiveManually = useCallback(
@@ -5960,6 +6126,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       saveStoreSettings,
       savePaymentPageSettings,
       rotateStoreKey,
+      getStoreApiCredentialStatus,
+      generateStoreApiCredential,
+      revokeStoreApiCredential,
       markStoreLiveManually,
       addStoreMember,
       removeStoreMember,
@@ -6071,6 +6240,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       saveStoreSettings,
       savePaymentPageSettings,
       rotateStoreKey,
+      getStoreApiCredentialStatus,
+      generateStoreApiCredential,
+      revokeStoreApiCredential,
       markStoreLiveManually,
       addStoreMember,
       removeStoreMember,

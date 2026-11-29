@@ -970,3 +970,254 @@ export async function recoverSubscriptionPurchase(
   }
 }
 
+// ─── Worker v5.1 Store API Credential Contract (Prompts 42 & 44) ─────────────
+
+export interface StoreApiCredentialStatus {
+  exists: boolean;
+  apiKey: string | null;
+  secretTail: string | null;
+  createdAtMs: number | null;
+}
+
+export interface StoreApiCredentialCreated {
+  ok: true;
+  apiKey: string;
+  secret: string;
+}
+
+/**
+ * Formats the masked API secret for the SAVED/LOCKED state ONLY using the
+ * Worker-provided secretTail. Must NEVER be used on the one-time creation view.
+ */
+export function formatMaskedApiSecretFromTail(secretTail: string | null): string {
+  const tail = (secretTail || '').trim();
+  if (!tail) {
+    return '••••••••••••••••••••••••';
+  }
+  if (tail.includes('•') || tail.includes('*')) {
+    return tail;
+  }
+  return `••••••••••••••••••••${tail}`;
+}
+
+function extractWorkerErrorMessage(body: Record<string, unknown>, status: number): string {
+  const errCode = typeof body.error === 'string' ? body.error.trim() : '';
+  const detail =
+    typeof body.detail === 'string' && body.detail.trim()
+      ? body.detail.trim()
+      : typeof body.message === 'string' && body.message.trim()
+        ? body.message.trim()
+        : typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim()
+          : '';
+  const combined =
+    errCode && detail && detail !== errCode
+      ? `${errCode}: ${detail}`
+      : errCode || detail;
+  return combined ? `${combined} (HTTP ${status})` : `HTTP ${status}`;
+}
+
+/**
+ * Worker v5.1 Contract: GET {workerBaseUrl}/store/{storeId}/api-credential
+ * Returns { exists, apiKey, secretTail, createdAt }.
+ * Throws a Bangla error on any HTTP/network failure — NEVER silently falls back to exists=false.
+ */
+export async function fetchStoreApiCredentialStatus(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<StoreApiCredentialStatus> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('স্টোর আইডি সঠিক নয়।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/api-credential`,
+      (token) => ({
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`সার্ভারের সাথে সংযোগ করা যায়নি — API credential স্ট্যাটাস আনা সম্ভব হয়নি${detail}।`);
+  }
+
+  const rawText = await res.text().catch(() => '');
+  let body: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      if (!res.ok) {
+        throw new Error(`API credential স্ট্যাটাস লোড করা যায়নি (HTTP ${res.status})।`);
+      }
+      throw new Error('সার্ভার থেকে সঠিক JSON তথ্য পাওয়া যায়নি।');
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      `API credential স্ট্যাটাস লোড করা যায়নি: ${extractWorkerErrorMessage(body, res.status)}`
+    );
+  }
+
+  const exists = body.exists === true;
+  if (!exists) {
+    return {
+      exists: false,
+      apiKey: null,
+      secretTail: null,
+      createdAtMs: null,
+    };
+  }
+
+  const apiKey =
+    typeof body.apiKey === 'string' && body.apiKey.trim()
+      ? body.apiKey.trim()
+      : typeof body.key === 'string' && body.key.trim()
+        ? body.key.trim()
+        : null;
+  const secretTail =
+    typeof body.secretTail === 'string' && body.secretTail.trim()
+      ? body.secretTail.trim()
+      : null;
+  const createdAtMs = parseTimestampMs(body.createdAt ?? body.createdAtMs);
+
+  return {
+    exists: true,
+    apiKey,
+    secretTail,
+    createdAtMs,
+  };
+}
+
+/**
+ * Worker v5.1 Contract: POST {workerBaseUrl}/store/{storeId}/api-credential
+ * Generates or rotates the store API credential pair and returns { ok, apiKey, secret } ONCE.
+ * Preserves apiKey and secret verbatim without truncation or masking.
+ */
+export async function createStoreApiCredentialViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<StoreApiCredentialCreated> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('স্টোর আইডি সঠিক নয়।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/api-credential`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`সার্ভারের সাথে সংযোগ করা যায়নি — API credential তৈরি করা যায়নি${detail}।`);
+  }
+
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || body.ok === false) {
+    throw new Error(
+      `API credential তৈরি করা যায়নি: ${extractWorkerErrorMessage(body, res.status)}`
+    );
+  }
+
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey : '';
+  const secret =
+    typeof body.secret === 'string'
+      ? body.secret
+      : typeof body.apiSecret === 'string'
+        ? body.apiSecret
+        : '';
+
+  if (!apiKey || !secret) {
+    throw new Error('সার্ভার থেকে সম্পূর্ণ API Key বা Secret পাওয়া যায়নি।');
+  }
+
+  return {
+    ok: true,
+    apiKey,
+    secret,
+  };
+}
+
+/**
+ * Worker v5.1 Contract: POST {workerBaseUrl}/store/{storeId}/api-credential/revoke
+ * Revokes the store's active API credential pair on the Worker.
+ */
+export async function revokeStoreApiCredentialViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('স্টোর আইডি সঠিক নয়।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/api-credential/revoke`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`সার্ভারের সাথে সংযোগ করা যায়নি — API credential বাতিল করা যায়নি${detail}।`);
+  }
+
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || body.ok === false) {
+    throw new Error(
+      `API credential বাতিল করা যায়নি: ${extractWorkerErrorMessage(body, res.status)}`
+    );
+  }
+}
+
+

@@ -361,6 +361,15 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     memberEmails,
     memberUids,
     liveConfirmedManually: Boolean(d.liveConfirmedManually),
+    apiCredential:
+      d.apiCredential && typeof d.apiCredential === 'object'
+        ? {
+            key: String(d.apiCredential.key || ''),
+            secretMasked: String(d.apiCredential.secretMasked || ''),
+            secretHash: String(d.apiCredential.secretHash || ''),
+            createdAtMs: parseTimestampMs(d.apiCredential.createdAt) ?? Date.now(),
+          }
+        : null,
     createdAtMs: parseTimestampMs(d.createdAt) ?? Date.now(),
   };
 }

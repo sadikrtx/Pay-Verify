@@ -290,6 +290,12 @@ export interface PayStoreDoc {
   memberEmails: Record<string, string>;
   memberUids: string[];
   liveConfirmedManually?: boolean;
+  apiCredential?: {
+    key: string;
+    secretMasked: string;
+    secretHash: string;
+    createdAtMs: number;
+  } | null;
   createdAtMs: number;
 }
 

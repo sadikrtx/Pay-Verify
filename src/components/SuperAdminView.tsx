@@ -21,6 +21,7 @@ import {
   ShieldAlert,
   Smartphone,
   Sparkles,
+  Building2,
   Store,
   Trash2,
   UserCheck,
@@ -53,6 +54,7 @@ import { SuperAdminPlansTab } from './SuperAdminPlansTab';
 import { SuperAdminChangelogTab } from './SuperAdminChangelogTab';
 import { SuperAdminLandingTab } from './SuperAdminLandingTab';
 import { SuperAdminAppUpdatesTab } from './SuperAdminAppUpdatesTab';
+import { SuperAdminPlatformStoreTab } from './SuperAdminPlatformStoreTab';
 import { SuperAdminStaffTab } from './SuperAdminStaffTab';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import {
@@ -79,7 +81,8 @@ export type AdminTab =
   | 'landing'
   | 'notifications'
   | 'stores'
-  | 'changelog';
+  | 'changelog'
+  | 'platform_store';
 
 const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'summary',
@@ -93,6 +96,7 @@ const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'notifications',
   'stores',
   'changelog',
+  'platform_store',
 ]);
 
 function readInitialUrlArea(): AdminTab | null {
@@ -209,6 +213,7 @@ export const SuperAdminView: React.FC = () => {
 
     if (isSuperAdmin) {
       all.push(
+        { id: 'platform_store', label: 'প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)', icon: Building2 },
         { id: 'staff', label: 'স্টাফ', icon: UserCog, badge: staffMembers.length },
         { id: 'landing', label: 'ল্যান্ডিং পেজ / বিজ্ঞাপন', icon: Megaphone },
         { id: 'notifications', label: 'বিজ্ঞপ্তি', icon: Bell, badge: notifications.length },
@@ -1099,6 +1104,7 @@ export const SuperAdminView: React.FC = () => {
       {/* ═══════════════════════════════════════════════════════════════════
           TAB: স্টাফ (PART A — SUPER ADMIN ONLY)
          ═══════════════════════════════════════════════════════════════════ */}
+      {isSuperAdmin && tab === 'platform_store' && <SuperAdminPlatformStoreTab />}
       {isSuperAdmin && tab === 'staff' && <SuperAdminStaffTab />}
 
       {/* ═══════════════════════════════════════════════════════════════════
