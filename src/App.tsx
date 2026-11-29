@@ -41,9 +41,12 @@ import { SuperAdminView } from './components/SuperAdminView';
 import { SuperAdminAppUpdatesTab } from './components/SuperAdminAppUpdatesTab';
 import { AppDownloadPage } from './components/AppDownloadPage';
 import { SupportWidgetHost } from './components/SupportWidgetHost';
+import { CustomChatWidgetInjector } from './components/CustomChatWidgetInjector';
+import { PublicPaymentPageWidgetMount } from './components/PublicPaymentPageWidgetMount';
 import { PayVerifyProvider, usePayVerify } from './lib/store';
 import { isSmsUnmatchedForInbox } from './lib/platformLogic';
 import { resolveSupportWidgetMode } from './lib/supportWidget';
+import { resolvePublicChatWidgetRenderState } from './lib/chatWidget';
 import type { PayPlanDoc } from './types/payment';
 
 type DashboardTab =
@@ -155,6 +158,11 @@ const DashboardShell: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showInAppPlans, setShowInAppPlans] = useState(false);
   const [autoOpenTestModal, setAutoOpenTestModal] = useState(false);
+  const [superAdminDeepLink, setSuperAdminDeepLink] = useState<{
+    area: 'connectors';
+    connector: 'xadik';
+    nonce: number;
+  } | null>(null);
   const [dismissedAppReleaseCode, setDismissedAppReleaseCode] = useState<number | null>(() => {
     try {
       const raw = window.localStorage.getItem('payverify_dismissed_app_release_code');
@@ -245,7 +253,34 @@ const DashboardShell: React.FC = () => {
     });
   }, [signOutUser, navigatePublic]);
 
+  const isPublicMarketingOrCheckoutScreen = Boolean(
+    (!user &&
+      (publicRoute === 'landing' ||
+        publicRoute === 'pricing' ||
+        publicRoute === 'checkout' ||
+        publicRoute === 'setup_account' ||
+        publicRoute === 'app_download')) ||
+      (user && publicRoute === 'app_download')
+  );
+
+  const isDashboardOrAdminScreen = Boolean(
+    publicRoute === 'admin' || (user && publicRoute !== 'app_download')
+  );
+
+  const chatWidgetRenderState = resolvePublicChatWidgetRenderState({
+    chatWidget: platformConfig.chatWidget,
+    isPublicPage: isPublicMarketingOrCheckoutScreen,
+    isPaymentPage: false,
+    isDashboardOrAdmin: isDashboardOrAdminScreen,
+  });
+
   const renderSupportWidget = (hasMobileStickyBar = false) => {
+    if (chatWidgetRenderState.mode === 'off') {
+      return null;
+    }
+    if (chatWidgetRenderState.mode === 'custom_embed') {
+      return <CustomChatWidgetInjector embedCode={chatWidgetRenderState.embedCode} />;
+    }
     if (widgetMode === 'none') return null;
     return (
       <SupportWidgetHost
@@ -378,24 +413,29 @@ const DashboardShell: React.FC = () => {
 
     if (publicRoute === 'checkout' && selectedCheckoutPlan) {
       return (
-        <FunnelCheckoutStep
-          plan={selectedCheckoutPlan.plan}
-          initialBillingCycle={selectedCheckoutPlan.billingCycle}
-          platformConfig={platformConfig}
-          onBackToPlans={(banner) => {
-            setSelectedCheckoutPlan(null);
-            if (banner) setFunnelBanner(banner);
-            navigatePublic('/pricing', 'pricing');
-          }}
-          onPaymentVerified={(verified) => {
-            setSelectedCheckoutPlan(null);
-            setVerifiedSetupContext(verified);
-            navigatePublic(
-              `/setup-account?purchase=${encodeURIComponent(verified.purchaseId)}&token=${encodeURIComponent(verified.claimToken)}`,
-              'setup_account'
-            );
-          }}
-        />
+        <>
+          <FunnelCheckoutStep
+            plan={selectedCheckoutPlan.plan}
+            initialBillingCycle={selectedCheckoutPlan.billingCycle}
+            platformConfig={platformConfig}
+            onBackToPlans={(banner) => {
+              setSelectedCheckoutPlan(null);
+              if (banner) setFunnelBanner(banner);
+              navigatePublic('/pricing', 'pricing');
+            }}
+            onPaymentVerified={(verified) => {
+              setSelectedCheckoutPlan(null);
+              setVerifiedSetupContext(verified);
+              navigatePublic(
+                `/setup-account?purchase=${encodeURIComponent(verified.purchaseId)}&token=${encodeURIComponent(verified.claimToken)}`,
+                'setup_account'
+              );
+            }}
+          />
+          {chatWidgetRenderState.mode === 'custom_embed' && (
+            <CustomChatWidgetInjector embedCode={chatWidgetRenderState.embedCode} />
+          )}
+        </>
       );
     }
 
@@ -923,7 +963,22 @@ const DashboardShell: React.FC = () => {
           {activeTab === 'unmatched_sms' && <UnmatchedSmsView />}
           {activeTab === 'sms' && <TransactionsView />}
           {activeTab === 'payment_page' && <PaymentPageSettingsView />}
-          {activeTab === 'store_settings' && <StoreSettingsView />}
+          {activeTab === 'store_settings' && (
+            <StoreSettingsView
+              onOpenXadikConnector={
+                account?.isSuperAdmin
+                  ? () => {
+                      setSuperAdminDeepLink({
+                        area: 'connectors',
+                        connector: 'xadik',
+                        nonce: Date.now(),
+                      });
+                      selectTab('super_admin');
+                    }
+                  : undefined
+              }
+            />
+          )}
           {activeTab === 'my_stores' && (
             <MyStoresView
               onOpenStoreSettings={(storeId) => {
@@ -938,7 +993,14 @@ const DashboardShell: React.FC = () => {
           {activeTab === 'account' && (
             <AccountView onOpenPlanComparison={() => setShowInAppPlans(true)} />
           )}
-          {activeTab === 'super_admin' && isAdminPortalUser && <SuperAdminView />}
+          {activeTab === 'super_admin' && isAdminPortalUser && (
+            <SuperAdminView
+              initialArea={superAdminDeepLink?.area ?? null}
+              initialConnector={superAdminDeepLink?.connector ?? null}
+              deepLinkNonce={superAdminDeepLink?.nonce ?? 0}
+              onOpenApiDocs={() => selectTab('api_docs')}
+            />
+          )}
           {activeTab === 'admin_app_updates' && canAdmin('app_updates', 'view') && (
             <SuperAdminAppUpdatesTab />
           )}
@@ -952,11 +1014,13 @@ const DashboardShell: React.FC = () => {
 export default function App() {
   const publicSessionId = useMemo(() => extractPublicSessionId(), []);
 
-  // Public customer payment page (/pay/:sessionId): NEVER reads Firestore, polls Worker only
+  // Public customer payment page (/pay/:sessionId): payment polling uses Worker only;
+  // optional PublicPaymentPageWidgetMount reads only public chatWidget config (fail-silent).
   if (publicSessionId) {
     return (
       <ErrorBoundary>
         <HostedPaymentPage sessionId={publicSessionId} />
+        <PublicPaymentPageWidgetMount />
       </ErrorBoundary>
     );
   }

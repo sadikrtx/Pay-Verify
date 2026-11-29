@@ -122,6 +122,14 @@ export interface LandingPageConfig {
   finalCtaButtonText: string;
 }
 
+export type ChatWidgetProvider = 'none' | 'xadik' | 'custom';
+
+export interface ChatWidgetConfig {
+  provider: ChatWidgetProvider;
+  embedCode: string;
+  updatedAtMs: number | null;
+}
+
 export interface PayPlatformConfig {
   workerBaseUrl: string;
   migratedFromSettingsMain: boolean;
@@ -134,6 +142,7 @@ export interface PayPlatformConfig {
   supportWhatsApp: string;
   supportPhone: string;
   landing: LandingPageConfig;
+  chatWidget: ChatWidgetConfig | null;
   updatedAtMs: number | null;
 }
 

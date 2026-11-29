@@ -54,8 +54,25 @@ export const DEFAULT_PLATFORM_CONFIG: PayPlatformConfig = {
   supportWhatsApp: '',
   supportPhone: '',
   landing: cloneDefaultLandingConfig(),
+  chatWidget: null,
   updatedAtMs: null,
 };
+
+function mapChatWidgetConfig(raw: unknown): PayPlatformConfig['chatWidget'] {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const providerRaw = String(obj.provider || '').trim().toLowerCase();
+  if (providerRaw !== 'none' && providerRaw !== 'xadik' && providerRaw !== 'custom') {
+    return null;
+  }
+  const embedCode = typeof obj.embedCode === 'string' ? obj.embedCode.slice(0, 12_000) : '';
+  const updatedAtMs = parseTimestampMs(obj.updatedAtMs ?? obj.updatedAt);
+  return {
+    provider: providerRaw,
+    embedCode,
+    updatedAtMs,
+  };
+}
 
 export function mapPlatformConfig(d: DocumentData): PayPlatformConfig {
   const rawBrandLogoDataUrl = typeof d.brandLogoDataUrl === 'string' ? d.brandLogoDataUrl : '';
@@ -76,6 +93,7 @@ export function mapPlatformConfig(d: DocumentData): PayPlatformConfig {
     supportWhatsApp: typeof d.supportWhatsApp === 'string' ? d.supportWhatsApp.trim() : '',
     supportPhone: typeof d.supportPhone === 'string' ? d.supportPhone.trim() : '',
     landing: normalizeLandingConfig(d.landing),
+    chatWidget: mapChatWidgetConfig(d.chatWidget),
     updatedAtMs: parseTimestampMs(d.updatedAt),
   };
 }

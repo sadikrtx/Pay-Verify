@@ -16,6 +16,7 @@ import {
   LogOut,
   Megaphone,
   MessageSquarePlus,
+  Plug,
   Receipt,
   Save,
   ShieldAlert,
@@ -55,6 +56,7 @@ import { SuperAdminChangelogTab } from './SuperAdminChangelogTab';
 import { SuperAdminLandingTab } from './SuperAdminLandingTab';
 import { SuperAdminAppUpdatesTab } from './SuperAdminAppUpdatesTab';
 import { SuperAdminPlatformStoreTab } from './SuperAdminPlatformStoreTab';
+import { SuperAdminConnectorsTab } from './SuperAdminConnectorsTab';
 import { SuperAdminStaffTab } from './SuperAdminStaffTab';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import {
@@ -82,7 +84,8 @@ export type AdminTab =
   | 'notifications'
   | 'stores'
   | 'changelog'
-  | 'platform_store';
+  | 'platform_store'
+  | 'connectors';
 
 const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'summary',
@@ -97,6 +100,7 @@ const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'stores',
   'changelog',
   'platform_store',
+  'connectors',
 ]);
 
 function readInitialUrlArea(): AdminTab | null {
@@ -110,7 +114,25 @@ function readInitialUrlArea(): AdminTab | null {
   return null;
 }
 
-export const SuperAdminView: React.FC = () => {
+function readInitialUrlConnector(): 'xadik' | null {
+  if (typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('connector');
+  return raw === 'xadik' ? 'xadik' : null;
+}
+
+interface SuperAdminViewProps {
+  initialArea?: AdminTab | null;
+  initialConnector?: 'xadik' | null;
+  deepLinkNonce?: number;
+  onOpenApiDocs?: () => void;
+}
+
+export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
+  initialArea = null,
+  initialConnector = null,
+  deepLinkNonce = 0,
+  onOpenApiDocs,
+}) => {
   const {
     account,
     currentStaff,
@@ -167,6 +189,8 @@ export const SuperAdminView: React.FC = () => {
         case 'notifications':
         case 'stores':
         case 'changelog':
+        case 'platform_store':
+        case 'connectors':
           return false;
         default:
           return false;
@@ -214,6 +238,7 @@ export const SuperAdminView: React.FC = () => {
     if (isSuperAdmin) {
       all.push(
         { id: 'platform_store', label: 'প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)', icon: Building2 },
+        { id: 'connectors', label: 'সংযোগ (Connectors)', icon: Plug },
         { id: 'staff', label: 'স্টাফ', icon: UserCog, badge: staffMembers.length },
         { id: 'landing', label: 'ল্যান্ডিং পেজ / বিজ্ঞাপন', icon: Megaphone },
         { id: 'notifications', label: 'বিজ্ঞপ্তি', icon: Bell, badge: notifications.length },
@@ -239,24 +264,47 @@ export const SuperAdminView: React.FC = () => {
   ]);
 
   const [tab, setTab] = useState<AdminTab>(() => {
+    if (initialArea) return initialArea;
     const fromUrl = readInitialUrlArea();
     if (fromUrl) return fromUrl;
     return 'summary';
   });
+  const [requestedConnector, setRequestedConnector] = useState<'xadik' | null>(
+    () => initialConnector ?? readInitialUrlConnector()
+  );
+
+  // Sync deep-links from parent (e.g., Store Settings -> Connector খুলুন)
+  useEffect(() => {
+    if (!initialArea) return;
+    setTab(initialArea);
+    if (initialConnector) {
+      setRequestedConnector(initialConnector);
+    }
+  }, [initialArea, initialConnector, deepLinkNonce]);
 
   // Auto-select first permitted tab if no URL ?area= was explicitly requested and current tab is forbidden
   useEffect(() => {
     const fromUrl = readInitialUrlArea();
-    if (!fromUrl && !isTabPermitted(tab) && visibleTabs.length > 0) {
+    if (!fromUrl && !initialArea && !isTabPermitted(tab) && visibleTabs.length > 0) {
       setTab(visibleTabs[0].id);
     }
-  }, [isTabPermitted, tab, visibleTabs]);
+  }, [isTabPermitted, tab, visibleTabs, initialArea]);
 
-  const selectAdminTab = (nextTab: AdminTab) => {
+  const selectAdminTab = (nextTab: AdminTab, connector?: 'xadik' | null) => {
     setTab(nextTab);
+    if (connector !== undefined) {
+      setRequestedConnector(connector);
+    } else if (nextTab !== 'connectors') {
+      setRequestedConnector(null);
+    }
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('area', nextTab);
+      if (nextTab === 'connectors' && connector) {
+        url.searchParams.set('connector', connector);
+      } else {
+        url.searchParams.delete('connector');
+      }
       window.history.replaceState({}, '', url.pathname + url.search);
     }
   };
@@ -1104,7 +1152,18 @@ export const SuperAdminView: React.FC = () => {
       {/* ═══════════════════════════════════════════════════════════════════
           TAB: স্টাফ (PART A — SUPER ADMIN ONLY)
          ═══════════════════════════════════════════════════════════════════ */}
-      {isSuperAdmin && tab === 'platform_store' && <SuperAdminPlatformStoreTab />}
+      {isSuperAdmin && tab === 'platform_store' && (
+        <SuperAdminPlatformStoreTab
+          onOpenConnectors={() => selectAdminTab('connectors', 'xadik')}
+        />
+      )}
+      {isSuperAdmin && tab === 'connectors' && (
+        <SuperAdminConnectorsTab
+          initialConnector={requestedConnector}
+          onOpenPlatformStore={() => selectAdminTab('platform_store')}
+          onOpenApiDocs={onOpenApiDocs}
+        />
+      )}
       {isSuperAdmin && tab === 'staff' && <SuperAdminStaffTab />}
 
       {/* ═══════════════════════════════════════════════════════════════════

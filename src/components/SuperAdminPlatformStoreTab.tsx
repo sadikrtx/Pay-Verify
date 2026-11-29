@@ -13,10 +13,17 @@ import {
 import { usePayVerify } from '../lib/store';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
+import { XadikConnectorStatusLine } from './XadikConnectorStatusLine';
 import { formatBanglaDateTime } from '../lib/money';
 import { DEFAULT_STORE_ACCENT } from '../types/payment';
 
-export const SuperAdminPlatformStoreTab: React.FC = () => {
+interface SuperAdminPlatformStoreTabProps {
+  onOpenConnectors?: () => void;
+}
+
+export const SuperAdminPlatformStoreTab: React.FC<SuperAdminPlatformStoreTabProps> = ({
+  onOpenConnectors,
+}) => {
   const {
     account,
     platformConfig,
@@ -315,6 +322,14 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                 </button>
               </div>
             </div>
+          )}
+
+          {/* Slim status line linking to the dedicated Super Admin Connectors tab */}
+          {onOpenConnectors && (
+            <XadikConnectorStatusLine
+              storeId={subStore.id}
+              onOpenConnector={onOpenConnectors}
+            />
           )}
 
           {/* 1. Payment Numbers & Methods Manager */}

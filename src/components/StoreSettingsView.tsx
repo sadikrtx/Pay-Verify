@@ -23,6 +23,7 @@ import { formatBanglaDateTime, parseTimestampMs } from '../lib/money';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
+import { XadikConnectorStatusLine } from './XadikConnectorStatusLine';
 
 const ROLE_LABELS_BN: Record<StoreMemberRole, string> = {
   'co-owner': 'সহ-মালিক (Co-owner)',
@@ -35,8 +36,16 @@ type PendingConfirmAction =
   | { kind: 'remove_member'; uid: string }
   | null;
 
-export const StoreSettingsView: React.FC = () => {
+interface StoreSettingsViewProps {
+  onOpenXadikConnector?: () => void;
+}
+
+export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
+  onOpenXadikConnector,
+}) => {
   const {
+    account,
+    platformConfig,
     selectedStore,
     selectedStorePermissions,
     selectedStoreIsPaused,
@@ -671,6 +680,17 @@ export const StoreSettingsView: React.FC = () => {
         canEdit={selectedStorePermissions.canEditSettings}
         isPaused={selectedStoreIsPaused}
       />
+
+      {/* Slim XADIK AI Connector status line — ONLY when Super Admin views the platform subscription store */}
+      {Boolean(account?.isSuperAdmin) &&
+        Boolean(platformConfig.subscriptionStoreId) &&
+        selectedStore.id === platformConfig.subscriptionStoreId &&
+        onOpenXadikConnector && (
+          <XadikConnectorStatusLine
+            storeId={selectedStore.id}
+            onOpenConnector={onOpenXadikConnector}
+          />
+        )}
 
       {/* Shared Access / Store Members (Re-auth Gated) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">

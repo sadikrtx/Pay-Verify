@@ -77,17 +77,23 @@ import {
 } from './migration';
 import {
   cacheWorkerConfigLocally,
+  connectXadikConnectorViaWorker,
   createStoreApiCredentialViaWorker,
   createTestWorkerSession,
   createWorkerSession,
+  disconnectXadikConnectorViaWorker,
   fetchStoreApiCredentialStatus,
+  fetchXadikConnectorStatus,
   normalizeWorkerBaseUrl,
   redeemSubscriptionClaimToken,
   resolvePublicWorkerBaseUrl,
   revokeStoreApiCredentialViaWorker,
   submitSmsIngestWithSimulation,
+  testXadikConnectorViaWorker,
   type StoreApiCredentialCreated,
   type StoreApiCredentialStatus,
+  type XadikConnectorStatus,
+  type XadikConnectorTestResult,
 } from './workerClient';
 import {
   evaluateSmsAgainstSession,
@@ -135,6 +141,8 @@ import {
   type AddonKind,
   type AppReleaseDoc,
   type AppReleaseDraftInput,
+  type ChatWidgetConfig,
+  type ChatWidgetProvider,
   type LandingPageConfig,
   type MerchantSupportNoteDoc,
   type PairingTokenDoc,
@@ -402,9 +410,22 @@ interface PayVerifyContextValue {
       supportWhatsApp?: string;
       supportPhone?: string;
       landing?: LandingPageConfig;
+      chatWidget?: ChatWidgetConfig | null;
     },
     note: string
   ) => Promise<void>;
+  adminSaveChatWidgetConfig: (input: {
+    provider: ChatWidgetProvider;
+    embedCode: string;
+  }) => Promise<void>;
+  // Super Admin ONLY: XADIK AI Billing Connector (platform subscription store only — completely separate from Chat Widget)
+  getXadikConnectorStatus: (storeId: string) => Promise<XadikConnectorStatus>;
+  connectXadikConnector: (
+    storeId: string,
+    payload: { apiKey: string; secret: string }
+  ) => Promise<XadikConnectorStatus>;
+  testXadikConnector: (storeId: string) => Promise<XadikConnectorTestResult>;
+  disconnectXadikConnector: (storeId: string) => Promise<void>;
   adminUpdateAccount: (
     targetAccountId: string,
     updates: {
@@ -508,6 +529,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isAutoTest = autoRole !== null;
   const loginLoggedUidRef = useRef<string | null>(null);
   const autoTestApiCredsRef = useRef<Map<string, StoreApiCredentialStatus>>(new Map());
+  const autoTestXadikConnectorRef = useRef<Map<string, XadikConnectorStatus>>(new Map());
 
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(isAutoTest);
@@ -3656,6 +3678,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         supportWhatsApp?: string;
         supportPhone?: string;
         landing?: LandingPageConfig;
+        chatWidget?: ChatWidgetConfig | null;
       },
       note: string
     ) => {
@@ -3696,6 +3719,20 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         input.landing !== undefined
           ? normalizeLandingConfig(input.landing)
           : platformConfig.landing;
+      const nextChatWidget: ChatWidgetConfig | null =
+        input.chatWidget !== undefined
+          ? input.chatWidget
+            ? {
+                provider: input.chatWidget.provider,
+                embedCode: String(input.chatWidget.embedCode || '').slice(0, 12_000),
+                updatedAtMs:
+                  typeof input.chatWidget.updatedAtMs === 'number' &&
+                  Number.isFinite(input.chatWidget.updatedAtMs)
+                    ? Math.trunc(input.chatWidget.updatedAtMs)
+                    : Date.now(),
+              }
+            : null
+          : platformConfig.chatWidget;
 
       cacheWorkerConfigLocally(nextWorker, selectedStore?.name || '');
       const actId = generateDocId('act');
@@ -3713,6 +3750,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           supportWhatsApp: nextWhatsApp,
           supportPhone: nextPhone,
           landing: nextLanding,
+          chatWidget: nextChatWidget,
           updatedAtMs: Date.now(),
         }));
         setActivityLog((prev) => [
@@ -3735,24 +3773,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         const batch = writeBatch(db);
-        batch.set(
-          doc(db, 'payPlatform', 'config'),
-          {
-            workerBaseUrl: nextWorker,
-            migratedFromSettingsMain: platformConfig.migratedFromSettingsMain,
-            migratedStoreId: platformConfig.migratedStoreId,
-            trialPlanId: nextTrialPlan,
-            subscriptionStoreId: nextSubStore,
-            plansSeeded: true,
-            brandLogoUrl: rawBrandUrl,
-            brandLogoDataUrl: nextBrandDataUrl,
-            supportWhatsApp: nextWhatsApp,
-            supportPhone: nextPhone,
-            landing: nextLanding,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
+        const configPayload: Record<string, unknown> = {
+          workerBaseUrl: nextWorker,
+          migratedFromSettingsMain: platformConfig.migratedFromSettingsMain,
+          migratedStoreId: platformConfig.migratedStoreId,
+          trialPlanId: nextTrialPlan,
+          subscriptionStoreId: nextSubStore,
+          plansSeeded: true,
+          brandLogoUrl: rawBrandUrl,
+          brandLogoDataUrl: nextBrandDataUrl,
+          supportWhatsApp: nextWhatsApp,
+          supportPhone: nextPhone,
+          landing: nextLanding,
+          updatedAt: serverTimestamp(),
+        };
+        if (nextChatWidget !== null || input.chatWidget !== undefined) {
+          configPayload.chatWidget = nextChatWidget;
+        }
+        batch.set(doc(db, 'payPlatform', 'config'), configPayload, { merge: true });
         batch.set(doc(db, 'payActivity', actId), {
           actorAccountId: account.id,
           actorEmail: account.email,
@@ -3770,6 +3808,170 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [account, platformConfig, selectedStore, isAutoTest]
+  );
+
+  const adminSaveChatWidgetConfig = useCallback(
+    async (input: { provider: ChatWidgetProvider; embedCode: string }) => {
+      if (!account?.isSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন Chat Widget পরিবর্তন করতে পারেন।');
+      }
+      const provider: ChatWidgetProvider =
+        input.provider === 'xadik' || input.provider === 'custom' ? input.provider : 'none';
+      const trimmedCode = provider === 'none' ? '' : String(input.embedCode || '').trim();
+      if (provider !== 'none' && !trimmedCode) {
+        throw new Error('Embed code খালি রাখা যাবে না।');
+      }
+      if (trimmedCode.length > 12_000) {
+        throw new Error('Embed code সর্বোচ্চ ১২,০০০ অক্ষরের মধ্যে হতে হবে।');
+      }
+      const nextWidget: ChatWidgetConfig = {
+        provider,
+        embedCode: trimmedCode,
+        updatedAtMs: Date.now(),
+      };
+      const note =
+        provider === 'none'
+          ? 'পাবলিক সাইটের Chat Widget বন্ধ করা হয়েছে'
+          : `পাবলিক সাইটের Chat Widget আপডেট (${provider === 'xadik' ? 'XADIK AI' : 'কাস্টম সার্ভিস'})`;
+      await adminSavePlatformSettings({ chatWidget: nextWidget }, note);
+    },
+    [account?.isSuperAdmin, adminSavePlatformSettings]
+  );
+
+  // ─── Super Admin ONLY: XADIK AI Billing Connector (Platform Subscription Store ONLY) ───
+  const getXadikConnectorStatus = useCallback(
+    async (storeId: string): Promise<XadikConnectorStatus> => {
+      if (!activeUser || !account?.isSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন XADIK AI Connector দেখতে পারেন।');
+      }
+      if (isAutoTest) {
+        return (
+          autoTestXadikConnectorRef.current.get(storeId) || {
+            connected: false,
+            apiKey: null,
+            secretMasked: null,
+            secretHead: null,
+            secretTail: null,
+            connectedAtMs: null,
+          }
+        );
+      }
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+      return fetchXadikConnectorStatus(workerBase, storeId, (force) =>
+        fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
+  );
+
+  const connectXadikConnector = useCallback(
+    async (
+      storeId: string,
+      payload: { apiKey: string; secret: string }
+    ): Promise<XadikConnectorStatus> => {
+      if (!activeUser || !account?.isSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন XADIK AI Connector সংযুক্ত করতে পারেন।');
+      }
+      const apiKey = payload.apiKey.trim();
+      const secret = payload.secret.trim();
+      if (!apiKey || !secret) {
+        throw new Error('API Key এবং Secret দুটোই দিতে হবে।');
+      }
+
+      if (isAutoTest) {
+        if (secret.toLowerCase().includes('wrong') || secret.toLowerCase().includes('bad')) {
+          throw new Error('Secret মেলেনি — XADIK AI এই Secret গ্রহণ করেনি (secret_mismatch (HTTP 401))।');
+        }
+        const status: XadikConnectorStatus = {
+          connected: true,
+          apiKey,
+          secretMasked: `${secret.slice(0, 4)}••••••••••••${secret.slice(-4)}`,
+          secretHead: secret.slice(0, 4),
+          secretTail: secret.slice(-4),
+          connectedAtMs: Date.now(),
+        };
+        autoTestXadikConnectorRef.current.set(storeId, status);
+        return status;
+      }
+
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+      return connectXadikConnectorViaWorker(
+        workerBase,
+        storeId,
+        { apiKey, secret },
+        (force) => fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
+  );
+
+  const testXadikConnector = useCallback(
+    async (storeId: string): Promise<XadikConnectorTestResult> => {
+      if (!activeUser || !account?.isSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন সংযোগ পরীক্ষা করতে পারেন।');
+      }
+      if (isAutoTest) {
+        const curr = autoTestXadikConnectorRef.current.get(storeId);
+        if (!curr?.connected) {
+          throw new Error('কোনো সক্রিয় XADIK AI সংযোগ নেই।');
+        }
+        return { ok: true, latencyMs: 42, testedAtMs: Date.now() };
+      }
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+      return testXadikConnectorViaWorker(workerBase, storeId, (force) =>
+        fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
+  );
+
+  const disconnectXadikConnector = useCallback(
+    async (storeId: string): Promise<void> => {
+      if (!activeUser || !account?.isSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন সংযোগ বিচ্ছিন্ন করতে পারেন।');
+      }
+      if (isAutoTest) {
+        autoTestXadikConnectorRef.current.delete(storeId);
+        return;
+      }
+      const workerBase = normalizeWorkerBaseUrl(
+        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
+      );
+      if (!workerBase) {
+        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+      }
+      if (!fbUser) {
+        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
+      }
+      await disconnectXadikConnectorViaWorker(workerBase, storeId, (force) =>
+        fbUser.getIdToken(Boolean(force))
+      );
+    },
+    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
   );
 
   useEffect(() => {
@@ -6148,6 +6350,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       initiateSubscriptionCheckout,
       adminSaveWorkerBaseUrl,
       adminSavePlatformSettings,
+      adminSaveChatWidgetConfig,
+      getXadikConnectorStatus,
+      connectXadikConnector,
+      testXadikConnector,
+      disconnectXadikConnector,
       adminUpdateAccount,
       adminDeleteMerchantAccount,
       adminConvertStoreType,
@@ -6262,6 +6469,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       initiateSubscriptionCheckout,
       adminSaveWorkerBaseUrl,
       adminSavePlatformSettings,
+      adminSaveChatWidgetConfig,
+      getXadikConnectorStatus,
+      connectXadikConnector,
+      testXadikConnector,
+      disconnectXadikConnector,
       adminUpdateAccount,
       adminDeleteMerchantAccount,
       adminConvertStoreType,

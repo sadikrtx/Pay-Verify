@@ -19,6 +19,7 @@ import {
 import { usePayVerify } from '../lib/store';
 import { BENEFIT_ICON_OPTIONS, normalizeLandingConfig } from '../lib/landingConfig';
 import { PublicLandingPage } from './PublicLandingPage';
+import { SuperAdminChatWidgetCard } from './SuperAdminChatWidgetCard';
 import type {
   BenefitIconKey,
   HeroMediaType,
@@ -863,6 +864,9 @@ export const SuperAdminLandingTab: React.FC = () => {
           </div>
         </div>
       </form>
+
+      {/* COMPLETELY SEPARATE Chat Widget setting — own card, own save, independent of billing connectors */}
+      <SuperAdminChatWidgetCard />
 
       {/* Live Preview Panel with Desktop / Mobile Toggle */}
       {showPreview && (

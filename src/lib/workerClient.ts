@@ -1220,4 +1220,326 @@ export async function revokeStoreApiCredentialViaWorker(
   }
 }
 
+// ─── XADIK AI Billing Connector Contract (Prompts 41 & 45 — Super Admin Platform Store ONLY) ───
+
+export interface XadikConnectorStatus {
+  connected: boolean;
+  apiKey: string | null;
+  secretMasked: string | null;
+  secretHead: string | null;
+  secretTail: string | null;
+  connectedAtMs: number | null;
+}
+
+export interface XadikConnectorTestResult {
+  ok: true;
+  latencyMs: number | null;
+  testedAtMs: number;
+  detail?: string;
+}
+
+function mapXadikConnectorWorkerError(
+  actionLabelBn: string,
+  body: Record<string, unknown>,
+  status: number
+): string {
+  const code = String(body.error || body.code || '').trim().toLowerCase();
+  const rawDetail = extractWorkerErrorMessage(body, status);
+
+  if (status === 404 || status === 501) {
+    return `PayVerify Worker-এ XADIK AI Connector এন্ডপয়েন্ট এখনো সক্রিয় নেই (${rawDetail})।`;
+  }
+  if (
+    code.includes('secret_mismatch') ||
+    code.includes('invalid_secret') ||
+    code.includes('signature_mismatch')
+  ) {
+    return `Secret মেলেনি — XADIK AI এই Secret গ্রহণ করেনি (${rawDetail})।`;
+  }
+  if (
+    code.includes('credential_rejected') ||
+    code.includes('invalid_credential') ||
+    code.includes('xadik_rejected') ||
+    code.includes('invalid_api_key') ||
+    code.includes('unauthorized') ||
+    status === 401 ||
+    status === 403
+  ) {
+    return `XADIK AI এই API Key বা Secret গ্রহণ করেনি (${rawDetail})।`;
+  }
+  if (
+    code.includes('unreachable') ||
+    code.includes('timeout') ||
+    code.includes('network') ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return `XADIK AI Worker-এর সাথে সংযোগ করা যায়নি (${rawDetail})।`;
+  }
+  return `${actionLabelBn}: ${rawDetail}`;
+}
+
+function parseXadikConnectorStatusBody(body: Record<string, unknown>): XadikConnectorStatus {
+  const connected = body.connected === true;
+  if (!connected) {
+    return {
+      connected: false,
+      apiKey: null,
+      secretMasked: null,
+      secretHead: null,
+      secretTail: null,
+      connectedAtMs: null,
+    };
+  }
+  const apiKey =
+    typeof body.apiKey === 'string' && body.apiKey.trim()
+      ? body.apiKey.trim()
+      : typeof body.key === 'string' && body.key.trim()
+        ? body.key.trim()
+        : null;
+  const secretMasked =
+    typeof body.secretMasked === 'string' && body.secretMasked.trim()
+      ? body.secretMasked.trim()
+      : null;
+  const secretHead =
+    typeof body.secretHead === 'string' && body.secretHead.trim()
+      ? body.secretHead.trim()
+      : null;
+  const secretTail =
+    typeof body.secretTail === 'string' && body.secretTail.trim()
+      ? body.secretTail.trim()
+      : null;
+  const connectedAtMs = parseTimestampMs(
+    body.connectedAt ?? body.connectedAtMs ?? body.updatedAt ?? body.createdAt
+  );
+
+  return {
+    connected: true,
+    apiKey,
+    secretMasked,
+    secretHead,
+    secretTail,
+    connectedAtMs,
+  };
+}
+
+/**
+ * Worker Contract: GET {workerBaseUrl}/store/{storeId}/xadik-connector
+ * Reads the live server-side billing connector status for the platform subscription store.
+ * NEVER falls back silently to connected=false on HTTP/network failure.
+ */
+export async function fetchXadikConnectorStatus(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<XadikConnectorStatus> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('প্ল্যাটফর্ম স্টোর আইডি সঠিক নয়।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/xadik-connector`,
+      (token) => ({
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`সার্ভারের সাথে সংযোগ করা যায়নি — XADIK AI সংযোগের স্ট্যাটাস আনা যায়নি${detail}।`);
+  }
+
+  const rawText = await res.text().catch(() => '');
+  let body: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      if (!res.ok) {
+        throw new Error(mapXadikConnectorWorkerError('XADIK AI স্ট্যাটাস লোড করা যায়নি', {}, res.status));
+      }
+      throw new Error('সার্ভার থেকে সঠিক JSON তথ্য পাওয়া যায়নি।');
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(mapXadikConnectorWorkerError('XADIK AI স্ট্যাটাস লোড করা যায়নি', body, res.status));
+  }
+
+  return parseXadikConnectorStatusBody(body);
+}
+
+/**
+ * Worker Contract: POST {workerBaseUrl}/store/{storeId}/xadik-connector/connect
+ * Sends the pasted XADIK-issued { apiKey, secret } ONLY to the PayVerify Worker.
+ * The Worker presents the pair ONCE to XADIK Worker's fixed billing/connect URL and stores
+ * it server-side ONLY on handshake success (a failed save NEVER harms an existing connection).
+ */
+export async function connectXadikConnectorViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  payload: { apiKey: string; secret: string },
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<XadikConnectorStatus> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('প্ল্যাটফর্ম স্টোর আইডি সঠিক নয়।');
+  }
+
+  const apiKey = payload.apiKey.trim();
+  const secret = payload.secret.trim();
+  if (!apiKey || !secret) {
+    throw new Error('API Key এবং Secret দুটোই দিতে হবে।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/xadik-connector/connect`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ apiKey, secret }),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`PayVerify Worker-এর সাথে সংযোগ করা যায়নি${detail}।`);
+  }
+
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || body.ok === false) {
+    throw new Error(mapXadikConnectorWorkerError('XADIK AI সংযোগ যাচাই ব্যর্থ হয়েছে', body, res.status));
+  }
+
+  return parseXadikConnectorStatusBody({ ...body, connected: true, apiKey: body.apiKey ?? apiKey });
+}
+
+/**
+ * Worker Contract: POST {workerBaseUrl}/store/{storeId}/xadik-connector/test
+ * Runs a live connection test from the PayVerify Worker to XADIK AI.
+ */
+export async function testXadikConnectorViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<XadikConnectorTestResult> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('প্ল্যাটফর্ম স্টোর আইডি সঠিক নয়।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/xadik-connector/test`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`সংযোগ পরীক্ষা করা যায়নি${detail}।`);
+  }
+
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || body.ok === false) {
+    throw new Error(mapXadikConnectorWorkerError('সংযোগ পরীক্ষা ব্যর্থ হয়েছে', body, res.status));
+  }
+
+  return {
+    ok: true,
+    latencyMs:
+      typeof body.latencyMs === 'number' && Number.isFinite(body.latencyMs)
+        ? Math.max(0, Math.round(body.latencyMs))
+        : null,
+    testedAtMs: parseTimestampMs(body.testedAt ?? body.testedAtMs) ?? Date.now(),
+    detail: typeof body.detail === 'string' ? body.detail : undefined,
+  };
+}
+
+/**
+ * Worker Contract: POST {workerBaseUrl}/store/{storeId}/xadik-connector/disconnect
+ * Clears the stored XADIK AI billing pair on the Worker. Never affects the Chat Widget.
+ */
+export async function disconnectXadikConnectorViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) {
+    throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    throw new Error('প্ল্যাটফর্ম স্টোর আইডি সঠিক নয়।');
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/xadik-connector/disconnect`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    throw new Error(`সংযোগ বিচ্ছিন্ন করা যায়নি${detail}।`);
+  }
+
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || body.ok === false) {
+    throw new Error(mapXadikConnectorWorkerError('সংযোগ বিচ্ছিন্ন করা যায়নি', body, res.status));
+  }
+}
+
+
 

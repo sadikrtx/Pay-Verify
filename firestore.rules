@@ -207,13 +207,24 @@ service cloud.firestore {
         && l.finalCtaButtonText is string && l.finalCtaButtonText.size() <= 60;
     }
 
+    function isValidChatWidgetConfig(w) {
+      return w == null || (
+        w is map
+        && w.keys().hasAll(['provider', 'embedCode', 'updatedAtMs'])
+        && w.keys().hasOnly(['provider', 'embedCode', 'updatedAtMs'])
+        && w.provider in ['none', 'xadik', 'custom']
+        && w.embedCode is string && w.embedCode.size() <= 12000
+        && (w.updatedAtMs == null || (w.updatedAtMs is int && w.updatedAtMs >= 0))
+      );
+    }
+
     function isValidPayPlatform(data) {
       return data.keys().hasAll(['workerBaseUrl', 'updatedAt'])
         && data.keys().hasOnly([
           'workerBaseUrl', 'migratedFromSettingsMain', 'migratedStoreId',
           'trialPlanId', 'subscriptionStoreId', 'plansSeeded',
           'brandLogoUrl', 'brandLogoDataUrl', 'supportWhatsApp', 'supportPhone',
-          'landing', 'updatedAt'
+          'landing', 'chatWidget', 'updatedAt'
         ])
         && data.workerBaseUrl is string && data.workerBaseUrl.size() <= 256
         && (!data.keys().hasAny(['migratedFromSettingsMain']) || data.migratedFromSettingsMain is bool)
@@ -226,6 +237,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['supportWhatsApp']) || data.supportWhatsApp == null || (data.supportWhatsApp is string && data.supportWhatsApp.size() <= 32))
         && (!data.keys().hasAny(['supportPhone']) || data.supportPhone == null || (data.supportPhone is string && data.supportPhone.size() <= 32))
         && (!data.keys().hasAny(['landing']) || isValidLandingConfig(data.landing))
+        && (!data.keys().hasAny(['chatWidget']) || isValidChatWidgetConfig(data.chatWidget))
         && data.updatedAt is timestamp;
     }
 

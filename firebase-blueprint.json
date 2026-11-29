@@ -16,6 +16,7 @@
         "supportWhatsApp": { "type": "string", "maxLength": 32 },
         "supportPhone": { "type": "string", "maxLength": 32 },
         "landing": { "type": "object" },
+        "chatWidget": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workerBaseUrl", "updatedAt"]
