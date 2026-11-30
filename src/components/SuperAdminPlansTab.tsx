@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -8,28 +9,36 @@ import {
   CheckCircle2,
   Copy,
   Edit3,
-  Eye,
-  EyeOff,
   Layers,
   PackagePlus,
   Plus,
   Save,
-  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import { usePayVerify, type AddonDraftInput, type CouponDraftInput, type PlanDraftInput } from '../lib/store';
-import { normalizePaymentAccounts } from '../lib/checkoutFlow';
 import {
   ADDON_KIND_LABELS_BN,
   PLAN_FEATURE_LABELS_BN,
+  computePlanEditorWarnings,
   formatLimitBn,
   formatPlanPriceBn,
+  getEffectiveCouponStatus,
 } from '../lib/planEngine';
 import { formatBanglaDateTime } from '../lib/money';
-import type { AddonKind, PayAddonDoc, PayCouponDoc, PayPlanDoc, PayPlanFeatures } from '../types/payment';
+import {
+  PLATFORM_SUBSCRIPTION_STORE_DEFAULT_NAME,
+  PLATFORM_SUBSCRIPTION_STORE_ID,
+  type AddonKind,
+  type PayAddonDoc,
+  type PayCouponDoc,
+  type PayPlanDoc,
+  type PayPlanFeatures,
+} from '../types/payment';
+import { BanglaDateInput } from './BanglaDateInput';
 
 const EMPTY_FEATURES: PayPlanFeatures = {
   rotation: false,
@@ -75,6 +84,8 @@ export const SuperAdminPlansTab: React.FC = () => {
     adminDeletePlan,
     adminSaveAddon,
     adminSaveCoupon,
+    adminToggleCouponActive,
+    adminDeleteCoupon,
   } = usePayVerify();
 
   const canViewPlans = canAdmin('plans', 'view');
@@ -83,20 +94,24 @@ export const SuperAdminPlansTab: React.FC = () => {
   const canDeletePlans = canAdmin('plans', 'delete');
   const isSuperAdmin = Boolean(account?.isSuperAdmin);
 
+  const platformStore = useMemo(
+    () =>
+      allStores.find(
+        (s) => s.id === PLATFORM_SUBSCRIPTION_STORE_ID || s.type === 'platform'
+      ) || null,
+    [allStores]
+  );
+
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Platform trialPlanId & subscriptionStoreId config
+  // Platform trialPlanId config
   const [trialPlanId, setTrialPlanId] = useState(platformConfig.trialPlanId);
-  const [subscriptionStoreId, setSubscriptionStoreId] = useState(
-    platformConfig.subscriptionStoreId || ''
-  );
   const [cfgSaving, setCfgSaving] = useState(false);
 
   useEffect(() => {
     setTrialPlanId(platformConfig.trialPlanId);
-    setSubscriptionStoreId(platformConfig.subscriptionStoreId || '');
-  }, [platformConfig.trialPlanId, platformConfig.subscriptionStoreId]);
+  }, [platformConfig.trialPlanId]);
 
   // Plan Create / Edit Modal
   const [planModalOpen, setPlanModalOpen] = useState(false);
@@ -129,11 +144,28 @@ export const SuperAdminPlansTab: React.FC = () => {
   const [couponPlanId, setCouponPlanId] = useState('');
   const [couponActive, setCouponActive] = useState(true);
   const [couponSaving, setCouponSaving] = useState(false);
+  const [couponBusyId, setCouponBusyId] = useState<string | null>(null);
+  const [confirmDeleteCouponId, setConfirmDeleteCouponId] = useState<string | null>(null);
 
   const nonArchivedPlans = plans.filter((p) => !p.archived);
-  const adminOwnStores = allStores.filter(
-    (s) => s.type === 'own' || (account && s.accountId === account.id)
-  );
+  const nowMs = Date.now();
+
+  const planEditorWarnings = useMemo(() => {
+    if (!planModalOpen) return [];
+    return computePlanEditorWarnings(
+      {
+        id: editingPlanId || '__new_plan__',
+        name: planDraft.name,
+        priceMonthly: planDraft.priceMonthly,
+        priceYearly: planDraft.priceYearly,
+        storeLimit: planDraft.storeLimit,
+        deviceLimit: planDraft.deviceLimit,
+        dailySessionCap: planDraft.dailySessionCap,
+        archived: planDraft.archived,
+      },
+      plans
+    );
+  }, [planModalOpen, editingPlanId, planDraft, plans]);
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -148,9 +180,8 @@ export const SuperAdminPlansTab: React.FC = () => {
       await adminSavePlatformSettings(
         {
           trialPlanId,
-          subscriptionStoreId: subscriptionStoreId || null,
         },
-        'ট্রায়াল প্ল্যান ও সাবস্ক্রিপশন স্টোর সেটিংস আপডেট'
+        'ট্রায়াল প্ল্যান সেটিংস আপডেট'
       );
       flashNotice('প্ল্যাটফর্ম প্ল্যান সেটিংস সংরক্ষিত হয়েছে।');
     } catch (err) {
@@ -430,6 +461,34 @@ export const SuperAdminPlansTab: React.FC = () => {
     }
   };
 
+  const handleToggleCouponActive = async (coupon: PayCouponDoc) => {
+    setError(null);
+    setCouponBusyId(coupon.id);
+    try {
+      const nextActive = !coupon.active;
+      await adminToggleCouponActive(coupon.id, nextActive);
+      flashNotice(nextActive ? `${coupon.code} চালু করা হয়েছে।` : `${coupon.code} বন্ধ করা হয়েছে।`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'কুপন স্ট্যাটাস পরিবর্তন করা যায়নি।');
+    } finally {
+      setCouponBusyId(null);
+    }
+  };
+
+  const handleDeleteCoupon = async (coupon: PayCouponDoc) => {
+    setError(null);
+    setCouponBusyId(coupon.id);
+    try {
+      await adminDeleteCoupon(coupon.id);
+      setConfirmDeleteCouponId(null);
+      flashNotice(`“${coupon.code}” কুপনটি মুছে ফেলা হয়েছে।`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'কুপন মুছে ফেলা যায়নি।');
+    } finally {
+      setCouponBusyId(null);
+    }
+  };
+
   if (!canViewPlans) {
     return null;
   }
@@ -450,120 +509,58 @@ export const SuperAdminPlansTab: React.FC = () => {
         </div>
       )}
 
-      {/* Subscription Payment Store Settings (Super Admin only) */}
+      {/* Default Trial Plan Settings & Fixed Platform Store Info (Super Admin only) */}
       {isSuperAdmin && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4" data-testid="subscription-payment-store-section">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <h2 className="text-base font-bold text-slate-900">সাবস্ক্রিপশন পেমেন্ট</h2>
-              <p className="text-xs text-slate-500">গ্রাহকরা প্ল্যান কেনার সময় যে স্টোর ও নম্বরে পেমেন্ট করবেন</p>
+              <h2 className="text-base font-bold text-slate-900">ট্রায়াল অ্যাকাউন্টের ডিফল্ট প্ল্যান</h2>
+              <p className="text-xs text-slate-500">নতুন মার্চেন্ট অ্যাকাউন্ট খুললে ডিফল্ট হিসেবে যে ট্রায়াল প্ল্যান পাবে</p>
             </div>
-            {subscriptionStoreId ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                স্টোর নির্ধারণ করা আছে
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800">
-                <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
-                স্টোর নির্ধারণ করা হয়নি
-              </span>
-            )}
           </div>
 
-          <form onSubmit={handleSavePlatformPlanConfig} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  সাবস্ক্রিপশন পেমেন্ট স্টোর (সাবস্ক্রিপশন পেমেন্ট স্টোর)
-                </label>
-                <select
-                  value={subscriptionStoreId}
-                  onChange={(e) => setSubscriptionStoreId(e.target.value)}
-                  data-testid="subscription-store-select"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-medium text-slate-900"
-                >
-                  <option value="">— স্টোর নির্বাচন করুন —</option>
-                  {adminOwnStores.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.type === 'own' ? 'নিজের স্টোর' : 'মার্চেন্ট'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  ট্রায়াল অ্যাকাউন্টের ডিফল্ট প্ল্যান
-                </label>
-                <select
-                  value={trialPlanId}
-                  onChange={(e) => setTrialPlanId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white text-slate-900"
-                >
-                  <option value="">কোনো ফ্রি ট্রায়াল নেই (বন্ধ)</option>
-                  {nonArchivedPlans.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Selected Store Preview Box */}
-            {subscriptionStoreId && (() => {
-              const st = allStores.find((s) => s.id === subscriptionStoreId);
-              if (!st) {
-                return (
-                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                    নির্বাচিত স্টোরটি ডাটাবেজে পাওয়া যায়নি বা মুছে ফেলা হয়েছে। অন্য স্টোর নির্বাচন করুন।
-                  </div>
-                );
-              }
-              const acts = normalizePaymentAccounts(st.paymentAccounts, st.numbers);
-              const activeMethods = Object.entries(acts).filter(([_, entries]) => entries.some((e) => e.active));
-              return (
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-                  <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
-                    <span>নির্বাচিত স্টোর: {st.name}</span>
-                    <span className="text-teal-700 font-mono">ID: {st.id}</span>
-                  </div>
-                  <div className="text-xs text-slate-600 flex flex-wrap gap-3">
-                    {activeMethods.length === 0 ? (
-                      <span className="text-rose-600 font-medium">⚠️ এই স্টোরে কোনো পেমেন্ট নম্বর চালু নেই!</span>
-                    ) : (
-                      activeMethods.map(([method, entries]) => {
-                        const activeEntries = entries.filter((e) => e.active);
-                        return (
-                          <div key={method} className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80">
-                            <strong className="uppercase text-slate-800">{method}:</strong>{' '}
-                            {activeEntries.map((en) => {
-                              const raw = en.number;
-                              const masked = raw.length > 6 ? `${raw.slice(0, 4)}***${raw.slice(-3)}` : raw;
-                              return <span key={en.number} className="font-mono text-slate-700 ml-1">{masked}</span>;
-                            })}
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="submit"
-                disabled={cfgSaving}
-                data-testid="save-subscription-store-btn"
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700 disabled:opacity-50"
+          <form onSubmit={handleSavePlatformPlanConfig} className="flex flex-col sm:flex-row sm:items-end gap-3">
+            <div className="flex-1">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                ট্রায়াল প্ল্যান নির্বাচন করুন
+              </label>
+              <select
+                value={trialPlanId}
+                onChange={(e) => setTrialPlanId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white text-slate-900"
               >
-                <Save className="w-4 h-4" />
-                {cfgSaving ? 'সংরক্ষণ হচ্ছে...' : 'সেটিংস সংরক্ষণ করুন'}
-              </button>
+                <option value="">কোনো ফ্রি ট্রায়াল নেই (বন্ধ)</option>
+                {nonArchivedPlans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
             </div>
+
+            <button
+              type="submit"
+              disabled={cfgSaving}
+              data-testid="save-trial-plan-btn"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700 disabled:opacity-50 shrink-0 min-h-[42px]"
+            >
+              <Save className="w-4 h-4" />
+              {cfgSaving ? 'সংরক্ষণ হচ্ছে...' : 'সেটিংস সংরক্ষণ করুন'}
+            </button>
           </form>
+
+          <div
+            data-testid="plans-platform-store-readonly"
+            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700"
+          >
+            <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>
+              সাবস্ক্রিপশন পেমেন্ট যাবে:{' '}
+              <strong className="text-slate-900">
+                প্ল্যাটফর্ম স্টোরে ({platformStore?.name || PLATFORM_SUBSCRIPTION_STORE_DEFAULT_NAME})
+              </strong>
+            </span>
+          </div>
         </div>
       )}
 
@@ -595,7 +592,7 @@ export const SuperAdminPlansTab: React.FC = () => {
                 plan.archived ? 'bg-slate-50/70 opacity-75' : 'bg-white'
               }`}
             >
-              <div className="space-y-2 min-w-0">
+              <div className="space-y-3 min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-base font-bold text-slate-900">{plan.name}</span>
                   {plan.highlight && (
@@ -616,38 +613,49 @@ export const SuperAdminPlansTab: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                  <span>
-                    মাসিক: <strong className="text-slate-900">{formatPlanPriceBn(plan.priceMonthly)}</strong>
-                  </span>
-                  <span>
-                    বাৎসরিক:{' '}
-                    <strong className="text-slate-900">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 font-medium">মাসিক দাম</div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatPlanPriceBn(plan.priceMonthly)}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 font-medium">বাৎসরিক দাম</div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5">
                       {plan.priceYearly && plan.priceYearly > 0
                         ? formatPlanPriceBn(plan.priceYearly)
                         : 'প্রযোজ্য নয়'}
-                    </strong>
-                  </span>
-                  <span>
-                    স্টোর: <strong className="text-slate-900">{formatLimitBn(plan.storeLimit)}</strong>
-                  </span>
-                  <span>
-                    ডিভাইস: <strong className="text-slate-900">{formatLimitBn(plan.deviceLimit)}</strong>
-                  </span>
-                  <span>
-                    দৈনিক সেশন:{' '}
-                    <strong className="text-slate-900">{formatLimitBn(plan.dailySessionCap)}</strong>
-                  </span>
-                  <span>
-                    মেম্বার:{' '}
-                    <strong className="text-slate-900">
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 font-medium">স্টোর সীমা</div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatLimitBn(plan.storeLimit)}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 font-medium">ডিভাইস সীমা</div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatLimitBn(plan.deviceLimit)}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 font-medium">দৈনিক সেশন</div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatLimitBn(plan.dailySessionCap)}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 font-medium">টিম মেম্বার</div>
+                    <div className="text-xs font-bold text-slate-900 tabular-nums mt-0.5">
                       {plan.features.members.toLocaleString('bn-BD')}
-                    </strong>
-                  </span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
                 {canEditPlans && (
                   <>
                     <button
@@ -670,20 +678,29 @@ export const SuperAdminPlansTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={plan.visibleOnMarketing}
+                      aria-label={`${plan.name} মার্কেটিং পেজে প্রদর্শন`}
+                      data-testid={`plan-visibility-switch-${plan.id}`}
                       onClick={() => void handleQuickToggle(plan, 'visibleOnMarketing')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        plan.visibleOnMarketing
+                          ? 'bg-teal-50 border-teal-200 text-teal-900 hover:bg-teal-100/70'
+                          : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/60'
+                      }`}
                     >
-                      {plan.visibleOnMarketing ? (
-                        <>
-                          <Eye className="w-3.5 h-3.5 text-teal-700" />
-                          দৃশ্যমান
-                        </>
-                      ) : (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5 text-slate-400" />
-                          লুকানো
-                        </>
-                      )}
+                      <span
+                        className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                          plan.visibleOnMarketing ? 'bg-teal-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3 w-3 rounded-full bg-white shadow-xs transition-transform ${
+                            plan.visibleOnMarketing ? 'translate-x-3.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                      <span>{plan.visibleOnMarketing ? 'দৃশ্যমান' : 'লুকানো'}</span>
                     </button>
                     <button
                       type="button"
@@ -859,8 +876,20 @@ export const SuperAdminPlansTab: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-xs">
                 {coupons.map((c) => {
                   const restrictedPlan = c.planId ? plans.find((p) => p.id === c.planId) : null;
+                  const couponStatus = getEffectiveCouponStatus(c, nowMs);
+                  const statusToneClass =
+                    couponStatus.tone === 'emerald'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : couponStatus.tone === 'rose'
+                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        : couponStatus.tone === 'amber'
+                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200';
+                  const rowBusy = couponBusyId === c.id;
+                  const confirmingDelete = confirmDeleteCouponId === c.id;
+
                   return (
-                    <tr key={c.id} className="hover:bg-slate-50/60">
+                    <tr key={c.id} className="hover:bg-slate-50/60" data-testid={`coupon-row-${c.code}`}>
                       <td className="py-3.5 px-5 font-mono font-bold text-slate-900">{c.code}</td>
                       <td className="py-3.5 px-5 font-bold text-emerald-700">{c.percentOff}%</td>
                       <td className="py-3.5 px-5 tabular-nums text-slate-700">
@@ -875,23 +904,67 @@ export const SuperAdminPlansTab: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-5">
                         <span
-                          className={`px-2 py-0.5 rounded-md font-semibold border ${
-                            c.active
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-slate-100 text-slate-500 border-slate-200'
-                          }`}
+                          data-testid={`coupon-status-${c.code}`}
+                          className={`px-2 py-0.5 rounded-md font-semibold border ${statusToneClass}`}
                         >
-                          {c.active ? 'সক্রিয়' : 'বন্ধ'}
+                          {couponStatus.labelBn}
                         </span>
                       </td>
                       <td className="py-3.5 px-5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openCouponModal(c)}
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          সম্পাদনা
-                        </button>
+                        {confirmingDelete ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => void handleDeleteCoupon(c)}
+                              data-testid={`confirm-delete-coupon-${c.code}`}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-50"
+                            >
+                              {rowBusy ? 'মুছছে...' : 'হ্যাঁ, মুছুন'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => setConfirmDeleteCouponId(null)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                            >
+                              বাতিল
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => void handleToggleCouponActive(c)}
+                              data-testid={`toggle-coupon-${c.code}`}
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-50 ${
+                                c.active
+                                  ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {c.active ? 'বন্ধ করুন' : 'চালু করুন'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openCouponModal(c)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              সম্পাদনা
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => setConfirmDeleteCouponId(c.id)}
+                              data-testid={`delete-coupon-${c.code}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              মুছুন
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1129,6 +1202,26 @@ export const SuperAdminPlansTab: React.FC = () => {
                 />
               </div>
 
+              {planEditorWarnings.length > 0 && (
+                <div
+                  data-testid="plan-editor-sanity-warnings"
+                  className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>দাম ও সীমা যাচাই সতর্কতা (সংরক্ষণে বাধা নেই)</span>
+                  </div>
+                  <ul className="space-y-1 text-xs text-amber-900 list-disc pl-5">
+                    {planEditorWarnings.map((w, i) => (
+                      <li key={`${w.code}_${i}`}>{w.messageBn}</li>
+                    ))}
+                  </ul>
+                  <div className="text-[11px] text-amber-800">
+                    এটি কেবল সতর্কতা — চাইলে তবুও সংরক্ষণ করতে পারেন।
+                  </div>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1140,9 +1233,14 @@ export const SuperAdminPlansTab: React.FC = () => {
                 <button
                   type="submit"
                   disabled={planSaving}
+                  data-testid="save-plan-submit-btn"
                   className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50"
                 >
-                  {planSaving ? 'সংরক্ষণ হচ্ছে...' : 'প্ল্যান সংরক্ষণ করুন'}
+                  {planSaving
+                    ? 'সংরক্ষণ হচ্ছে...'
+                    : planEditorWarnings.length > 0
+                      ? 'সতর্কতা সহ সংরক্ষণ করুন'
+                      : 'প্ল্যান সংরক্ষণ করুন'}
                 </button>
               </div>
             </form>
@@ -1321,11 +1419,11 @@ export const SuperAdminPlansTab: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     মেয়াদ শেষ (ঐচ্ছিক)
                   </label>
-                  <input
-                    type="date"
+                  <BanglaDateInput
+                    mode="date"
                     value={couponExpires}
-                    onChange={(e) => setCouponExpires(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    onChange={setCouponExpires}
+                    clearable
                   />
                 </div>
                 <div>

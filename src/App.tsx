@@ -193,7 +193,7 @@ const PortalRouterShell: React.FC = () => {
     );
   };
 
-  if (!authReady || isLoadingMatchingPortalSession) {
+  if ((!authReady && publicRoute !== 'app_download') || isLoadingMatchingPortalSession) {
     return (
       <div className="min-h-screen bg-[#FFF9EC] flex flex-col items-center justify-center gap-4 p-6">
         <PayVerifyBrandMark mode="icon" size="lg" />

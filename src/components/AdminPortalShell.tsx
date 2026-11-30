@@ -1,30 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Activity,
-  Bell,
-  Building2,
-  Layers,
-  LogOut,
-  Megaphone,
-  Menu,
-  MessageSquarePlus,
-  Plug,
-  Receipt,
-  Shield,
-  Smartphone,
-  Sparkles,
-  Store,
-  UserCog,
-  Users,
-  X,
-} from 'lucide-react';
+import { LogOut, Menu, Shield, X } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
-import { computeSuperAdminNotifications } from '../lib/platformLogic';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import {
+  buildAdminNavItems,
   isAdminTabPermitted,
   readInitialUrlArea,
-  readInitialUrlConnector,
   SuperAdminView,
   type AdminNavItemMeta,
   type AdminTab,
@@ -49,10 +30,8 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
     appReleases,
     allAccounts,
     allStores,
-    allSessions,
-    allDevices,
-    activityLog,
-    subscriptionPurchases,
+    platformStoreSessions,
+    unreadAdminNotificationsCount,
     merchantSupportNotes,
     staffMembers,
     platformConfig,
@@ -61,69 +40,51 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
   const isSuperAdmin = Boolean(account?.isSuperAdmin);
   const mustChangeStaffPassword = Boolean(!isSuperAdmin && currentStaff?.mustChangePassword);
 
-  const notifications = useMemo(
-    () => computeSuperAdminNotifications(allAccounts, allDevices, Date.now(), activityLog),
-    [allAccounts, allDevices, activityLog]
+  const visibleNavItems = useMemo<AdminNavItemMeta[]>(
+    () =>
+      buildAdminNavItems({
+        isSuperAdmin,
+        canAdmin,
+        counts: {
+          accounts: allAccounts.length,
+          plans: plans.length,
+          platformSessions: platformStoreSessions.length,
+          appReleases: appReleases.length,
+          merchantNotes: merchantSupportNotes.length,
+          staffMembers: staffMembers.length,
+          unreadNotifications: unreadAdminNotificationsCount,
+          stores: allStores.length,
+          changelog: changelog.length,
+        },
+      }),
+    [
+      isSuperAdmin,
+      canAdmin,
+      allAccounts.length,
+      plans.length,
+      platformStoreSessions.length,
+      appReleases.length,
+      merchantSupportNotes.length,
+      staffMembers.length,
+      unreadAdminNotificationsCount,
+      allStores.length,
+      changelog.length,
+    ]
   );
 
-  const visibleNavItems = useMemo<AdminNavItemMeta[]>(() => {
-    const all: AdminNavItemMeta[] = [
-      { id: 'summary', label: 'রিপোর্ট ও সারসংক্ষেপ', icon: Activity },
-      { id: 'accounts', label: 'মার্চেন্ট', icon: Users, badge: allAccounts.length },
-      { id: 'plans', label: 'প্ল্যান', icon: Layers, badge: plans.length },
-      {
-        id: 'payments',
-        label: 'পেমেন্ট ও লেনদেন',
-        icon: Receipt,
-        badge: allSessions.length + subscriptionPurchases.length,
-      },
-      {
-        id: 'app_updates',
-        label: 'Android App আপডেট',
-        icon: Smartphone,
-        badge: appReleases.length,
-      },
-      {
-        id: 'merchant_notes',
-        label: 'মার্চেন্ট নোট / সাপোর্ট মন্তব্য',
-        icon: MessageSquarePlus,
-        badge: merchantSupportNotes.length,
-      },
-    ];
-
-    if (isSuperAdmin) {
-      all.push(
-        { id: 'platform_store', label: 'প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)', icon: Building2 },
-        { id: 'connectors', label: 'সংযোগ (Connectors)', icon: Plug },
-        { id: 'staff', label: 'স্টাফ', icon: UserCog, badge: staffMembers.length },
-        { id: 'landing', label: 'ল্যান্ডিং পেজ / বিজ্ঞাপন', icon: Megaphone },
-        { id: 'notifications', label: 'বিজ্ঞপ্তি', icon: Bell, badge: notifications.length },
-        { id: 'stores', label: 'সব স্টোর', icon: Store, badge: allStores.length },
-        { id: 'changelog', label: 'নতুন কি এসেছে', icon: Sparkles, badge: changelog.length }
-      );
-    }
-
-    return all.filter((item) => isAdminTabPermitted(item.id, isSuperAdmin, canAdmin));
-  }, [
-    isSuperAdmin,
-    canAdmin,
-    allAccounts.length,
-    plans.length,
-    allSessions.length,
-    subscriptionPurchases.length,
-    appReleases.length,
-    merchantSupportNotes.length,
-    staffMembers.length,
-    notifications.length,
-    allStores.length,
-    changelog.length,
-  ]);
-
-  const [adminTab, setAdminTab] = useState<AdminTab>(() => readInitialUrlArea() ?? 'summary');
-  const [requestedConnector, setRequestedConnector] = useState<'xadik' | null>(() =>
-    readInitialUrlConnector()
-  );
+  const [adminTab, setAdminTab] = useState<AdminTab>(() => {
+    const initial = readInitialUrlArea();
+    if (initial === 'payments' && isSuperAdmin) return 'platform_store';
+    return initial ?? 'summary';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Redirect Super Admin from legacy ?area=payments to the single platform_store view
+  useEffect(() => {
+    if (isSuperAdmin && adminTab === 'payments') {
+      setAdminTab('platform_store');
+    }
+  }, [isSuperAdmin, adminTab]);
 
   // Auto-select first permitted section if no ?area= URL param was given and current default is not permitted
   useEffect(() => {
@@ -141,13 +102,8 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
     window.scrollTo({ top: 0 });
   }, [adminTab]);
 
-  const handleSelectAdminTab = (nextTab: AdminTab, connector?: 'xadik' | null) => {
+  const handleSelectAdminTab = (nextTab: AdminTab) => {
     setAdminTab(nextTab);
-    if (connector !== undefined) {
-      setRequestedConnector(connector);
-    } else if (nextTab !== 'connectors') {
-      setRequestedConnector(null);
-    }
     setMobileMenuOpen(false);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -155,11 +111,7 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
         url.pathname = '/admin';
       }
       url.searchParams.set('area', nextTab);
-      if (nextTab === 'connectors' && connector) {
-        url.searchParams.set('connector', connector);
-      } else {
-        url.searchParams.delete('connector');
-      }
+      url.searchParams.delete('connector');
       window.history.replaceState({}, '', url.pathname + url.search);
     }
   };
@@ -348,7 +300,6 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
             embeddedInAdminShell
             activeTabOverride={adminTab}
             onSelectAdminTab={handleSelectAdminTab}
-            initialConnector={requestedConnector}
             onSignedOut={onSignOut}
           />
         </div>

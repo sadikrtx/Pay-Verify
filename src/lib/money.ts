@@ -1,4 +1,5 @@
 import type { PaySessionDoc, PaySmsDoc } from '../types/payment';
+import { isActivePendingSession, isRealUnmatchedSms } from './merchantTruth';
 
 export const MAX_AMOUNT_PAISA = 100_000_000; // ৳10,00,000.00
 export const MIN_AMOUNT_PAISA = 100; // ৳1.00
@@ -104,9 +105,50 @@ export function formatBanglaDateTime(ms: number | null): string {
   return d.toLocaleString('bn-BD', {
     day: 'numeric',
     month: 'short',
+    year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export const BANGLA_MONTH_NAMES_AD: ReadonlyArray<{ value: number; labelBn: string }> = [
+  { value: 1, labelBn: 'জানুয়ারি' },
+  { value: 2, labelBn: 'ফেব্রুয়ারি' },
+  { value: 3, labelBn: 'মার্চ' },
+  { value: 4, labelBn: 'এপ্রিল' },
+  { value: 5, labelBn: 'মে' },
+  { value: 6, labelBn: 'জুন' },
+  { value: 7, labelBn: 'জুলাই' },
+  { value: 8, labelBn: 'আগস্ট' },
+  { value: 9, labelBn: 'সেপ্টেম্বর' },
+  { value: 10, labelBn: 'অক্টোবর' },
+  { value: 11, labelBn: 'নভেম্বর' },
+  { value: 12, labelBn: 'ডিসেম্বর' },
+];
+
+const BANGLA_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+export function toBanglaDigits(input: string | number): string {
+  return String(input).replace(/\d/g, (d) => BANGLA_DIGITS[Number(d)] ?? d);
+}
+
+/**
+ * Formats an ISO date string ('YYYY-MM-DD' or 'YYYY-MM-DDTHH:mm') into readable Bangla date.
+ */
+export function formatIsoDateBn(iso: string | null | undefined): string {
+  if (!iso || !iso.trim()) return 'নির্ধারিত নয়';
+  const datePart = iso.trim().slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+  if (!match) return iso;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const monthMeta = BANGLA_MONTH_NAMES_AD.find((m) => m.value === month);
+  if (!monthMeta) return iso;
+  const timeMatch = /T(\d{2}):(\d{2})/.exec(iso);
+  const dateLabel = `${toBanglaDigits(day)} ${monthMeta.labelBn} ${toBanglaDigits(year)}`;
+  if (!timeMatch) return dateLabel;
+  return `${dateLabel}, ${toBanglaDigits(timeMatch[1])}:${toBanglaDigits(timeMatch[2])}`;
 }
 
 export interface DashboardMetrics {
@@ -141,14 +183,12 @@ export function computeDashboardMetrics(
         todayTotalPaisa += s.payablePaisa;
         todayMatchedCount += 1;
       }
-    } else if (s.status === 'waiting' && nowMs < s.expiresAtMs) {
+    } else if (isActivePendingSession(s, nowMs)) {
       waitingCount += 1;
     }
   }
 
-  const unmatchedSmsCount = smsList.filter(
-    (m) => !m.simulated && m.matchResult === 'unmatched'
-  ).length;
+  const unmatchedSmsCount = smsList.filter((m) => isRealUnmatchedSms(m)).length;
 
   return {
     todayTotalPaisa,

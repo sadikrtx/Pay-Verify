@@ -12,7 +12,12 @@ export type TestFailureReasonCode = 'amount_mismatch' | 'expired' | 'trxid_used'
 export type PlanStatus = 'trial' | 'active' | 'suspended';
 export type PlanTier = 'basic' | 'pro'; // Stored for legacy backward compatibility only; unused in A2
 export type AccountActivationSource = 'purchase_claim' | 'admin_created' | 'self_registered';
-export type StoreType = 'own' | 'customer';
+export type StoreType = 'own' | 'customer' | 'platform';
+export const PLATFORM_SUBSCRIPTION_STORE_ID = 'store_platform_subscription';
+export const PLATFORM_STORE_ACCOUNT_ID = 'platform';
+export const LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID = 'store_b87236c9bb6d092a6b9c';
+export const PLATFORM_SUBSCRIPTION_STORE_DEFAULT_NAME = 'PayVerify Subscription';
+export const PLATFORM_SUBSCRIPTION_STORE_DEFAULT_BKASH = '01887713212';
 export type StoreMemberRole = 'co-owner' | 'manager' | 'viewer';
 export type AddonKind = '+store' | '+device' | '+dailySessions';
 
@@ -289,8 +294,12 @@ export interface PayStoreDoc {
   sessionMinutes: number;
   storeKeyHash: string;
   storeKeyLegacy?: boolean;
+  storeKeyCreatedAtMs?: number | null;
   webhookUrl: string;
   webhookSecretSet: boolean;
+  webhookSecretTail?: string | null;
+  webhookSecretCreatedAtMs?: number | null;
+  webhookUpdatedAtMs?: number | null;
   lastWebhook: LastWebhookInfo | null;
   logoUrl: string;
   logoDataUrl?: string;
@@ -342,11 +351,17 @@ export interface PayActivityDoc {
 }
 
 export type StaffAreaKey =
+  | 'reports'
   | 'merchants'
   | 'plans'
+  | 'platform_store'
   | 'payments'
+  | 'staff'
+  | 'landing'
+  | 'notifications'
+  | 'stores'
   | 'app_updates'
-  | 'reports'
+  | 'changelog'
   | 'merchant_notes';
 
 export type StaffActionKey = 'view' | 'create' | 'edit' | 'delete' | 'export';
@@ -360,11 +375,17 @@ export interface StaffAreaCrudRule {
 }
 
 export interface StaffRuleMatrix {
+  reports: StaffAreaCrudRule & { export: boolean };
   merchants: StaffAreaCrudRule;
   plans: StaffAreaCrudRule;
+  platform_store: StaffAreaCrudRule;
   payments: StaffAreaCrudRule;
+  staff: StaffAreaCrudRule;
+  landing: StaffAreaCrudRule;
+  notifications: StaffAreaCrudRule;
+  stores: StaffAreaCrudRule;
   app_updates: StaffAreaCrudRule;
-  reports: StaffAreaCrudRule & { export: boolean };
+  changelog: StaffAreaCrudRule;
   merchant_notes: StaffAreaCrudRule;
 }
 

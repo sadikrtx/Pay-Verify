@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Copy,
+  Edit3,
   ExternalLink,
   MessageSquare,
   Power,
@@ -18,23 +19,22 @@ import {
   CHAT_WIDGET_PROVIDER_LABELS_BN,
   inspectChatWidgetEmbedCode,
 } from '../lib/chatWidget';
-import { copyTextToClipboard, readTextFromClipboard } from '../lib/connectors';
+import { copyTextToClipboard, readTextFromClipboard } from '../lib/clipboard';
 import { formatBanglaDateTime } from '../lib/money';
 import type { ChatWidgetProvider } from '../types/payment';
 
 /**
- * Part B — COMPLETELY SEPARATE Chat Widget setting in Super Admin site settings.
- * - Has its OWN save button (never mixed with landing form or XADIK billing connector).
- * - Radio selection and saved live status ALWAYS match 1-to-1 (never says "বন্ধ" while active).
- * - Super Admin ONLY.
+ * চ্যাট উইজেট সেটিংস কার্ড (লকড-প্রথম ও নিজস্ব সংরক্ষণ বাটনসহ)
  */
 export const SuperAdminChatWidgetCard: React.FC = () => {
-  const { account, platformConfig, adminSaveChatWidgetConfig } = usePayVerify();
-  const isSuperAdmin = Boolean(account?.isSuperAdmin);
+  const { canAdmin, platformConfig, adminSaveChatWidgetConfig } = usePayVerify();
+  const canViewLanding = canAdmin('landing', 'view');
+  const canEditLanding = canAdmin('landing', 'edit');
 
   const savedConfig = platformConfig.chatWidget;
   const effectiveSavedProvider: ChatWidgetProvider = savedConfig?.provider ?? 'xadik';
 
+  const [isEditingSection, setIsEditingSection] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<ChatWidgetProvider>(
     effectiveSavedProvider
   );
@@ -42,7 +42,6 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
   const [showOptionalXadikEmbed, setShowOptionalXadikEmbed] = useState<boolean>(
     Boolean(savedConfig?.provider === 'xadik' && savedConfig.embedCode.trim())
   );
-  const [isEditingCustomCode, setIsEditingCustomCode] = useState<boolean>(false);
   const [allowNonEmbedAnyway, setAllowNonEmbedAnyway] = useState(false);
 
   const [saving, setSaving] = useState(false);
@@ -54,15 +53,19 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  useEffect(() => {
+  const resetDraftToSaved = () => {
     const nextProvider: ChatWidgetProvider = savedConfig?.provider ?? 'xadik';
     const nextEmbed = savedConfig?.embedCode ?? '';
     setSelectedProvider(nextProvider);
     setEmbedCodeInput(nextEmbed);
     setShowOptionalXadikEmbed(nextProvider === 'xadik' && Boolean(nextEmbed.trim()));
-    setIsEditingCustomCode(false);
     setAllowNonEmbedAnyway(false);
     setConfirmTurnOff(false);
+    setError(null);
+  };
+
+  useEffect(() => {
+    resetDraftToSaved();
   }, [savedConfig]);
 
   const inspection = useMemo(
@@ -70,7 +73,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
     [embedCodeInput]
   );
 
-  if (!isSuperAdmin) return null;
+  if (!canViewLanding) return null;
 
   const isOff = savedConfig?.provider === 'none';
   const hasSavedEmbed = Boolean(
@@ -80,9 +83,9 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
   const statusPillLabel = isOff
     ? 'বন্ধ'
     : savedConfig === null
-      ? 'চালু · PayVerify সহায়ক (বিল্ট-ইন)'
+      ? 'চালু · বিল্ট-ইন সহায়ক'
       : savedConfig.provider === 'xadik' && !savedConfig.embedCode.trim()
-        ? 'চালু · PayVerify সহায়ক (বিল্ট-ইন)'
+        ? 'চালু · বিল্ট-ইন সহায়ক'
         : `চালু · ${CHAT_WIDGET_PROVIDER_LABELS_BN[savedConfig.provider]}`;
 
   const handlePasteCode = async () => {
@@ -110,6 +113,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
 
   const handleSaveWidget = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditLanding) return;
     setError(null);
     setNotice(null);
 
@@ -117,10 +121,11 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
       setSaving(true);
       try {
         await adminSaveChatWidgetConfig({ provider: 'none', embedCode: '' });
-        setNotice('সাইটের Chat Widget বন্ধ করা হয়েছে — এখন পাবলিক সাইটে কোনো চ্যাট উইজেট দেখাবে না।');
+        setNotice('সাইটের চ্যাট উইজেট বন্ধ করা হয়েছে — এখন পাবলিক সাইটে কোনো চ্যাট উইজেট দেখাবে না।');
         setConfirmTurnOff(false);
+        setIsEditingSection(false);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Chat Widget সংরক্ষণ করা যায়নি।');
+        setError(err instanceof Error ? err.message : 'চ্যাট উইজেট সংরক্ষণ করা যায়নি।');
       } finally {
         setSaving(false);
       }
@@ -132,20 +137,19 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
       try {
         await adminSaveChatWidgetConfig({ provider: 'xadik', embedCode: '' });
         setShowOptionalXadikEmbed(false);
-        setIsEditingCustomCode(false);
         setAllowNonEmbedAnyway(false);
+        setIsEditingSection(false);
         setNotice(
-          'PayVerify সহায়ক (বিল্ট-ইন) চ্যাট বট সক্রিয় হিসেবে সংরক্ষণ করা হয়েছে — গ্রাহকরা লাইভ প্যাকেজের দামসহ সব প্রশ্নের উত্তর পাবেন।'
+          'PayVerify সহায়ক (বিল্ট-ইন) চ্যাট বট সক্রিয় হিসেবে সংরক্ষণ করা হয়েছে।'
         );
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Chat Widget সংরক্ষণ করা যায়নি।');
+        setError(err instanceof Error ? err.message : 'চ্যাট উইজেট সংরক্ষণ করা যায়নি।');
       } finally {
         setSaving(false);
       }
       return;
     }
 
-    // Custom embed code validation (for 'custom' OR optional custom script under 'xadik')
     if (inspection.errorBn) {
       setError(inspection.errorBn);
       textareaRef.current?.focus();
@@ -153,7 +157,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
     }
 
     if (inspection.warningBn && !allowNonEmbedAnyway) {
-      setError('এটা embed code মনে হচ্ছে না — তবুও সংরক্ষণ করতে নিচের চেকবক্সে টিক দিন।');
+      setError('এটা এম্বেড কোড মনে হচ্ছে না — তবুও সংরক্ষণ করতে নিচের চেকবক্সে টিক দিন।');
       return;
     }
 
@@ -163,19 +167,20 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
         provider: selectedProvider,
         embedCode: inspection.trimmed,
       });
-      setIsEditingCustomCode(false);
+      setIsEditingSection(false);
       setAllowNonEmbedAnyway(false);
       setNotice(
-        'Chat Widget সংরক্ষিত হয়েছে — পাবলিক ল্যান্ডিং ও পেমেন্ট পেজে এখনই সক্রিয়। বিলিং সংযোগ অপরিবর্তিত রয়েছে।'
+        'চ্যাট উইজেট সংরক্ষিত হয়েছে — পাবলিক ল্যান্ডিং ও পেমেন্ট পেজে এখনই সক্রিয়।'
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat Widget সংরক্ষণ করা যায়নি।');
+      setError(err instanceof Error ? err.message : 'চ্যাট উইজেট সংরক্ষণ করা যায়নি।');
     } finally {
       setSaving(false);
     }
   };
 
   const handleConfirmTurnOff = async () => {
+    if (!canEditLanding) return;
     setError(null);
     setNotice(null);
     setSaving(true);
@@ -185,10 +190,10 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
       setSelectedProvider('none');
       setEmbedCodeInput('');
       setShowOptionalXadikEmbed(false);
-      setIsEditingCustomCode(false);
-      setNotice('Chat Widget বন্ধ করা হয়েছে। XADIK AI বিলিং সংযোগ এতে প্রভাবিত হয়নি।');
+      setIsEditingSection(false);
+      setNotice('চ্যাট উইজেট বন্ধ করা হয়েছে। স্টোরের API ও পেমেন্ট সংযোগ এতে প্রভাবিত হয়নি।');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat Widget বন্ধ করা যায়নি।');
+      setError(err instanceof Error ? err.message : 'চ্যাট উইজেট বন্ধ করা যায়নি।');
     } finally {
       setSaving(false);
     }
@@ -199,15 +204,15 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
 
   return (
     <section
-      className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5"
+      className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4"
       data-testid="super-admin-chat-widget-card"
     >
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <MessageSquare className="w-4.5 h-4.5 text-teal-700" />
-            <h3 className="text-base font-bold text-slate-900">Chat Widget</h3>
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-teal-700" />
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">চ্যাট উইজেট</h3>
             <span
               data-testid="chat-widget-status-badge"
               className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
@@ -219,21 +224,39 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
               {statusPillLabel}
             </span>
           </div>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            সাইটের নিচের ডান কোণায় কোন চ্যাট বট দেখাবে তা এখান থেকে ঠিক করুন। এটি সম্পূর্ণ আলাদা সেটিং — XADIK AI বিলিং সংযোগের সাথে এর কোনো সম্পর্ক নেই।
+          <p className="text-xs text-slate-500 leading-relaxed">
+            সাইটের নিচের ডান কোণায় কোন চ্যাট বট দেখাবে তা নির্ধারণ করুন। এটি সম্পূর্ণ আলাদা সেটিং।
           </p>
         </div>
 
-        <a
-          href="/"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="chat-widget-view-site-link"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 shrink-0 min-h-[40px]"
-        >
-          সাইটে দেখুন
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <a
+            href="/"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="chat-widget-view-site-link"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            সাইটে দেখুন
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+
+          {canEditLanding && !isEditingSection && (
+            <button
+              type="button"
+              data-testid="chat-widget-edit-section-btn"
+              onClick={() => {
+                resetDraftToSaved();
+                setNotice(null);
+                setIsEditingSection(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              সম্পাদনা
+            </button>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -256,81 +279,83 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
         </div>
       )}
 
-      {/* Saved Custom Embed Summary (when custom embed snippet is saved and not editing) */}
-      {hasSavedEmbed && savedConfig && !isEditingCustomCode && (
-        <div
-          data-testid="chat-widget-saved-panel"
-          className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="text-sm font-bold text-slate-900">
-                সংরক্ষিত Embed Code ({CHAT_WIDGET_PROVIDER_LABELS_BN[savedConfig.provider]})
-              </div>
-              {savedConfig.updatedAtMs && (
-                <div className="text-xs text-slate-500">
-                  সর্বশেষ সংরক্ষণ: {formatBanglaDateTime(savedConfig.updatedAtMs)}
+      {/* LOCKED SUMMARY MODE */}
+      {!isEditingSection ? (
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+          {hasSavedEmbed && savedConfig ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-slate-900">
+                    সংরক্ষিত এম্বেড কোড ({CHAT_WIDGET_PROVIDER_LABELS_BN[savedConfig.provider]})
+                  </div>
+                  {savedConfig.updatedAtMs && (
+                    <div className="text-[11px] text-slate-500">
+                      সর্বশেষ সংরক্ষণ: {formatBanglaDateTime(savedConfig.updatedAtMs)}
+                    </div>
+                  )}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySavedCode()}
+                  data-testid="chat-widget-copy-saved-btn"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                    copiedSaved
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {copiedSaved ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      কপি হয়েছে
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      কপি
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre
+                data-testid="chat-widget-saved-code"
+                className="p-3 rounded-xl bg-white border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap break-all max-h-40 overflow-y-auto select-all"
+              >
+                {savedConfig.embedCode}
+              </pre>
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+              <span>
+                বর্তমান মাধ্যম:{' '}
+                <strong className="text-slate-900">
+                  {isOff
+                    ? 'বন্ধ (সাইটে কোনো চ্যাট উইজেট দেখানো হচ্ছে না)'
+                    : 'বিল্ট-ইন PayVerify সহায়ক চ্যাট বট'}
+                </strong>
+              </span>
+              {savedConfig?.updatedAtMs && (
+                <span className="text-[11px] text-slate-500">
+                  আপডেট: {formatBanglaDateTime(savedConfig.updatedAtMs)}
+                </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => void handleCopySavedCode()}
-              data-testid="chat-widget-copy-saved-btn"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                copiedSaved
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              {copiedSaved ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  কপি হয়েছে
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  Copy
-                </>
-              )}
-            </button>
-          </div>
+          )}
 
-          <pre
-            data-testid="chat-widget-saved-code"
-            className="p-3 rounded-xl bg-white border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap break-all max-h-48 overflow-y-auto select-all"
-          >
-            {savedConfig.embedCode}
-          </pre>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedProvider(savedConfig.provider);
-                setEmbedCodeInput(savedConfig.embedCode);
-                if (savedConfig.provider === 'xadik') setShowOptionalXadikEmbed(true);
-                setIsEditingCustomCode(true);
-                setError(null);
-                setNotice(null);
-              }}
-              data-testid="chat-widget-replace-btn"
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 hover:bg-slate-100 min-h-[42px]"
-            >
-              Embed code বদলান
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setConfirmTurnOff(true)}
-              data-testid="chat-widget-turn-off-btn"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 min-h-[42px]"
-            >
-              <Power className="w-3.5 h-3.5" />
-              Widget বন্ধ করুন
-            </button>
-          </div>
+          {canEditLanding && !isOff && (
+            <div className="pt-1 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmTurnOff((v) => !v)}
+                data-testid="chat-widget-turn-off-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100"
+              >
+                <Power className="w-3.5 h-3.5" />
+                চ্যাট উইজেট বন্ধ করুন
+              </button>
+            </div>
+          )}
 
           {confirmTurnOff && (
             <div
@@ -338,10 +363,10 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
               className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5"
             >
               <div className="text-sm font-bold text-rose-900">
-                সাইটের Chat Widget বন্ধ করবেন?
+                সাইটের চ্যাট উইজেট বন্ধ করবেন?
               </div>
               <p className="text-xs text-rose-800">
-                বন্ধ করলে পাবলিক সাইটে কোনো চ্যাট উইজেট লোড হবে না। আপনার XADIK AI বিলিং সংযোগ সম্পূর্ণ অক্ষুণ্ণ থাকবে।
+                বন্ধ করলে পাবলিক সাইটে কোনো চ্যাট উইজেট লোড হবে না। স্টোরের API ও পেমেন্ট সংযোগ সম্পূর্ণ অক্ষুণ্ণ থাকবে।
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -365,13 +390,11 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
             </div>
           )}
         </div>
-      )}
-
-      {/* Provider Choice & Configuration Form (always synced 1-to-1 with saved state) */}
-      {(!hasSavedEmbed || isEditingCustomCode) && (
-        <form onSubmit={handleSaveWidget} className="space-y-4" data-testid="chat-widget-form">
+      ) : (
+        /* UNLOCKED EDIT MODE */
+        <form onSubmit={handleSaveWidget} className="space-y-4 pt-2 border-t border-slate-100" data-testid="chat-widget-form">
           <div className="space-y-2.5">
-            <div className="text-sm font-bold text-slate-900">কোন চ্যাট উইজেট ব্যবহার করবেন?</div>
+            <div className="text-xs font-bold text-slate-900">কোন চ্যাট উইজেট ব্যবহার করবেন?</div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {(['xadik', 'custom', 'none'] as ChatWidgetProvider[]).map((provider) => {
                 const active = selectedProvider === provider;
@@ -401,7 +424,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
                       }}
                       className="mt-0.5 text-teal-600 focus:ring-teal-500"
                     />
-                    <span className="text-sm font-bold leading-snug">
+                    <span className="text-xs sm:text-sm font-bold leading-snug">
                       {CHAT_WIDGET_PROVIDER_LABELS_BN[provider]}
                     </span>
                   </label>
@@ -418,10 +441,10 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
               <div className="text-sm font-bold text-teal-950">
                 PayVerify সহায়ক বিল্ট-ইন চ্যাট বট প্রস্তুত আছে
               </div>
-              <ol className="space-y-1.5 text-sm text-teal-900 leading-relaxed list-decimal list-inside">
-                <li>একটাই বাটন (নিচের ডান কোণায়) — পুরনো ডাবল বাটন ও সংযোগ ত্রুটি ছাড়া চলে।</li>
-                <li>গ্রাহক «প্যাকেজের দাম কত?» জিজ্ঞাসা করলে লাইভ প্যাকেজের আসল দাম উত্তর দেয়।</li>
-                <li>চাইলে নিচে অপশনাল এক্সটার্নাল embed code দিতে পারেন, অথবা সরাসরি সংরক্ষণ করুন।</li>
+              <ol className="space-y-1.5 text-xs sm:text-sm text-teal-900 leading-relaxed list-decimal list-inside">
+                <li>একটি মাত্র বাটন (নিচের ডান কোণায়) — ডাবল বাটন বা সংযোগ ত্রুটি ছাড়া চলে।</li>
+                <li>গ্রাহক প্যাকেজের দাম জিজ্ঞাসা করলে লাইভ প্যাকেজের আসল দাম উত্তর দেয়।</li>
+                <li>চাইলে নিচে ঐচ্ছিক আলাদা এম্বেড কোড দিতে পারেন, অথবা সরাসরি সংরক্ষণ করুন।</li>
               </ol>
 
               <label className="inline-flex items-center gap-2 pt-1 text-xs font-bold text-teal-950 cursor-pointer">
@@ -435,7 +458,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
                   }}
                   className="rounded border-teal-400 text-teal-700"
                 />
-                ঐচ্ছিক: আলাদা এক্সটার্নাল Embed Code বসাতে চাই
+                ঐচ্ছিক: আলাদা এম্বেড কোড বসাতে চাই
               </label>
             </div>
           )}
@@ -444,7 +467,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
             <div className="space-y-2.5">
               <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
                 <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>শুধু বিশ্বস্ত সার্ভিসের code বসান।</span>
+                <span>শুধুমাত্র বিশ্বস্ত সার্ভিসের কোড বসান।</span>
               </div>
 
               <div className="flex items-center justify-between gap-2">
@@ -452,7 +475,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
                   htmlFor="chat-widget-embed-textarea"
                   className="text-xs font-bold text-slate-800"
                 >
-                  Embed Code ({CHAT_WIDGET_PROVIDER_LABELS_BN[selectedProvider]})
+                  এম্বেড কোড ({CHAT_WIDGET_PROVIDER_LABELS_BN[selectedProvider]})
                 </label>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -462,7 +485,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                   >
                     <ClipboardPaste className="w-3.5 h-3.5" />
-                    Paste
+                    পেস্ট
                   </button>
                   {embedCodeInput.length > 0 && (
                     <button
@@ -472,7 +495,8 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
                         setAllowNonEmbedAnyway(false);
                         textareaRef.current?.focus();
                       }}
-                      aria-label="Embed code মুছুন"
+                      aria-label="এম্বেড কোড মুছুন"
+                      title="এম্বেড কোড মুছুন"
                       data-testid="chat-widget-clear-btn"
                       className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                     >
@@ -500,7 +524,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
 
               {pasteHint && (
                 <p className="text-xs text-teal-700 font-medium">
-                  ঘরটি সিলেক্ট করা আছে — Ctrl+V বা লং-প্রেস করে Paste করুন।
+                  ঘরটি সিলেক্ট করা আছে — কীবোর্ড থেকে পেস্ট করুন।
                 </p>
               )}
 
@@ -525,7 +549,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
                       onChange={(e) => setAllowNonEmbedAnyway(e.target.checked)}
                       className="rounded border-amber-400 text-amber-700"
                     />
-                    আমি নিশ্চিত, এই code-টিই সংরক্ষণ করতে চাই
+                    আমি নিশ্চিত, এই কোডটিই সংরক্ষণ করতে চাই
                   </label>
                 </div>
               )}
@@ -533,34 +557,29 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
-            {hasSavedEmbed && isEditingCustomCode && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  setIsEditingCustomCode(false);
-                  setSelectedProvider(savedConfig?.provider ?? 'xadik');
-                  setEmbedCodeInput(savedConfig?.embedCode ?? '');
-                  setError(null);
-                  setAllowNonEmbedAnyway(false);
-                }}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 min-h-[44px]"
-              >
-                বাতিল (আগের code থাকুক)
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                resetDraftToSaved();
+                setIsEditingSection(false);
+              }}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              বাতিল
+            </button>
             <button
               type="submit"
               disabled={saving}
               data-testid="chat-widget-save-btn"
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B3B36] disabled:opacity-50 min-h-[44px] shadow-xs"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold hover:bg-[#0B3B36] disabled:opacity-50 shadow-xs"
             >
               <Save className="w-4 h-4" />
               {saving
                 ? 'সংরক্ষণ হচ্ছে...'
                 : selectedProvider === 'none'
-                  ? 'Widget বন্ধ হিসেবে সংরক্ষণ করুন'
-                  : 'Chat Widget সংরক্ষণ করুন'}
+                  ? 'চ্যাট উইজেট বন্ধ হিসেবে সংরক্ষণ করুন'
+                  : 'সংরক্ষণ করুন'}
             </button>
           </div>
         </form>

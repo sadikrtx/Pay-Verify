@@ -363,8 +363,8 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
               data-testid={`save-number-${method}-${testSuffix}`}
               className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white text-sm font-semibold shadow-2xs disabled:opacity-50 transition-colors"
             >
-              <Save className="w-4 h-4" />
-              {savingRow ? 'সংরক্ষণ হচ্ছে…' : 'সংরক্ষণ করুন'}
+              <Save className="w-4 h-4 shrink-0" />
+              <span>{savingRow ? 'সংরক্ষণ হচ্ছে…' : 'সংরক্ষণ করুন'}</span>
             </button>
             <button
               type="button"
@@ -373,8 +373,8 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
               data-testid={`cancel-number-${method}-${testSuffix}`}
               className="inline-flex items-center justify-center gap-1 min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold transition-colors"
             >
-              <X className="w-4 h-4" />
-              বাতিল
+              <X className="w-4 h-4 shrink-0" />
+              <span>বাতিল</span>
             </button>
           </div>
         </div>
@@ -565,11 +565,11 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
                     }`}
                   >
                     <span
-                      className={`w-2.5 h-2.5 rounded-full ${
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                         isOn ? 'bg-emerald-600' : 'bg-slate-400'
                       }`}
                     />
-                    {isOn ? 'চালু (ON)' : 'বন্ধ (OFF)'}
+                    <span>{isOn ? 'চালু (ON)' : 'বন্ধ (OFF)'}</span>
                   </button>
 
                   {!hasSaved && (
@@ -611,8 +611,8 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
                         data-testid={`add-number-${method}`}
                         className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white text-sm font-semibold transition-colors"
                       >
-                        <Plus className="w-4 h-4" />
-                        নম্বর যোগ করুন
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span>নম্বর যোগ করুন</span>
                       </button>
                     )}
                   </div>
@@ -749,8 +749,8 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
                               data-testid={`edit-number-${method}-${idx}`}
                               className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 transition-colors"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
-                              এডিট করুন
+                              <Pencil className="w-3.5 h-3.5 shrink-0" />
+                              <span>এডিট করুন</span>
                             </button>
                             <button
                               type="button"
@@ -763,8 +763,8 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
                               data-testid={`delete-number-${method}-${idx}`}
                               className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-bold text-rose-700 transition-colors"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              মুছুন
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>মুছুন</span>
                             </button>
                           </div>
                         )}
@@ -831,8 +831,8 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
                     data-testid={`add-another-number-${method}`}
                     className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 hover:border-slate-400 transition-colors"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    আরেকটি {brand.name} নম্বর যোগ করুন
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span>{`আরেকটি ${brand.name} নম্বর যোগ করুন`}</span>
                   </button>
                 )}
               </div>

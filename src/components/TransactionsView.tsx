@@ -1,21 +1,35 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
   ChevronUp,
+  Info,
   Link2,
   Search,
   X,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import { formatBanglaDateTime, formatBdt } from '../lib/money';
+import {
+  explainUnmatchedSmsReasonBn,
+  isActivePendingSession,
+  isSimulatedOrTestSms,
+  maskSmsWalletBalance,
+} from '../lib/merchantTruth';
 import type { PaySmsDoc, SmsMatchResult } from '../types/payment';
 import { SmsMatchChip, TestModeBadge, WalletMethodChip } from './WalletBadge';
 
 type SmsFilter = 'all' | SmsMatchResult;
 
 export const TransactionsView: React.FC = () => {
-  const { smsList, accountSessions, matchUnmatchedSmsToSession } = usePayVerify();
+  const {
+    selectedStore,
+    storeSessions,
+    storeSmsPartition,
+    matchUnmatchedSmsToSession,
+  } = usePayVerify();
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [filter, setFilter] = useState<SmsFilter>('all');
   const [search, setSearch] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -25,14 +39,21 @@ export const TransactionsView: React.FC = () => {
   const [matching, setMatching] = useState(false);
   const [matchError, setMatchError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Only active (unexpired, non-test) waiting sessions of the currently selected store
   const waitingSessions = useMemo(
-    () => accountSessions.filter((s) => s.status === 'waiting'),
-    [accountSessions]
+    () => storeSessions.filter((s) => isActivePendingSession(s, nowMs)),
+    [storeSessions, nowMs]
   );
 
+  // Strictly scoped to the currently selected store
   const filteredSms = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return smsList.filter((m) => {
+    return storeSmsPartition.storeSms.filter((m) => {
       if (filter !== 'all' && m.matchResult !== filter) return false;
       if (!q) return true;
       return (
@@ -41,7 +62,7 @@ export const TransactionsView: React.FC = () => {
         m.raw.toLowerCase().includes(q)
       );
     });
-  }, [smsList, filter, search]);
+  }, [storeSmsPartition.storeSms, filter, search]);
 
   const handleConfirmMatch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,8 +90,15 @@ export const TransactionsView: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">SMS লগ</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">SMS লগ</h1>
+          {selectedStore && (
+            <p className="text-xs text-slate-500 mt-0.5">
+              শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের SMS ইতিহাস
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Filter & Search */}
@@ -104,13 +132,15 @@ export const TransactionsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Account-wide SMS Table */}
+      {/* Store-Scoped SMS Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         {filteredSms.length === 0 ? (
           <div className="py-16 px-6 text-center">
-            <p className="text-sm font-semibold text-slate-700">এখনো কোনো SMS লগ নেই</p>
+            <p className="text-sm font-semibold text-slate-700">
+              এই স্টোরে এখনো কোনো SMS লগ নেই
+            </p>
             <p className="text-xs text-slate-400 mt-1">
-              ফোন অ্যাপ থেকে পেমেন্ট SMS এলে এখানে লাইভ দেখা যাবে
+              ফোন অ্যাপ থেকে এই স্টোরের পেমেন্ট SMS এলে এখানে লাইভ দেখা যাবে
             </p>
           </div>
         ) : (
@@ -130,6 +160,12 @@ export const TransactionsView: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredSms.map((sms) => {
                   const isExpanded = expandedId === sms.id;
+                  const isTestSms = isSimulatedOrTestSms(sms);
+                  const isUnmatched = sms.matchResult !== 'matched' && !sms.matched;
+                  const mismatchReasonBn =
+                    isUnmatched && !isTestSms
+                      ? explainUnmatchedSmsReasonBn(sms, storeSessions, nowMs)
+                      : null;
                   return (
                     <React.Fragment key={sms.id}>
                       <tr
@@ -152,11 +188,16 @@ export const TransactionsView: React.FC = () => {
                           {formatBanglaDateTime(sms.receivedAtMs)}
                         </td>
                         <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <SmsMatchChip result={sms.matchResult} />
-                            {sms.simulated && <TestModeBadge label="TEST · সিমুলেশন" />}
-                            {sms.dismissed && (
-                              <span className="text-[11px] text-slate-400">(বাদ দেওয়া)</span>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <SmsMatchChip result={sms.matchResult} />
+                              {isTestSms && <TestModeBadge label="টেস্ট" />}
+                              {sms.dismissed && (
+                                <span className="text-[11px] text-slate-400">(বাদ দেওয়া)</span>
+                              )}
+                            </div>
+                            {mismatchReasonBn && (
+                              <div className="text-[11px] text-slate-500">{mismatchReasonBn}</div>
                             )}
                           </div>
                         </td>
@@ -165,7 +206,7 @@ export const TransactionsView: React.FC = () => {
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-2">
-                            {(sms.matchResult === 'unmatched' || !sms.matched) && (
+                            {isUnmatched && !isTestSms && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -198,10 +239,10 @@ export const TransactionsView: React.FC = () => {
                         <tr className="bg-slate-50/70">
                           <td colSpan={7} className="px-4 py-3.5">
                             <div className="text-xs font-semibold text-slate-500 mb-1.5">
-                              মূল SMS বার্তা
+                              মূল SMS বার্তা (ব্যালেন্স গোপন রাখা হয়েছে)
                             </div>
                             <pre className="p-3 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-800 whitespace-pre-wrap break-words">
-                              {sms.raw || '(কোনো মূল টেক্সট নেই)'}
+                              {sms.raw ? maskSmsWalletBalance(sms.raw) : '(কোনো মূল টেক্সট নেই)'}
                             </pre>
                             {sms.sessionId && (
                               <div className="mt-2 text-xs text-slate-500 font-mono">
@@ -220,7 +261,20 @@ export const TransactionsView: React.FC = () => {
         )}
       </div>
 
-      {/* Match Unmatched SMS to Waiting Session Modal */}
+      {/* Honest notice when account has unattributed SMS without storeId */}
+      {storeSmsPartition.unattributedRealSms.length > 0 && (
+        <div className="flex items-start gap-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
+          <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+          <span>
+            এই অ্যাকাউন্টে আরও{' '}
+            <strong>{storeSmsPartition.unattributedRealSms.length.toLocaleString('bn-BD')}টি</strong>{' '}
+            SMS আছে যেগুলোতে সার্ভার থেকে স্টোর আইডি যুক্ত আসেনি, তাই সেগুলো এই স্টোরের লগে দেখানো
+            হচ্ছে না।
+          </span>
+        </div>
+      )}
+
+      {/* Match Unmatched SMS to Active Waiting Session Modal (selected store only) */}
       {matchTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6">
@@ -253,7 +307,7 @@ export const TransactionsView: React.FC = () => {
 
             {waitingSessions.length === 0 ? (
               <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 mb-4">
-                বর্তমানে কোনো অপেক্ষমাণ সেশন নেই।
+                এই স্টোরে বর্তমানে কোনো সক্রিয় অপেক্ষমাণ সেশন নেই।
               </div>
             ) : (
               <form onSubmit={handleConfirmMatch} className="space-y-4">

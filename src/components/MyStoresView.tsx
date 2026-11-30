@@ -1,8 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, Copy, Plus, Store, X } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
-import { formatBdt } from '../lib/money';
-import { computeTodayStoreStats, getStorePermissions } from '../lib/platformLogic';
+import { copyTextToClipboard } from '../lib/clipboard';
+import { formatBanglaDateTime, formatBdt } from '../lib/money';
+import { getStorePermissions } from '../lib/platformLogic';
+import {
+  computeStoreCardMetrics,
+  getMerchantStoreRoleLabel,
+} from '../lib/merchantTruth';
 import { canCreateStoreUnderPlan, formatLimitBn } from '../lib/planEngine';
 
 interface MyStoresViewProps {
@@ -31,8 +36,14 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
     rawKey: string;
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedStoreId, setCopiedStoreId] = useState<string | null>(null);
 
-  const nowMs = Date.now();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const createCheck = useMemo(() => {
     if (!account || !effectivePlan) {
@@ -75,9 +86,11 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
         <div className="flex items-center gap-3 flex-wrap">
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">আমার স্টোরসমূহ</h1>
           {effectivePlan && (
-            <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 tabular-nums">
-              {ownedStores.length.toLocaleString('bn-BD')} /{' '}
-              {formatLimitBn(effectivePlan.storeLimit)} ({effectivePlan.plan.name})
+            <span
+              data-testid="my-stores-limit-badge"
+              className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 tabular-nums"
+            >
+              {`${ownedStores.length.toLocaleString('bn-BD')} / ${formatLimitBn(effectivePlan.storeLimit)} · ${effectivePlan.plan.name}`}
             </span>
           )}
         </div>
@@ -117,14 +130,17 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {accessibleStores.map((store) => {
             const sessionsForStore = accountSessions.filter((s) => s.storeId === store.id);
-            const todayStats = computeTodayStoreStats(sessionsForStore, nowMs);
+            const cardMetrics = computeStoreCardMetrics(sessionsForStore, nowMs);
             const perms = getStorePermissions(store, account);
+            const merchantRoleLabel = getMerchantStoreRoleLabel(perms.roleLabelBn);
             const isSelected = store.id === selectedStoreId;
             const isPaused = pausedStoreIds.has(store.id);
+            const isCopied = copiedStoreId === store.id;
 
             return (
               <div
                 key={store.id}
+                data-testid={`my-store-card-${store.id}`}
                 className={`bg-white rounded-2xl border p-5 shadow-xs flex flex-col justify-between gap-4 transition-colors ${
                   isPaused
                     ? 'border-amber-300 bg-amber-50/20'
@@ -148,7 +164,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                           {store.type === 'own' ? 'নিজের' : 'কাস্টমার'}
                         </span>
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-teal-50 text-teal-800 border border-teal-200">
-                          {perms.roleLabelBn}
+                          {merchantRoleLabel}
                         </span>
                         {isPaused && (
                           <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
@@ -164,19 +180,94 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-                      <div className="text-[11px] text-slate-500">আজকের সেশন</div>
-                      <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                        {todayStats.sessionsToday.toLocaleString('bn-BD')}
+                  {/* Store ID + Copy */}
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                    <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-500 shrink-0 font-semibold">ID:</span>
+                      <code
+                        data-testid={`store-card-id-${store.id}`}
+                        className="font-mono text-slate-700 truncate select-all"
+                        title={store.id}
+                      >
+                        {store.id}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`copy-store-card-id-${store.id}`}
+                      onClick={() => {
+                        void copyTextToClipboard(store.id).then((ok) => {
+                          if (ok) {
+                            setCopiedStoreId(store.id);
+                            window.setTimeout(() => {
+                              setCopiedStoreId((curr) => (curr === store.id ? null : curr));
+                            }, 2000);
+                          }
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors shrink-0 ${
+                        isCopied
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check className="w-3 h-3 shrink-0" />
+                          <span>কপি হয়েছে</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3 shrink-0" />
+                          <span>কপি</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-0.5">
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                      <div className="text-[11px] text-slate-500">অপেক্ষমাণ</div>
+                      <div
+                        className="text-base font-bold text-amber-700 tabular-nums mt-0.5"
+                        data-testid={`store-pending-count-${store.id}`}
+                      >
+                        {cardMetrics.activePendingCount.toLocaleString('bn-BD')}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-                      <div className="text-[11px] text-slate-500">আজকের পেমেন্ট</div>
-                      <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
-                        {formatBdt(todayStats.paidTodayPaisa)}
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                      <div className="text-[11px] text-slate-500">মোট সেশন</div>
+                      <div
+                        className="text-base font-bold text-slate-900 tabular-nums mt-0.5"
+                        data-testid={`store-total-sessions-${store.id}`}
+                      >
+                        {cardMetrics.totalSessionsCount.toLocaleString('bn-BD')}
                       </div>
                     </div>
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                      <div className="text-[11px] text-slate-500">মোট পেমেন্ট</div>
+                      <div
+                        className="text-base font-bold text-emerald-700 tabular-nums mt-0.5 truncate"
+                        data-testid={`store-total-payments-${store.id}`}
+                      >
+                        {formatBdt(cardMetrics.totalPaidPaisa)}
+                      </div>
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        {`${cardMetrics.totalPaidCount.toLocaleString('bn-BD')}টি পরিশোধিত`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex items-center justify-between gap-2 text-[11px] text-slate-600 pt-0.5"
+                    data-testid={`store-last-activity-${store.id}`}
+                  >
+                    <span className="text-slate-500">সর্বশেষ কার্যক্রম</span>
+                    <span className="font-medium text-slate-700 text-right">
+                      {cardMetrics.lastActivityMs
+                        ? formatBanglaDateTime(cardMetrics.lastActivityMs)
+                        : 'এখনো কোনো কার্যক্রম নেই'}
+                    </span>
                   </div>
                 </div>
 

@@ -11,6 +11,11 @@ import { cloneDefaultLandingConfig, normalizeLandingConfig } from './landingConf
 import { normalizeStaffRuleMatrix } from './staffRoles';
 import {
   DEFAULT_STORE_ACCENT,
+  LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID,
+  PLATFORM_STORE_ACCOUNT_ID,
+  PLATFORM_SUBSCRIPTION_STORE_DEFAULT_BKASH,
+  PLATFORM_SUBSCRIPTION_STORE_DEFAULT_NAME,
+  PLATFORM_SUBSCRIPTION_STORE_ID,
   SEEDED_PLAN_IDS,
   TRIAL_DURATION_MS,
   type AccountActivationSource,
@@ -47,7 +52,7 @@ export const DEFAULT_PLATFORM_CONFIG: PayPlatformConfig = {
   migratedFromSettingsMain: false,
   migratedStoreId: null,
   trialPlanId: SEEDED_PLAN_IDS.standard,
-  subscriptionStoreId: null,
+  subscriptionStoreId: PLATFORM_SUBSCRIPTION_STORE_ID,
   plansSeeded: false,
   brandLogoUrl: '',
   brandLogoDataUrl: '',
@@ -86,7 +91,7 @@ export function mapPlatformConfig(d: DocumentData): PayPlatformConfig {
         : d.trialPlanId
           ? String(d.trialPlanId)
           : '',
-    subscriptionStoreId: d.subscriptionStoreId ? String(d.subscriptionStoreId) : null,
+    subscriptionStoreId: PLATFORM_SUBSCRIPTION_STORE_ID,
     plansSeeded: Boolean(d.plansSeeded),
     brandLogoUrl: typeof d.brandLogoUrl === 'string' ? d.brandLogoUrl.trim() : '',
     brandLogoDataUrl: isValidLogoDataUrl(rawBrandLogoDataUrl) ? rawBrandLogoDataUrl : '',
@@ -352,12 +357,21 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
   const numberEnabled = enforceEnabledRequiresSavedNumber(rawEnabled, paymentAccounts);
   const rawLogoDataUrl = typeof d.logoDataUrl === 'string' ? d.logoDataUrl : '';
 
+  const isPlatformStore =
+    id === PLATFORM_SUBSCRIPTION_STORE_ID ||
+    d.type === 'platform' ||
+    String(d.accountId || '') === PLATFORM_STORE_ACCOUNT_ID;
+
   return {
     id,
-    accountId: String(d.accountId || ''),
+    accountId: isPlatformStore ? PLATFORM_STORE_ACCOUNT_ID : String(d.accountId || ''),
     name: String(d.name || 'স্টোর'),
     nameEn: typeof d.nameEn === 'string' ? d.nameEn.trim() : '',
-    type: d.type === 'own' ? 'own' : 'customer',
+    type: isPlatformStore
+      ? 'platform'
+      : d.type === 'own' && id !== LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID
+        ? 'own'
+        : 'customer',
     numbers: syncedNumbers,
     numberEnabled,
     paymentAccounts,
@@ -365,8 +379,15 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(d.sessionMinutes ?? 15)))),
     storeKeyHash: String(d.storeKeyHash || ''),
     storeKeyLegacy: Boolean(d.storeKeyLegacy),
+    storeKeyCreatedAtMs: parseTimestampMs(d.storeKeyCreatedAt),
     webhookUrl: String(d.webhookUrl || ''),
     webhookSecretSet: Boolean(d.webhookSecretSet),
+    webhookSecretTail:
+      typeof d.webhookSecretTail === 'string' && d.webhookSecretTail.trim()
+        ? d.webhookSecretTail.trim().slice(-8)
+        : null,
+    webhookSecretCreatedAtMs: parseTimestampMs(d.webhookSecretCreatedAt),
+    webhookUpdatedAtMs: parseTimestampMs(d.webhookUpdatedAt),
     lastWebhook:
       d.lastWebhook && typeof d.lastWebhook === 'object' ? (d.lastWebhook as LastWebhookInfo) : null,
     logoUrl: String(d.logoUrl || ''),
@@ -390,6 +411,115 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
         : null,
     createdAtMs: parseTimestampMs(d.createdAt) ?? Date.now(),
   };
+}
+
+export function isPlatformOwnedStore(
+  store: Pick<PayStoreDoc, 'id' | 'accountId' | 'type'> | null | undefined
+): boolean {
+  if (!store) return false;
+  return (
+    store.id === PLATFORM_SUBSCRIPTION_STORE_ID ||
+    store.type === 'platform' ||
+    store.accountId === PLATFORM_STORE_ACCOUNT_ID
+  );
+}
+
+export function filterMerchantVisibleStores<
+  T extends Pick<PayStoreDoc, 'id' | 'accountId' | 'type'>,
+>(stores: ReadonlyArray<T>): T[] {
+  return stores.filter((s) => !isPlatformOwnedStore(s));
+}
+
+export function buildPlatformSubscriptionStoreSeed(
+  legacySource?: DocumentData | PayStoreDoc | null,
+  nowMs = Date.now()
+): PayStoreDoc {
+  const mappedLegacy = legacySource
+    ? mapStore(LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID, legacySource as DocumentData)
+    : null;
+
+  const hasValidLegacyBkash =
+    Boolean(mappedLegacy) &&
+    Array.isArray(mappedLegacy?.paymentAccounts?.bkash) &&
+    (mappedLegacy?.paymentAccounts?.bkash.length ?? 0) > 0;
+
+  const defaultPaymentAccounts = normalizePaymentAccounts({
+    bkash: [
+      {
+        number: PLATFORM_SUBSCRIPTION_STORE_DEFAULT_BKASH,
+        type: 'personal',
+        actionType: 'send_money',
+        active: true,
+      },
+    ],
+    nagad: [],
+    rocket: [],
+    upay: [],
+  });
+
+  const paymentAccounts = hasValidLegacyBkash
+    ? normalizePaymentAccounts(mappedLegacy?.paymentAccounts, mappedLegacy?.numbers)
+    : defaultPaymentAccounts;
+
+  const numbers = syncLegacyNumbersFromAccounts(paymentAccounts);
+  const rawEnabled = hasValidLegacyBkash
+    ? {
+        bkash: Boolean(mappedLegacy?.numberEnabled.bkash),
+        nagad: Boolean(mappedLegacy?.numberEnabled.nagad),
+        rocket: Boolean(mappedLegacy?.numberEnabled.rocket),
+        upay: Boolean(mappedLegacy?.numberEnabled.upay),
+      }
+    : {
+        bkash: true,
+        nagad: false,
+        rocket: false,
+        upay: false,
+      };
+  const numberEnabled = enforceEnabledRequiresSavedNumber(rawEnabled, paymentAccounts);
+
+  return {
+    id: PLATFORM_SUBSCRIPTION_STORE_ID,
+    accountId: PLATFORM_STORE_ACCOUNT_ID,
+    name:
+      mappedLegacy?.name && mappedLegacy.name !== 'স্টোর'
+        ? mappedLegacy.name
+        : PLATFORM_SUBSCRIPTION_STORE_DEFAULT_NAME,
+    nameEn: mappedLegacy?.nameEn || '',
+    type: 'platform',
+    numbers,
+    numberEnabled,
+    paymentAccounts,
+    uniquePaisa: mappedLegacy ? mappedLegacy.uniquePaisa : true,
+    sessionMinutes: mappedLegacy ? mappedLegacy.sessionMinutes : 15,
+    storeKeyHash: mappedLegacy?.storeKeyHash || 'platform_subscription_store_hash',
+    storeKeyLegacy: false,
+    storeKeyCreatedAtMs: mappedLegacy?.storeKeyCreatedAtMs ?? null,
+    webhookUrl: mappedLegacy?.webhookUrl || '',
+    webhookSecretSet: Boolean(mappedLegacy?.webhookSecretSet),
+    webhookSecretTail: mappedLegacy?.webhookSecretTail ?? null,
+    webhookSecretCreatedAtMs: mappedLegacy?.webhookSecretCreatedAtMs ?? null,
+    webhookUpdatedAtMs: mappedLegacy?.webhookUpdatedAtMs ?? null,
+    lastWebhook: mappedLegacy?.lastWebhook || null,
+    logoUrl: mappedLegacy?.logoUrl || '',
+    logoDataUrl: mappedLegacy?.logoDataUrl || '',
+    accentColor: mappedLegacy?.accentColor || DEFAULT_STORE_ACCENT,
+    memberRoles: {},
+    memberEmails: {},
+    memberUids: [],
+    liveConfirmedManually: Boolean(mappedLegacy?.liveConfirmedManually),
+    apiCredential: mappedLegacy?.apiCredential || null,
+    createdAtMs: mappedLegacy?.createdAtMs || nowMs,
+  };
+}
+
+export function isPlatformSubscriptionSession(
+  session: Pick<PaySessionDoc, 'id' | 'storeId' | 'subscriptionItemType'>,
+  subscriptionPurchases: ReadonlyArray<Pick<PaySubscriptionPurchaseDoc, 'sessionId'>> = []
+): boolean {
+  if (session.storeId === PLATFORM_SUBSCRIPTION_STORE_ID) return true;
+  if (session.storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID) return true;
+  if (session.subscriptionItemType) return true;
+  return subscriptionPurchases.some((p) => p.sessionId === session.id);
 }
 
 export function mapSession(id: string, d: DocumentData): PaySessionDoc {

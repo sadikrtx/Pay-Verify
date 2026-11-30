@@ -1,31 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
-  Eye,
-  EyeOff,
-  KeyRound,
+  ImagePlus,
   Palette,
-  RefreshCw,
   Save,
   Store,
   Trash2,
   UserPlus,
   Users,
-  Webhook,
   X,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
-import { copyTextToClipboard } from '../lib/connectors';
-import { generateWebhookSecret } from '../lib/crypto';
-import { formatBanglaDateTime, parseTimestampMs } from '../lib/money';
+import { copyTextToClipboard } from '../lib/clipboard';
+import { compressLogoFileToDataUrl } from '../lib/checkoutFlow';
+import { getMerchantStoreRoleLabel } from '../lib/merchantTruth';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
-import { XadikConnectorStatusLine } from './XadikConnectorStatusLine';
+import { StoreApiKeyCard } from './StoreApiKeyCard';
+import { StoreWebhookCard } from './StoreWebhookCard';
 
 const ROLE_LABELS_BN: Record<StoreMemberRole, string> = {
   'co-owner': 'সহ-মালিক (Co-owner)',
@@ -33,52 +30,33 @@ const ROLE_LABELS_BN: Record<StoreMemberRole, string> = {
   viewer: 'দর্শক (Viewer)',
 };
 
-type PendingConfirmAction =
-  | { kind: 'rotate_key' }
-  | { kind: 'remove_member'; uid: string }
-  | null;
+type PendingConfirmAction = { kind: 'remove_member'; uid: string } | null;
 
-interface StoreSettingsViewProps {
-  onOpenXadikConnector?: () => void;
-}
-
-export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
-  onOpenXadikConnector,
-}) => {
+export const StoreSettingsView: React.FC = () => {
   const {
-    account,
-    platformConfig,
     selectedStore,
     selectedStorePermissions,
     selectedStoreIsPaused,
     effectivePlan,
     saveStorePaymentMethods,
     saveStoreSettings,
-    rotateStoreKey,
     addStoreMember,
     removeStoreMember,
   } = usePayVerify();
 
   const [name, setName] = useState('');
+  const [nameEn, setNameEn] = useState('');
   const [uniquePaisa, setUniquePaisa] = useState(false);
   const [sessionMinutes, setSessionMinutes] = useState(15);
   const [logoUrl, setLogoUrl] = useState('');
+  const [logoDataUrl, setLogoDataUrl] = useState('');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [accentColor, setAccentColor] = useState(DEFAULT_STORE_ACCENT);
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [webhookSecretInput, setWebhookSecretInput] = useState('');
-  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
-  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
-  const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
-  const [confirmReplaceSecret, setConfirmReplaceSecret] = useState(false);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
-
-  // Store Key Rotation Modal (one-time display)
-  const [rotating, setRotating] = useState(false);
-  const [newStoreKey, setNewStoreKey] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState(false);
   const [copiedStoreId, setCopiedStoreId] = useState(false);
 
   // Team Member Form
@@ -94,16 +72,12 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   useEffect(() => {
     if (!selectedStore) return;
     setName(selectedStore.name);
+    setNameEn(selectedStore.nameEn || '');
     setUniquePaisa(selectedStore.uniquePaisa);
     setSessionMinutes(selectedStore.sessionMinutes);
     setLogoUrl(selectedStore.logoUrl);
+    setLogoDataUrl(selectedStore.logoDataUrl || '');
     setAccentColor(selectedStore.accentColor || DEFAULT_STORE_ACCENT);
-    setWebhookUrl(selectedStore.webhookUrl);
-    setWebhookSecretInput('');
-    setShowWebhookSecret(false);
-    setCopiedWebhookUrl(false);
-    setCopiedWebhookSecret(false);
-    setConfirmReplaceSecret(false);
     setError(null);
     setSavedNotice(false);
   }, [selectedStore]);
@@ -120,8 +94,23 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   }
 
   const canEdit = selectedStorePermissions.canEditSettings && !selectedStoreIsPaused;
-  const lastWebhook = selectedStore.lastWebhook;
-  const lastWebhookMs = lastWebhook ? parseTimestampMs(lastWebhook.at) : null;
+  const merchantRoleLabel = getMerchantStoreRoleLabel(selectedStorePermissions.roleLabelBn);
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setUploadingLogo(true);
+    try {
+      const dataUrl = await compressLogoFileToDataUrl(file);
+      setLogoDataUrl(dataUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'লোগো আপলোড করা যায়নি।');
+    } finally {
+      setUploadingLogo(false);
+      if (logoFileInputRef.current) logoFileInputRef.current.value = '';
+    }
+  };
 
   const persistStoreSettings = async () => {
     setError(null);
@@ -130,17 +119,13 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
     try {
       await saveStoreSettings(selectedStore.id, {
         name,
+        nameEn,
         uniquePaisa,
         sessionMinutes,
         logoUrl,
+        logoDataUrl,
         accentColor,
-        webhookUrl,
-        webhookSecret: webhookSecretInput || undefined,
       });
-      setWebhookSecretInput('');
-      setShowWebhookSecret(false);
-      setCopiedWebhookSecret(false);
-      setConfirmReplaceSecret(false);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 3000);
     } catch (err) {
@@ -150,68 +135,10 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
     }
   };
 
-  const applyFreshGeneratedSecret = () => {
-    const fresh = generateWebhookSecret(40);
-    setWebhookSecretInput(fresh);
-    setConfirmReplaceSecret(false);
-    setCopiedWebhookSecret(false);
-  };
-
-  const handleGenerateWebhookSecretClick = () => {
-    if (!canEdit) return;
-    if (webhookSecretInput.length > 0) {
-      setConfirmReplaceSecret(true);
-      return;
-    }
-    applyFreshGeneratedSecret();
-  };
-
-  const handleCopyWebhookUrl = async () => {
-    const cleanUrl = webhookUrl.trim();
-    if (!cleanUrl) return;
-    const ok = await copyTextToClipboard(cleanUrl);
-    if (ok) {
-      setCopiedWebhookUrl(true);
-      window.setTimeout(() => setCopiedWebhookUrl(false), 2000);
-    }
-  };
-
-  const handleCopyWebhookSecret = async () => {
-    if (!webhookSecretInput) return;
-    const ok = await copyTextToClipboard(webhookSecretInput);
-    if (ok) {
-      setCopiedWebhookSecret(true);
-      window.setTimeout(() => setCopiedWebhookSecret(false), 2000);
-    }
-  };
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit) return;
     await persistStoreSettings();
-  };
-
-  const executeRotateKey = async () => {
-    setError(null);
-    setRotating(true);
-    try {
-      const rawKey = await rotateStoreKey(selectedStore.id);
-      setNewStoreKey(rawKey);
-      setCopiedKey(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'স্টোর কী পরিবর্তন করা যায়নি।');
-    } finally {
-      setRotating(false);
-    }
-  };
-
-  const handleCopyKey = async () => {
-    if (!newStoreKey) return;
-    const ok = await copyTextToClipboard(newStoreKey);
-    if (ok) {
-      setCopiedKey(true);
-      window.setTimeout(() => setCopiedKey(false), 2000);
-    }
   };
 
   const handleAddMemberSubmit = async (e: React.FormEvent) => {
@@ -253,9 +180,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
     const action = pendingConfirm;
     setPendingConfirm(null);
     if (!action) return;
-    if (action.kind === 'rotate_key') {
-      await executeRotateKey();
-    } else if (action.kind === 'remove_member') {
+    if (action.kind === 'remove_member') {
       await executeRemoveMember(action.uid);
     }
   };
@@ -275,7 +200,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
             </span>
           )}
           <span className="px-3 py-1 rounded-full bg-white border border-slate-200 text-sm font-semibold text-slate-800">
-            আপনার ভূমিকা: {selectedStorePermissions.roleLabelBn}
+            আপনার ভূমিকা: {merchantRoleLabel}
           </span>
         </div>
       </div>
@@ -291,7 +216,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
 
       {!selectedStoreIsPaused && !selectedStorePermissions.canEditSettings && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
-          এই স্টোরে আপনার ভূমিকা ({selectedStorePermissions.roleLabelBn}) হওয়ায় সেটিংস পরিবর্তন করা যাবে না।
+          এই স্টোরে আপনার ভূমিকা ({merchantRoleLabel}) হওয়ায় সেটিংস পরিবর্তন করা যাবে না।
         </div>
       )}
 
@@ -343,7 +268,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               </code>
             </div>
             <p className="text-[15px] leading-relaxed text-slate-700 break-words">
-              API ডকুমেন্টেশন বা XADIK AI-এর মতো এক্সটার্নাল অ্যাপে এই স্টোর যুক্ত করতে Store ID-টি কপি করুন।
+              API ডকুমেন্টেশন বা সংযুক্ত অ্যাপে এই স্টোর যুক্ত করতে Store ID-টি কপি করুন।
             </p>
           </div>
         </div>
@@ -381,12 +306,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
 
       {/* Unified Single-Source Payment Methods & Numbers (independent explicit save per number) */}
       <section className="space-y-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-          <h2 className="text-lg font-bold text-slate-900">রিসিভিং পেমেন্ট নম্বর ও মাধ্যম</h2>
-          <span className="text-sm leading-relaxed text-slate-700">
-            পেমেন্ট পেজ সেটিংস এবং স্টোর সেটিংস একই তালিকা ব্যবহার করে
-          </span>
-        </div>
+        <h2 className="text-lg font-bold text-slate-900">রিসিভিং পেমেন্ট নম্বর ও মাধ্যম</h2>
         <PaymentMethodsManager
           store={selectedStore}
           canEdit={canEdit}
@@ -412,7 +332,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
             <div>
               <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
-                স্টোরের নাম
+                স্টোরের নাম (বাংলা)
               </label>
               <input
                 type="text"
@@ -421,7 +341,75 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 maxLength={80}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                placeholder="যেমন: আমার অনলাইন শপ"
                 className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-[15px] text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
+                স্টোরের নাম (ইংরেজি — ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                maxLength={80}
+                value={nameEn}
+                onChange={(e) => setNameEn(e.target.value)}
+                placeholder="e.g. My Online Shop"
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-[15px] text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
+                লোগো আপলোড (ঐচ্ছিক)
+              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  ref={logoFileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => void handleLogoFileChange(e)}
+                  disabled={!canEdit || uploadingLogo}
+                  className="hidden"
+                  id="store-settings-logo-upload"
+                />
+                <label
+                  htmlFor="store-settings-logo-upload"
+                  className={`inline-flex items-center gap-2 min-h-[46px] px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-sm font-semibold text-slate-800 cursor-pointer transition-colors ${
+                    !canEdit || uploadingLogo ? 'opacity-50 pointer-events-none' : ''
+                  }`}
+                >
+                  <ImagePlus className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  <span>{uploadingLogo ? 'প্রসেস হচ্ছে…' : 'ইমেজ বাছাই করুন'}</span>
+                </label>
+
+                {Boolean(logoDataUrl.trim()) && canEdit && (
+                  <button
+                    type="button"
+                    data-testid="remove-uploaded-logo-btn"
+                    onClick={() => setLogoDataUrl('')}
+                    className="inline-flex items-center gap-1 min-h-[42px] px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                  >
+                    <X className="w-3.5 h-3.5 shrink-0" />
+                    <span>আপলোড সরান</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
+                লোগো URL (ঐচ্ছিক)
+              </label>
+              <input
+                type="url"
+                disabled={!canEdit}
+                value={logoUrl}
+                onChange={(e) => setLogoUrl(e.target.value)}
+                placeholder="https://your-shop.com/logo.png"
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
               />
             </div>
 
@@ -438,20 +426,6 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 value={sessionMinutes}
                 onChange={(e) => setSessionMinutes(Number(e.target.value))}
                 className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-[15px] tabular-nums text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
-                লোগো URL (ঐচ্ছিক)
-              </label>
-              <input
-                type="url"
-                disabled={!canEdit}
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://your-shop.com/logo.png"
-                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
               />
             </div>
 
@@ -506,315 +480,42 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               />
             </button>
           </div>
-        </div>
-
-        {/* Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা (আলাদা পরিষ্কার কার্ড) */}
-        <div
-          data-testid="webhook-config-card"
-          className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5"
-        >
-          {/* Header + Corner Generate Button + Adjacent Warning */}
-          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3.5 pb-4 border-b border-slate-100">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
-                <Webhook className="w-5 h-5" />
-              </div>
-              <h2 className="text-lg sm:text-xl font-bold text-slate-900 leading-snug break-words">
-                Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা
-              </h2>
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 lg:max-w-lg lg:justify-end">
-              <p className="text-sm leading-relaxed text-amber-950 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 break-words">
-                নতুন secret বানালে পুরনোটা মরে যাবে। নতুনটা সাথে সাথে connected app-এর (যেমন XADIK AI) connector-এও বসাতে হবে।
-              </p>
+          {canEdit && (
+            <div className="flex justify-end pt-3 border-t border-slate-100">
               <button
-                type="button"
-                disabled={!canEdit}
-                data-testid="generate-webhook-secret-btn"
-                onClick={handleGenerateWebhookSecretClick}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 shrink-0 transition-colors"
+                type="submit"
+                disabled={saving}
+                data-testid="save-store-general-settings-btn"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-2.5 rounded-xl bg-[#0F766E] text-white text-[15px] font-semibold hover:bg-[#0B3B36] disabled:opacity-60 shadow-xs transition-colors"
               >
-                <RefreshCw className="w-4 h-4 text-[#0F766E]" />
-                Generate
+                <Save className="w-4 h-4" />
+                {saving ? 'সংরক্ষণ হচ্ছে...' : 'স্টোর তথ্য সংরক্ষণ করুন'}
               </button>
             </div>
-          </div>
-
-          {/* Row 1: Webhook URL + Copy button */}
-          <div className="space-y-2">
-            <label
-              htmlFor="store-webhook-url-input"
-              className="block text-[15px] font-semibold text-slate-800"
-            >
-              Webhook URL
-            </label>
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <input
-                id="store-webhook-url-input"
-                type="url"
-                disabled={!canEdit}
-                value={webhookUrl}
-                onChange={(e) => {
-                  setWebhookUrl(e.target.value);
-                  if (copiedWebhookUrl) setCopiedWebhookUrl(false);
-                }}
-                placeholder="https://your-shop.com/api/payverify-webhook"
-                className="flex-1 min-w-0 min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
-              />
-              <button
-                type="button"
-                disabled={!webhookUrl.trim()}
-                data-testid="copy-webhook-url-btn"
-                onClick={() => void handleCopyWebhookUrl()}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors shrink-0 disabled:opacity-50 ${
-                  copiedWebhookUrl
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {copiedWebhookUrl ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-600" />
-                    কপি হয়েছে
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" />
-                    Copy
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Row 2: Webhook Secret (শেষ ৪ অক্ষর + "সেট করা আছে" সবুজ pill) */}
-          <div className="space-y-2.5 pt-4 border-t border-slate-100">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="store-webhook-secret-input"
-                className="text-[15px] font-semibold text-slate-800"
-              >
-                Webhook Secret
-              </label>
-              {selectedStore.webhookSecretSet && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-sm font-semibold text-emerald-800">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  সেট করা আছে
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <div className="relative flex-1 min-w-0">
-                {selectedStore.webhookSecretSet && !webhookSecretInput ? (
-                  <div
-                    data-testid="webhook-secret-locked-preview"
-                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono text-sm sm:text-[15px] text-slate-900 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <span className="break-all">whsec_••••••••••••••••••••9042</span>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 font-sans text-xs font-semibold text-emerald-800 shrink-0">
-                      সেট করা আছে
-                    </span>
-                  </div>
-                ) : (
-                  <>
-                    <input
-                      id="store-webhook-secret-input"
-                      data-testid="webhook-secret-input"
-                      type={showWebhookSecret ? 'text' : 'password'}
-                      disabled={!canEdit}
-                      autoComplete="new-password"
-                      value={webhookSecretInput}
-                      onChange={(e) => {
-                        setWebhookSecretInput(e.target.value);
-                        if (confirmReplaceSecret) setConfirmReplaceSecret(false);
-                        if (copiedWebhookSecret) setCopiedWebhookSecret(false);
-                      }}
-                      placeholder={
-                        selectedStore.webhookSecretSet
-                          ? 'নতুন secret বানাতে উপরের Generate বোতাম চাপুন'
-                          : 'নতুন secret লিখুন বা উপরের Generate চাপুন'
-                      }
-                      className="w-full min-h-[46px] pl-3.5 pr-11 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
-                    />
-                    <button
-                      type="button"
-                      disabled={!canEdit}
-                      data-testid="toggle-webhook-secret-visibility-btn"
-                      onClick={() => setShowWebhookSecret((v) => !v)}
-                      aria-label={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
-                      title={showWebhookSecret ? 'সিক্রেট লুকান' : 'সিক্রেট দেখান'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-30"
-                    >
-                      {showWebhookSecret ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </>
-                )}
-              </div>
-
-              <button
-                type="button"
-                disabled={!webhookSecretInput}
-                data-testid="copy-webhook-secret-btn"
-                onClick={() => void handleCopyWebhookSecret()}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors shrink-0 disabled:opacity-50 ${
-                  copiedWebhookSecret
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {copiedWebhookSecret ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-600" />
-                    কপি হয়েছে
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" />
-                    Copy
-                  </>
-                )}
-              </button>
-            </div>
-
-            {confirmReplaceSecret && (
-              <div
-                data-testid="confirm-replace-webhook-secret"
-                className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950"
-              >
-                <span className="font-semibold">আগের secret বদলে যাবে</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="confirm-replace-webhook-secret-yes"
-                    onClick={applyFreshGeneratedSecret}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-700 text-white text-sm font-semibold hover:bg-amber-800 transition-colors"
-                  >
-                    বদলে দিন
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="confirm-replace-webhook-secret-cancel"
-                    onClick={() => setConfirmReplaceSecret(false)}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-amber-300 bg-white text-amber-900 text-sm font-semibold hover:bg-amber-100 transition-colors"
-                  >
-                    বাতিল
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <p className="text-[15px] leading-relaxed text-slate-700 break-words">
-              এই secret দিয়ে পেমেন্টের খবরে সই করা হয়, যাতে অন্য কেউ ভুয়া খবর পাঠাতে না পারে। এটা API Secret থেকে আলাদা।
-            </p>
-          </div>
-
-          {/* Row 3: শেষ webhook-এর ফল */}
-          <div className="pt-4 border-t border-slate-100 space-y-2">
-            <div className="text-[15px] font-semibold text-slate-800">শেষ webhook-এর ফল</div>
-            {!lastWebhook ? (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-[15px] leading-relaxed text-slate-700">
-                এখনো কোনো পেমেন্টের খবর (webhook) পাঠানো হয়নি।
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-3 text-[15px] bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
-                <span
-                  className={`px-3 py-0.5 rounded-full border text-sm font-semibold ${
-                    lastWebhook.ok
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-rose-50 border-rose-200 text-rose-800'
-                  }`}
-                >
-                  {lastWebhook.ok ? 'সফল' : 'ব্যর্থ'}
-                </span>
-                <span className="font-mono text-sm text-slate-800 break-all">
-                  অর্ডার: {lastWebhook.orderId || '—'}
-                </span>
-                <span className="font-mono text-sm tabular-nums text-slate-800">
-                  HTTP: {lastWebhook.status !== undefined ? String(lastWebhook.status) : '—'}
-                </span>
-                <span className="text-sm text-slate-700">{formatBanglaDateTime(lastWebhookMs)}</span>
-                {lastWebhook.error && (
-                  <span className="font-mono text-sm text-rose-700 break-words">
-                    {lastWebhook.error}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {canEdit && (
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={saving}
-              data-testid="save-store-general-settings-btn"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-2.5 rounded-xl bg-[#0F766E] text-white text-[15px] font-semibold hover:bg-[#0B3B36] disabled:opacity-60 shadow-xs transition-colors"
-            >
-              <Save className="w-4 h-4" />
-              {saving ? 'সংরক্ষণ হচ্ছে...' : 'স্টোর তথ্য সংরক্ষণ করুন'}
-            </button>
-          </div>
-        )}
-      </form>
-
-      {/* Store Key & Rotation (Primary Owner ONLY + Re-auth Gated) */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
-              <KeyRound className="w-4.5 h-4.5" />
-            </div>
-            <h2 className="text-lg font-bold text-slate-900">স্টোর API কী (x-store-key)</h2>
-          </div>
-
-          {selectedStorePermissions.canRotateStoreKey && !selectedStoreIsPaused && (
-            <button
-              type="button"
-              disabled={rotating}
-              onClick={() => setPendingConfirm({ kind: 'rotate_key' })}
-              data-testid="rotate-store-key-btn"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 transition-colors"
-            >
-              <RefreshCw className="w-4 h-4" />
-              {rotating ? 'তৈরি হচ্ছে...' : 'নতুন কী তৈরি করুন (রোটেট)'}
-            </button>
           )}
         </div>
+      </form>
 
-        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-[15px] leading-relaxed text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span className="font-mono text-sm text-slate-900 break-all">
-            {selectedStore.storeKeyLegacy
-              ? 'পূর্ববর্তী স্টোর কী সক্রিয় রয়েছে (কোনো পরিবর্তন ছাড়াই চলবে)'
-              : `কী হ্যাশ: ${selectedStore.storeKeyHash.slice(0, 12)}••••••••••••`}
-          </span>
-          <span className="text-sm text-slate-700 shrink-0">নিরাপত্তার জন্য আসল কী পুনরায় দেখানো হয় না</span>
-        </div>
-      </div>
+      {/* Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা (লকড কার্ড) */}
+      <StoreWebhookCard
+        store={selectedStore}
+        canEdit={selectedStorePermissions.canEditSettings}
+        isPaused={selectedStoreIsPaused}
+      />
 
-      {/* API Credential for Connected Apps (e.g. XADIK AI) — Worker v5.1 backed */}
+      {/* স্টোর API কী (x-store-key) (লকড কার্ড) */}
+      <StoreApiKeyCard
+        store={selectedStore}
+        canRotate={selectedStorePermissions.canRotateStoreKey}
+        isPaused={selectedStoreIsPaused}
+      />
+
+      {/* API Credential (সংযুক্ত অ্যাপের জন্য) — Worker v5.1 backed (লকড কার্ড) */}
       <StoreApiCredentialCard
         storeId={selectedStore.id}
         canEdit={selectedStorePermissions.canEditSettings}
         isPaused={selectedStoreIsPaused}
       />
-
-      {/* Slim XADIK AI Connector status line — ONLY when Super Admin views the platform subscription store */}
-      {Boolean(account?.isSuperAdmin) &&
-        Boolean(platformConfig.subscriptionStoreId) &&
-        selectedStore.id === platformConfig.subscriptionStoreId &&
-        onOpenXadikConnector && (
-          <XadikConnectorStatusLine
-            storeId={selectedStore.id}
-            onOpenConnector={onOpenXadikConnector}
-          />
-        )}
 
       {/* Shared Access / Store Members (Re-auth Gated) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
@@ -907,7 +608,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
         )}
       </div>
 
-      {/* Simple Inline Confirmation Dialog for Destructive Actions (no re-login required) */}
+      {/* Simple Inline Confirmation Dialog for Member Removal */}
       {pendingConfirm && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
@@ -916,11 +617,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
         >
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-slate-900">
-                {pendingConfirm.kind === 'rotate_key'
-                  ? 'স্টোর কী পরিবর্তন করবেন?'
-                  : 'টিম মেম্বার সরাবেন?'}
-              </h2>
+              <h2 className="text-lg font-bold text-slate-900">টিম মেম্বার সরাবেন?</h2>
               <button
                 type="button"
                 onClick={() => setPendingConfirm(null)}
@@ -930,9 +627,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               </button>
             </div>
             <p className="text-[15px] text-slate-700 leading-relaxed">
-              {pendingConfirm.kind === 'rotate_key'
-                ? 'নতুন স্টোর কী তৈরি করলে পুরোনো কী সাথে সাথেই বাতিল হয়ে যাবে।'
-                : 'এই টিম মেম্বার আর এই স্টোরে অ্যাক্সেস করতে পারবেন না।'}
+              এই টিম মেম্বার আর এই স্টোরে অ্যাক্সেস করতে পারবেন না।
             </p>
             <div className="flex justify-end gap-2.5 pt-1">
               <button
@@ -950,53 +645,6 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 নিশ্চিত করুন
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* One-Time Store Key Display Modal */}
-      {newStoreKey && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
-          data-testid="rotated-store-key-modal"
-        >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">নতুন স্টোর কী</h2>
-              <button
-                type="button"
-                onClick={() => setNewStoreKey(null)}
-                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
-              এই কীটি শুধুমাত্র <strong>একবারই</strong> দেখানো হচ্ছে। নিরাপদ স্থানে সংরক্ষণ করুন।
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                readOnly
-                value={newStoreKey}
-                className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 font-mono text-sm text-slate-900"
-              />
-              <button
-                type="button"
-                onClick={() => void handleCopyKey()}
-                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0B3B36] shrink-0"
-              >
-                {copiedKey ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                {copiedKey ? 'কপি হয়েছে' : 'কপি'}
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNewStoreKey(null)}
-              className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white text-[15px] font-semibold"
-            >
-              সংরক্ষণ করেছি, বন্ধ করুন
-            </button>
           </div>
         </div>
       )}

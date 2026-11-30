@@ -45,10 +45,10 @@ const ACTION_COLUMNS: ReadonlyArray<{
   key: 'view' | 'create' | 'edit' | 'delete';
   labelBn: string;
 }> = [
-  { key: 'view', labelBn: 'দেখা (View)' },
-  { key: 'create', labelBn: 'তৈরি (Create)' },
-  { key: 'edit', labelBn: 'সম্পাদনা (Edit)' },
-  { key: 'delete', labelBn: 'মোছা (Delete)' },
+  { key: 'view', labelBn: 'দেখা' },
+  { key: 'create', labelBn: 'তৈরি' },
+  { key: 'edit', labelBn: 'সম্পাদনা' },
+  { key: 'delete', labelBn: 'মুছা' },
 ];
 
 export const StaffRuleMatrixEditor: React.FC<RuleMatrixEditorProps> = ({
@@ -192,7 +192,7 @@ export const StaffRuleMatrixEditor: React.FC<RuleMatrixEditorProps> = ({
                         : 'bg-slate-50 border-slate-200 text-slate-600'
                     }`}
                   >
-                    <span>এক্সপোর্ট (Export)</span>
+                    <span>এক্সপোর্ট</span>
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
                         areaRule.export ? 'bg-indigo-600' : 'bg-slate-300'
@@ -226,7 +226,7 @@ function summarizeRuleMatrixBn(rules: StaffRuleMatrix): string[] {
 
 export const SuperAdminStaffTab: React.FC = () => {
   const {
-    account,
+    canAdmin,
     staffRoles,
     staffMembers,
     adminSaveStaffRole,
@@ -238,6 +238,11 @@ export const SuperAdminStaffTab: React.FC = () => {
     adminSendStaffPasswordReset,
     adminRemoveStaffMember,
   } = usePayVerify();
+
+  const canViewStaff = canAdmin('staff', 'view');
+  const canCreateStaff = canAdmin('staff', 'create');
+  const canEditStaff = canAdmin('staff', 'edit');
+  const canDeleteStaff = canAdmin('staff', 'delete');
 
   const [subTab, setSubTab] = useState<'staff_list' | 'roles_rules'>('staff_list');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -293,8 +298,7 @@ export const SuperAdminStaffTab: React.FC = () => {
     return map;
   }, [staffMembers]);
 
-  // Visible ONLY to the Super Admin — staff accounts never see it, not even greyed out.
-  if (!account?.isSuperAdmin) {
+  if (!canViewStaff) {
     return null;
   }
 
@@ -590,25 +594,29 @@ export const SuperAdminStaffTab: React.FC = () => {
         </div>
 
         {subTab === 'staff_list' ? (
-          <button
-            type="button"
-            data-testid="open-add-staff-btn"
-            onClick={openAddStaffModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700"
-          >
-            <UserPlus className="w-4 h-4" />
-            নতুন স্টাফ
-          </button>
+          canCreateStaff && (
+            <button
+              type="button"
+              data-testid="open-add-staff-btn"
+              onClick={openAddStaffModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700"
+            >
+              <UserPlus className="w-4 h-4" />
+              নতুন স্টাফ
+            </button>
+          )
         ) : (
-          <button
-            type="button"
-            data-testid="open-create-role-btn"
-            onClick={openCreateRoleModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700"
-          >
-            <Plus className="w-4 h-4" />
-            নতুন রোল তৈরি করুন
-          </button>
+          canCreateStaff && (
+            <button
+              type="button"
+              data-testid="open-create-role-btn"
+              onClick={openCreateRoleModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700"
+            >
+              <Plus className="w-4 h-4" />
+              নতুন রোল তৈরি করুন
+            </button>
+          )
         )}
       </div>
 
@@ -714,50 +722,56 @@ export const SuperAdminStaffTab: React.FC = () => {
                           </td>
                           <td className="py-3.5 px-4 text-right">
                             <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => openEditStaffModal(m)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
-                              >
-                                <Sliders className="w-3.5 h-3.5" />
-                                রোল / নিয়ম
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleToggleStatus(m)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold disabled:opacity-50 ${
-                                  m.status === 'active'
-                                    ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                }`}
-                              >
-                                <Power className="w-3.5 h-3.5" />
-                                {m.status === 'active' ? 'বন্ধ করুন' : 'সক্রিয় করুন'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleSendResetEmail(m)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
-                              >
-                                <KeyRound className="w-3.5 h-3.5" />
-                                পাসওয়ার্ড রিসেট
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setRemoveStaffTarget(m);
-                                  setRemoveConfirmText('');
-                                  setErrorMsg(null);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                মুছুন
-                              </button>
+                              {canEditStaff && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => openEditStaffModal(m)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                                  >
+                                    <Sliders className="w-3.5 h-3.5" />
+                                    রোল / নিয়ম
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleToggleStatus(m)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold disabled:opacity-50 ${
+                                      m.status === 'active'
+                                        ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                        : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                    }`}
+                                  >
+                                    <Power className="w-3.5 h-3.5" />
+                                    {m.status === 'active' ? 'বন্ধ করুন' : 'সক্রিয় করুন'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleSendResetEmail(m)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                                  >
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                    পাসওয়ার্ড রিসেট
+                                  </button>
+                                </>
+                              )}
+                              {canDeleteStaff && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setRemoveStaffTarget(m);
+                                    setRemoveConfirmText('');
+                                    setErrorMsg(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  মুছুন
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -807,52 +821,60 @@ export const SuperAdminStaffTab: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => openEditStaffModal(m)}
-                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                        >
-                          <Sliders className="w-3.5 h-3.5" />
-                          রোল / নিয়ম
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleToggleStatus(m)}
-                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold ${
-                            m.status === 'active'
-                              ? 'border-amber-200 bg-amber-50 text-amber-900'
-                              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                          }`}
-                        >
-                          <Power className="w-3.5 h-3.5" />
-                          {m.status === 'active' ? 'বন্ধ করুন' : 'সক্রিয় করুন'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleSendResetEmail(m)}
-                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          পাসওয়ার্ড রিসেট
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => {
-                            setRemoveStaffTarget(m);
-                            setRemoveConfirmText('');
-                            setErrorMsg(null);
-                          }}
-                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          মুছুন
-                        </button>
-                      </div>
+                      {(canEditStaff || canDeleteStaff) && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          {canEditStaff && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openEditStaffModal(m)}
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                              >
+                                <Sliders className="w-3.5 h-3.5" />
+                                রোল / নিয়ম
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleToggleStatus(m)}
+                                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold ${
+                                  m.status === 'active'
+                                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                }`}
+                              >
+                                <Power className="w-3.5 h-3.5" />
+                                {m.status === 'active' ? 'বন্ধ করুন' : 'সক্রিয় করুন'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleSendResetEmail(m)}
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" />
+                                পাসওয়ার্ড রিসেট
+                              </button>
+                            </>
+                          )}
+                          {canDeleteStaff && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setRemoveStaffTarget(m);
+                                setRemoveConfirmText('');
+                                setErrorMsg(null);
+                              }}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              মুছুন
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -885,36 +907,42 @@ export const SuperAdminStaffTab: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      data-testid={`edit-role-btn-${role.id}`}
-                      onClick={() => openEditRoleModal(role)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      সম্পাদনা
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`duplicate-role-btn-${role.id}`}
-                      onClick={() => void handleDuplicateRole(role)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      ডুপ্লিকেট
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`delete-role-btn-${role.id}`}
-                      onClick={() => {
-                        setErrorMsg(null);
-                        setDeleteRoleModalTarget(role);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      মুছুন
-                    </button>
+                    {canEditStaff && (
+                      <button
+                        type="button"
+                        data-testid={`edit-role-btn-${role.id}`}
+                        onClick={() => openEditRoleModal(role)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        সম্পাদনা
+                      </button>
+                    )}
+                    {canCreateStaff && (
+                      <button
+                        type="button"
+                        data-testid={`duplicate-role-btn-${role.id}`}
+                        onClick={() => void handleDuplicateRole(role)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        ডুপ্লিকেট
+                      </button>
+                    )}
+                    {canDeleteStaff && (
+                      <button
+                        type="button"
+                        data-testid={`delete-role-btn-${role.id}`}
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setDeleteRoleModalTarget(role);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        মুছুন
+                      </button>
+                    )}
                   </div>
                 </div>
 

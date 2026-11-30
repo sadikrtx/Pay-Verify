@@ -25,6 +25,11 @@ import {
   getTestSessionDisplayState,
 } from '../lib/testVerification';
 import {
+  countStoreSessionsByEffectiveStatus,
+  getEffectiveSessionStatus,
+  isActivePendingSession,
+} from '../lib/merchantTruth';
+import {
   WALLET_META,
   WALLET_METHODS,
   type PaySessionDoc,
@@ -87,6 +92,9 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
   const [createError, setCreateError] = useState<string | null>(null);
   const [createdSession, setCreatedSession] = useState<WorkerCreateSessionResponse | null>(null);
 
+  // Row selection for usable "ম্যানুয়াল যাচাই" action on active pending sessions
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+
   // Manual Confirm Modal (mandatory note)
   const [confirmTarget, setConfirmTarget] = useState<PaySessionDoc | null>(null);
   const [manualNote, setManualNote] = useState('');
@@ -116,10 +124,40 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
     [accountSessions, accessibleStores, nowMs, testHistoryClearedBeforeMs]
   );
 
+  const statusCounts = useMemo(
+    () => countStoreSessionsByEffectiveStatus(storeSessions, nowMs),
+    [storeSessions, nowMs]
+  );
+
+  const activePendingSessions = useMemo(
+    () => storeSessions.filter((s) => isActivePendingSession(s, nowMs)),
+    [storeSessions, nowMs]
+  );
+
+  const selectedPendingSession = useMemo(
+    () =>
+      selectedSessionId
+        ? activePendingSessions.find((s) => s.id === selectedSessionId) || null
+        : null,
+    [activePendingSessions, selectedSessionId]
+  );
+
+  // Automatically clear selection when store changes or selected session expires/completes
+  useEffect(() => {
+    setSelectedSessionId(null);
+  }, [selectedStore?.id]);
+
+  useEffect(() => {
+    if (selectedSessionId && !selectedPendingSession) {
+      setSelectedSessionId(null);
+    }
+  }, [selectedSessionId, selectedPendingSession]);
+
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase();
     return storeSessions.filter((s) => {
-      if (filter !== 'all' && s.status !== filter) return false;
+      const effectiveStatus = getEffectiveSessionStatus(s, nowMs);
+      if (filter !== 'all' && effectiveStatus !== filter) return false;
       if (!q) return true;
       return (
         s.orderId.toLowerCase().includes(q) ||
@@ -128,7 +166,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
         (s.trxId || '').toLowerCase().includes(q)
       );
     });
-  }, [storeSessions, filter, search]);
+  }, [storeSessions, filter, search, nowMs]);
 
   const buildCustomerPayLink = (sessionId: string): string => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -207,6 +245,9 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
     setConfirmBusy(true);
     try {
       await manualConfirmSession(confirmTarget.id, manualNote);
+      if (selectedSessionId === confirmTarget.id) {
+        setSelectedSessionId(null);
+      }
       setConfirmTarget(null);
       setManualNote('');
     } catch (err) {
@@ -216,12 +257,15 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
     }
   };
 
-  const filterTabs: Array<{ id: FilterTab; label: string }> = [
-    { id: 'all', label: 'সব' },
-    { id: 'waiting', label: 'অপেক্ষমাণ' },
-    { id: 'paid', label: 'পরিশোধিত' },
-    { id: 'expired', label: 'মেয়াদ শেষ' },
-    { id: 'cancelled', label: 'বাতিল' },
+  const showSelectionColumn =
+    selectedStorePermissions.canManualConfirm && activePendingSessions.length > 0;
+
+  const filterTabs: Array<{ id: FilterTab; label: string; count: number }> = [
+    { id: 'all', label: 'সব', count: statusCounts.all },
+    { id: 'waiting', label: 'অপেক্ষমাণ', count: statusCounts.waiting },
+    { id: 'paid', label: 'পরিশোধিত', count: statusCounts.paid },
+    { id: 'expired', label: 'মেয়াদ শেষ', count: statusCounts.expired },
+    { id: 'cancelled', label: 'বাতিল', count: statusCounts.cancelled },
   ];
 
   return (
@@ -229,6 +273,28 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">লাইভ সেশন</h1>
         <div className="flex flex-wrap items-center gap-2">
+          {showSelectionColumn && (
+            <button
+              type="button"
+              disabled={!selectedPendingSession}
+              onClick={() => {
+                if (!selectedPendingSession) return;
+                setConfirmTarget(selectedPendingSession);
+                setManualNote('');
+                setConfirmError(null);
+              }}
+              title={
+                selectedPendingSession
+                  ? `অর্ডার ${selectedPendingSession.orderId} ম্যানুয়াল যাচাই করুন`
+                  : 'নিচের তালিকা থেকে একটি অপেক্ষমাণ সেশন নির্বাচন করুন'
+              }
+              data-testid="manual-verify-selected-btn"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border disabled:border-slate-200 transition-colors shadow-xs"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              ম্যানুয়াল যাচাই
+            </button>
+          )}
           {accessibleStores.length > 0 && (
             <button
               type="button"
@@ -282,13 +348,23 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
               key={t.id}
               type="button"
               onClick={() => setFilter(t.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              data-testid={`session-filter-${t.id}`}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
                 filter === t.id
                   ? 'bg-slate-900 text-white'
                   : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded text-[11px] tabular-nums ${
+                  filter === t.id
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {t.count.toLocaleString('bn-BD')}
+              </span>
             </button>
           ))}
         </div>
@@ -319,6 +395,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
+                  {showSelectionColumn && <th className="py-3 pl-4 pr-2 w-10" aria-label="নির্বাচন" />}
                   <th className="py-3 px-4">অর্ডার</th>
                   <th className="py-3 px-4">ওয়ালেট</th>
                   <th className="py-3 px-4">নম্বর</th>
@@ -331,11 +408,48 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredSessions.map((s) => {
+                  const effectiveStatus = getEffectiveSessionStatus(s, nowMs);
                   const remainingMs = Math.max(0, s.expiresAtMs - nowMs);
-                  const isWaiting = s.status === 'waiting';
+                  const isActiveWaiting = effectiveStatus === 'waiting';
+                  const isSelectable = showSelectionColumn && isActivePendingSession(s, nowMs);
+                  const isSelected = isSelectable && selectedSessionId === s.id;
                   const testDisplay = s.isTest ? getTestSessionDisplayState(s, nowMs) : null;
                   return (
-                    <tr key={s.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={s.id}
+                      data-testid={`session-row-${s.id}`}
+                      onClick={() => {
+                        if (!isSelectable) return;
+                        setSelectedSessionId((prev) => (prev === s.id ? null : s.id));
+                      }}
+                      className={`transition-colors ${
+                        isSelected
+                          ? 'bg-teal-50/70'
+                          : isSelectable
+                            ? 'hover:bg-slate-50/80 cursor-pointer'
+                            : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      {showSelectionColumn && (
+                        <td
+                          className="py-3.5 pl-4 pr-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {isSelectable ? (
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() =>
+                                setSelectedSessionId((prev) => (prev === s.id ? null : s.id))
+                              }
+                              aria-label={`সেশন ${s.orderId} নির্বাচন করুন`}
+                              className="w-4 h-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                            />
+                          ) : (
+                            <span className="inline-block w-4 h-4" />
+                          )}
+                        </td>
+                      )}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-slate-900 font-mono text-xs">
@@ -350,7 +464,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                               : 'টেস্ট · আসল SMS'
                             : s.source === 'manual'
                               ? 'ম্যানুয়াল'
-                              : 'API / KenaX'}{' '}
+                              : 'API'}{' '}
                           · {formatBanglaDateTime(s.createdAtMs)}
                         </div>
                         {s.trxId && (
@@ -377,14 +491,8 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                         {formatBdt(s.payablePaisa)}
                       </td>
                       <td className="py-3.5 px-4 font-mono text-xs tabular-nums">
-                        {isWaiting ? (
-                          <span
-                            className={
-                              remainingMs > 0
-                                ? 'text-amber-700 font-semibold'
-                                : 'text-rose-600 font-semibold'
-                            }
-                          >
+                        {isActiveWaiting ? (
+                          <span className="text-amber-700 font-semibold">
                             {formatCountdown(remainingMs)}
                           </span>
                         ) : (
@@ -396,7 +504,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                           <div className="space-y-1">
                             <TestResultChip
                               result={testDisplay.code}
-                              cancelled={s.status === 'cancelled'}
+                              cancelled={effectiveStatus === 'cancelled'}
                             />
                             {testDisplay.reasonBn && (
                               <div className="text-[11px] text-rose-700 max-w-[200px]">
@@ -405,10 +513,13 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                             )}
                           </div>
                         ) : (
-                          <SessionStatusChip status={s.status} manual={s.manual} />
+                          <SessionStatusChip status={effectiveStatus} manual={s.manual} />
                         )}
                       </td>
-                      <td className="py-3.5 px-4">
+                      <td
+                        className="py-3.5 px-4"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
                           <button
                             type="button"
@@ -429,7 +540,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                             )}
                           </button>
 
-                          {isWaiting && selectedStorePermissions.canManualConfirm && (
+                          {isActiveWaiting && selectedStorePermissions.canManualConfirm && (
                             <button
                               type="button"
                               onClick={() => {
@@ -444,7 +555,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                             </button>
                           )}
 
-                          {isWaiting && selectedStorePermissions.canCancelSession && (
+                          {isActiveWaiting && selectedStorePermissions.canCancelSession && (
                             <button
                               type="button"
                               onClick={() => void handleCancel(s.id)}

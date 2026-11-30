@@ -364,8 +364,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'accountId', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
-          'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy',
-          'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'lastWebhook',
+          'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+          'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
           'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
           'liveConfirmedManually', 'apiCredential', 'xadikConnector', 'createdAt', 'updatedAt'
         ])
@@ -380,7 +380,7 @@ service cloud.firestore {
         && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && (!data.keys().hasAny(['nameEn']) || (data.nameEn is string && data.nameEn.size() <= 80))
-        && data.type in ['own', 'customer']
+        && data.type in ['own', 'customer', 'platform']
         && isValidNumbersMap(data.numbers)
         && isValidNumberEnabledMap(data.numberEnabled)
         && (!data.keys().hasAny(['paymentAccounts']) || isValidPaymentAccountsMap(data.paymentAccounts))
@@ -388,9 +388,13 @@ service cloud.firestore {
         && data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120
         && isValidSha256(data.storeKeyHash)
         && (!data.keys().hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
+        && (!data.keys().hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp)
         && data.webhookUrl is string && data.webhookUrl.size() <= 512
         && (!data.keys().hasAny(['webhookSecretHash']) || data.webhookSecretHash == '' || isValidSha256(data.webhookSecretHash))
         && data.webhookSecretSet is bool
+        && (!data.keys().hasAny(['webhookSecretTail']) || data.webhookSecretTail == null || (data.webhookSecretTail is string && data.webhookSecretTail.size() <= 8))
+        && (!data.keys().hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp)
+        && (!data.keys().hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp)
         && (!data.keys().hasAny(['lastWebhook']) || data.lastWebhook == null || data.lastWebhook is map)
         && (!data.keys().hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!data.keys().hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
@@ -448,13 +452,27 @@ service cloud.firestore {
 
     function isValidStaffRuleMatrix(m) {
       return m is map
-        && m.keys().hasAll(['merchants', 'plans', 'payments', 'app_updates', 'reports', 'merchant_notes'])
-        && m.keys().hasOnly(['merchants', 'plans', 'payments', 'app_updates', 'reports', 'merchant_notes'])
+        && m.keys().hasAll([
+          'reports', 'merchants', 'plans', 'platform_store', 'payments',
+          'staff', 'landing', 'notifications', 'stores', 'app_updates',
+          'changelog', 'merchant_notes'
+        ])
+        && m.keys().hasOnly([
+          'reports', 'merchants', 'plans', 'platform_store', 'payments',
+          'staff', 'landing', 'notifications', 'stores', 'app_updates',
+          'changelog', 'merchant_notes'
+        ])
+        && isValidAreaCrudRule(m.reports)
         && isValidAreaCrudRule(m.merchants)
         && isValidAreaCrudRule(m.plans)
+        && isValidAreaCrudRule(m.platform_store)
         && isValidAreaCrudRule(m.payments)
+        && isValidAreaCrudRule(m.staff)
+        && isValidAreaCrudRule(m.landing)
+        && isValidAreaCrudRule(m.notifications)
+        && isValidAreaCrudRule(m.stores)
         && isValidAreaCrudRule(m.app_updates)
-        && isValidAreaCrudRule(m.reports)
+        && isValidAreaCrudRule(m.changelog)
         && isValidAreaCrudRule(m.merchant_notes);
     }
 
@@ -644,18 +662,31 @@ service cloud.firestore {
       // Public config doc contains zero secrets (brand logo, support phone/WhatsApp, landing page content, workerBaseUrl, trialPlanId, subscriptionStoreId)
       allow get: if docId == 'config';
       allow list: if false;
-      allow create, update: if docId == 'config'
+      allow create: if docId == 'config'
         && isValidPayPlatform(incoming())
         && isSuperAdmin()
         && incoming().updatedAt == request.time;
+      allow update: if docId == 'config'
+        && isValidPayPlatform(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (hasStaffRule('landing', 'edit')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'brandLogoUrl', 'brandLogoDataUrl', 'supportWhatsApp',
+              'supportPhone', 'landing', 'chatWidget', 'updatedAt'
+            ]))
+        );
       allow delete: if false;
     }
 
     match /paySubscriptionPurchases/{purchaseId} {
       // Contains buyer name/phone and purchase lifecycle (pending -> paid/failed/expired/cancelled).
-      // Super Admin read-only; strictly Worker-written so browsers can NEVER mark paid or mint claim tokens.
-      allow get: if isValidId(purchaseId) && isSuperAdmin();
-      allow list: if isSuperAdmin();
+      // Super Admin or authorized Staff read-only; strictly Worker-written so browsers can NEVER mark paid or mint claim tokens.
+      allow get: if isValidId(purchaseId) && (
+        isSuperAdmin() || hasStaffRule('payments', 'view') || hasStaffRule('platform_store', 'view') || hasStaffRule('reports', 'view')
+      );
+      allow list: if isSuperAdmin() || hasStaffRule('payments', 'view') || hasStaffRule('platform_store', 'view') || hasStaffRule('reports', 'view');
       allow create, update, delete: if false;
     }
 
@@ -736,7 +767,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'percentOff', 'expiresAt', 'maxUses', 'planId', 'usedCount', 'active', 'updatedAt'
         ]);
-      allow delete: if false;
+      allow delete: if isValidId(couponId) && isSuperAdmin();
     }
 
     match /pairingTokens/{tokenId} {
@@ -761,21 +792,21 @@ service cloud.firestore {
       allow list: if isSignedIn() && resource.data.createdAt != null;
       allow create: if isValidId(entryId)
         && isValidPayChangelog(incoming())
-        && isSuperAdmin()
+        && (isSuperAdmin() || hasStaffRule('changelog', 'create'))
         && incoming().createdAt == request.time;
       allow update: if isValidId(entryId)
         && isValidPayChangelog(incoming())
-        && isSuperAdmin()
+        && (isSuperAdmin() || hasStaffRule('changelog', 'edit'))
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'body', 'date', 'updatedAt'
         ]);
-      allow delete: if isValidId(entryId) && isSuperAdmin();
+      allow delete: if isValidId(entryId) && (isSuperAdmin() || hasStaffRule('changelog', 'delete'));
     }
 
     match /payAccounts/{accountId} {
       allow get: if isValidId(accountId) && isSignedIn()
-        && (accountId == request.auth.uid || isSuperAdmin() || hasStaffRule('merchants', 'view') || hasStaffRule('reports', 'view'));
+        && (accountId == request.auth.uid || isSuperAdmin() || hasStaffRule('merchants', 'view') || hasStaffRule('reports', 'view') || hasStaffRule('notifications', 'view'));
       allow list: if isSuperAdmin() || (isSignedIn() && resource.data.email != '');
       allow create: if isValidId(accountId)
         && isValidPayAccount(incoming())
@@ -788,7 +819,7 @@ service cloud.firestore {
             && incoming().isSuperAdmin == false
             && incoming().planStatus == 'trial'
             && incoming().planTier == 'basic'
-            && (!incoming().keys().hasAny(['planId']) || incoming().planId == null)
+            && (!incoming().keys().hasAny(['planId']) || incoming().planId == null || (exists(/databases/$(database)/documents/payPlatform/config) && incoming().planId == get(/databases/$(database)/documents/payPlatform/config).data.trialPlanId))
             && incoming().paidUntil == null
             && (!incoming().keys().hasAny(['storeLimitOverride']) || incoming().storeLimitOverride == null)
             && (!incoming().keys().hasAny(['dailySessionCapOverride']) || incoming().dailySessionCapOverride == null)
@@ -824,7 +855,16 @@ service cloud.firestore {
 
     match /payStores/{storeId} {
       allow get: if isValidId(storeId) && isSignedIn()
-        && (isStorePrimaryOwner(existing()) || isStoreMember(existing()) || isSuperAdmin() || hasStaffRule('merchants', 'view') || hasStaffRule('payments', 'view'));
+        && (
+          isStorePrimaryOwner(existing()) ||
+          isStoreMember(existing()) ||
+          isSuperAdmin() ||
+          hasStaffRule('merchants', 'view') ||
+          hasStaffRule('payments', 'view') ||
+          hasStaffRule('platform_store', 'view') ||
+          hasStaffRule('stores', 'view') ||
+          hasStaffRule('reports', 'view')
+        );
       allow list: if isSignedIn() && (
         resource.data.accountId == request.auth.uid ||
         (resource.data.keys().hasAny(['memberUids']) && resource.data.memberUids is list && request.auth.uid in resource.data.memberUids) ||
@@ -834,17 +874,41 @@ service cloud.firestore {
       allow create: if isValidId(storeId)
         && isValidPayStore(incoming())
         && isSignedIn()
-        && incoming().accountId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().type == 'customer' || isSuperAdmin());
+        && (
+          (incoming().accountId == request.auth.uid
+            && (incoming().type == 'customer' || (isSuperAdmin() && incoming().type == 'own'))) ||
+          (isSuperAdmin()
+            && storeId == 'store_platform_subscription'
+            && incoming().accountId == 'platform'
+            && incoming().type == 'platform')
+        );
       allow update: if isValidId(storeId)
         && isValidPayStore(incoming())
         && isSignedIn()
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          storeId == 'store_platform_subscription'
+            ? (incoming().accountId == 'platform' && incoming().type == 'platform')
+            : (incoming().accountId != 'platform' && incoming().type != 'platform')
+        )
+        && (
           isSuperAdmin() ||
+          (storeId == 'store_platform_subscription'
+            && hasStaffRule('platform_store', 'edit')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
+              'webhookSecretSet', 'logoUrl', 'logoDataUrl', 'accentColor',
+              'liveConfirmedManually', 'updatedAt'
+            ])) ||
+          (storeId != 'store_platform_subscription'
+            && (hasStaffRule('stores', 'edit') || hasStaffRule('merchants', 'edit'))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'accountId', 'updatedAt'
+            ])) ||
           (isStorePrimaryOwner(existing())
             && incoming().accountId == existing().accountId
             && incoming().type == existing().type
@@ -867,6 +931,8 @@ service cloud.firestore {
             ]))
         );
       allow delete: if isValidId(storeId) && isSignedIn()
+        && storeId != 'store_platform_subscription'
+        && existing().type != 'platform'
         && (isStorePrimaryOwner(existing()) || isSuperAdmin());
     }
 
@@ -921,14 +987,20 @@ service cloud.firestore {
       allow delete: if isValidId(sessionId) && (isSuperAdmin() || hasStaffRule('payments', 'delete'));
     }
 
+    function isPlatformOwnedSmsData(d) {
+      return (d.keys().hasAny(['accountId']) && d.accountId == 'platform')
+        || (d.keys().hasAny(['storeId']) && d.storeId == 'store_platform_subscription');
+    }
+
     match /paySms/{smsId} {
       allow get: if isValidId(smsId) && isSignedIn() && (
         (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
-        (isSuperAdmin() && !existing().keys().hasAny(['accountId']))
+        (isSuperAdmin() && (!existing().keys().hasAny(['accountId']) || isPlatformOwnedSmsData(existing()))) ||
+        (hasStaffRule('payments', 'view') && isPlatformOwnedSmsData(existing()))
       );
       allow list: if isSignedIn() && (
         (resource.data.keys().hasAny(['accountId']) && resource.data.accountId == request.auth.uid) ||
-        (isSuperAdmin() && !resource.data.keys().hasAny(['accountId']))
+        (isSuperAdmin() && (!resource.data.keys().hasAny(['accountId']) || isPlatformOwnedSmsData(resource.data)))
       );
       // Real payment SMS writes remain strictly Worker-only; simulated test SMS allowed ONLY for owner against existing isTest == true session
       allow create: if isValidId(smsId)
@@ -950,17 +1022,26 @@ service cloud.firestore {
           (isSuperAdmin()
             && !existing().keys().hasAny(['accountId'])
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountId'])) ||
-          (existing().keys().hasAny(['accountId'])
-            && existing().accountId == request.auth.uid
+          ((existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid)
             && incoming().accountId == existing().accountId
             && (existing().matchResult == 'unmatched' || existing().matched == false)
             && incoming().matchResult == 'matched'
             && incoming().matched == true
             && incoming().sessionId is string && incoming().sessionId.size() >= 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['matchResult', 'matched', 'sessionId'])) ||
-          (existing().keys().hasAny(['accountId'])
-            && existing().accountId == request.auth.uid
+          ((existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid)
             && incoming().accountId == existing().accountId
+            && incoming().dismissed == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed'])) ||
+          ((isSuperAdmin() || hasStaffRule('payments', 'edit'))
+            && isPlatformOwnedSmsData(existing())
+            && (existing().matchResult == 'unmatched' || existing().matched == false)
+            && incoming().matchResult == 'matched'
+            && incoming().matched == true
+            && incoming().sessionId is string && incoming().sessionId.size() >= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['matchResult', 'matched', 'sessionId'])) ||
+          ((isSuperAdmin() || hasStaffRule('payments', 'edit'))
+            && isPlatformOwnedSmsData(existing())
             && incoming().dismissed == true
             && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed']))
         );
@@ -975,11 +1056,15 @@ service cloud.firestore {
     match /payDevices/{deviceId} {
       allow get: if isValidId(deviceId) && isSignedIn() && (
         (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
-        isSuperAdmin()
+        isSuperAdmin() ||
+        hasStaffRule('notifications', 'view') ||
+        hasStaffRule('reports', 'view')
       );
       allow list: if isSignedIn() && (
         (resource.data.keys().hasAny(['accountId']) && resource.data.accountId == request.auth.uid) ||
-        isSuperAdmin()
+        isSuperAdmin() ||
+        hasStaffRule('notifications', 'view') ||
+        hasStaffRule('reports', 'view')
       );
       allow create: if isValidId(deviceId)
         && isValidPayDevice(incoming())
@@ -1085,40 +1170,40 @@ service cloud.firestore {
       allow delete: if isValidId(releaseId) && (isSuperAdmin() || hasStaffRule('app_updates', 'delete'));
     }
 
-    // Super Admin Custom Roles (HARD RULE: only Super Admin can list/create/edit/delete roles; active staff can get their own role doc)
+    // Admin Custom Roles (Super Admin or explicitly granted staff.view/create/edit/delete; denied by default)
     match /roles/{roleId} {
       allow get: if isValidId(roleId) && (isSuperAdmin() || isActiveStaff());
-      allow list: if isSuperAdmin();
+      allow list: if isSuperAdmin() || hasStaffRule('staff', 'view') || hasStaffRule('reports', 'view');
       allow create: if isValidId(roleId)
         && isValidStaffRole(incoming())
-        && isSuperAdmin()
+        && (isSuperAdmin() || hasStaffRule('staff', 'create'))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(roleId)
         && isValidStaffRole(incoming())
-        && isSuperAdmin()
+        && (isSuperAdmin() || hasStaffRule('staff', 'edit'))
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rules', 'isStarter', 'updatedAt']);
-      allow delete: if isValidId(roleId) && isSuperAdmin();
+      allow delete: if isValidId(roleId) && (isSuperAdmin() || hasStaffRule('staff', 'delete'));
     }
 
-    // Super Admin Staff Accounts (HARD RULE: only Super Admin can list/create/edit/delete staff; staff can get own doc & update lastLoginAt/mustChangePassword)
+    // Admin Staff Accounts (Super Admin or explicitly granted staff.view/create/edit/delete; staff can always get own doc & update lastLoginAt/mustChangePassword)
     match /staff/{staffUid} {
       allow get: if isValidId(staffUid) && isSignedIn() && (
-        isSuperAdmin() || request.auth.uid == staffUid
+        isSuperAdmin() || request.auth.uid == staffUid || hasStaffRule('staff', 'view') || hasStaffRule('reports', 'view')
       );
-      allow list: if isSuperAdmin();
+      allow list: if isSuperAdmin() || hasStaffRule('staff', 'view') || hasStaffRule('reports', 'view');
       allow create: if isValidId(staffUid)
         && isValidStaffMember(incoming())
-        && isSuperAdmin()
+        && (isSuperAdmin() || hasStaffRule('staff', 'create'))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(staffUid)
         && isValidStaffMember(incoming())
         && incoming().createdAt == existing().createdAt
         && (
-          (isSuperAdmin()
+          ((isSuperAdmin() || hasStaffRule('staff', 'edit'))
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'email', 'phone', 'roleId', 'roleName',
@@ -1137,7 +1222,7 @@ service cloud.firestore {
               'mustChangePassword', 'lastLoginAt', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(staffUid) && isSuperAdmin();
+      allow delete: if isValidId(staffUid) && (isSuperAdmin() || hasStaffRule('staff', 'delete'));
     }
 
     // Merchant Notes / Support Comments (managed by Super Admin or staff with merchant_notes rules)

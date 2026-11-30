@@ -184,7 +184,7 @@
         "accountId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 80 },
         "nameEn": { "type": "string", "maxLength": 80 },
-        "type": { "type": "string", "enum": ["own", "customer"] },
+        "type": { "type": "string", "enum": ["own", "customer", "platform"] },
         "numbers": { "type": "object" },
         "numberEnabled": { "type": "object" },
         "paymentAccounts": { "type": "object" },

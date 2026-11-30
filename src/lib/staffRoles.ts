@@ -7,44 +7,115 @@ import type {
   StaffRuleMatrix,
 } from '../types/payment';
 
-export const STAFF_AREAS: ReadonlyArray<{
+export type AdminSectionTabId =
+  | 'summary'
+  | 'accounts'
+  | 'plans'
+  | 'platform_store'
+  | 'payments'
+  | 'staff'
+  | 'landing'
+  | 'notifications'
+  | 'stores'
+  | 'app_updates'
+  | 'changelog'
+  | 'merchant_notes';
+
+export interface AdminSectionDefinition {
   key: StaffAreaKey;
+  tabId: AdminSectionTabId;
   labelBn: string;
   descBn: string;
   supportsExport?: boolean;
-}> = [
-  {
-    key: 'merchants',
-    labelBn: 'মার্চেন্ট',
-    descBn: 'তালিকা, বিবরণ, অ্যাক্টিভেশন/ব্লক',
-  },
-  {
-    key: 'plans',
-    labelBn: 'প্ল্যান',
-    descBn: 'তালিকা, মূল্য, ফিচার',
-  },
-  {
-    key: 'payments',
-    labelBn: 'পেমেন্ট ও লেনদেন',
-    descBn: 'তালিকা, বিবরণ, ম্যানুয়াল যাচাই/নোট',
-  },
-  {
-    key: 'app_updates',
-    labelBn: 'Android App আপডেট',
-    descBn: 'APK আপলোড ও পাবলিশ',
-  },
+  /**
+   * Super Admin views Platform Store payments embedded inside `platform_store`,
+   * so we avoid showing a duplicate standalone `payments` sidebar link for Super Admin.
+   */
+  hideInSuperAdminMenu?: boolean;
+}
+
+/**
+ * Single source of truth for EVERY Admin section — used to build BOTH
+ * the Admin portal navigation menu and the Staff permission matrix editor.
+ */
+export const ADMIN_SECTIONS: ReadonlyArray<AdminSectionDefinition> = [
   {
     key: 'reports',
+    tabId: 'summary',
     labelBn: 'রিপোর্ট ও সারসংক্ষেপ',
     descBn: 'সারসংক্ষেপ ও সিএসভি এক্সপোর্ট',
     supportsExport: true,
   },
   {
+    key: 'merchants',
+    tabId: 'accounts',
+    labelBn: 'মার্চেন্ট',
+    descBn: 'তালিকা, বিবরণ, অ্যাক্টিভেশন/ব্লক',
+  },
+  {
+    key: 'plans',
+    tabId: 'plans',
+    labelBn: 'প্ল্যান ও কুপন',
+    descBn: 'প্ল্যান, অ্যাড-অন, কুপন মূল্য ও সীমা',
+  },
+  {
+    key: 'platform_store',
+    tabId: 'platform_store',
+    labelBn: 'প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)',
+    descBn: 'সাবস্ক্রিপশন স্টোর কনফিগারেশন ও নম্বর',
+  },
+  {
+    key: 'payments',
+    tabId: 'payments',
+    labelBn: 'লেনদেন ও SMS',
+    descBn: 'প্ল্যাটফর্ম স্টোরের লাইভ সেশন, মেলেনি SMS ও লগ',
+    hideInSuperAdminMenu: true,
+  },
+  {
+    key: 'staff',
+    tabId: 'staff',
+    labelBn: 'স্টাফ ও রোল',
+    descBn: 'স্টাফ অ্যাকাউন্ট ও রোল পারমিশন পরিচালনা',
+  },
+  {
+    key: 'landing',
+    tabId: 'landing',
+    labelBn: 'ল্যান্ডিং পেজ ও ব্র্যান্ড',
+    descBn: 'ল্যান্ডিং সেকশন, সাপোর্ট তথ্য ও চ্যাট উইজেট',
+  },
+  {
+    key: 'notifications',
+    tabId: 'notifications',
+    labelBn: 'বিজ্ঞপ্তি',
+    descBn: 'সতর্কতা, পড়া/নতুন স্ট্যাটাস ও পরিচালনা',
+  },
+  {
+    key: 'stores',
+    tabId: 'stores',
+    labelBn: 'সব স্টোর',
+    descBn: 'সিস্টেমের সব স্টোর দেখা ও ধরন পরিচালনা',
+  },
+  {
+    key: 'app_updates',
+    tabId: 'app_updates',
+    labelBn: 'Android App আপডেট',
+    descBn: 'APK আপলোড ও পাবলিশ',
+  },
+  {
+    key: 'changelog',
+    tabId: 'changelog',
+    labelBn: 'নতুন কি এসেছে',
+    descBn: 'প্ল্যাটফর্ম চেঞ্জলগ প্রকাশ ও সম্পাদনা',
+  },
+  {
     key: 'merchant_notes',
-    labelBn: 'মার্চেন্ট নোট / সাপোর্ট মন্তব্য',
-    descBn: 'মার্চেন্ট অ্যাকাউন্টে নোট ও সাপোর্ট মন্তব্য',
+    tabId: 'merchant_notes',
+    labelBn: 'মার্চেন্ট নোট',
+    descBn: 'মার্চেন্ট অ্যাকাউন্টে অভ্যন্তরীণ সাপোর্ট নোট',
   },
 ];
+
+export const STAFF_AREAS: ReadonlyArray<AdminSectionDefinition> = ADMIN_SECTIONS;
 
 export const STARTER_ROLE_IDS = {
   moderator: 'role_starter_moderator',
@@ -66,30 +137,43 @@ export function makeEmptyAreaRule(withExport = false): StaffAreaCrudRule & { exp
 
 export function makeEmptyStaffRuleMatrix(): StaffRuleMatrix {
   return {
+    reports: { view: false, create: false, edit: false, delete: false, export: false },
     merchants: { view: false, create: false, edit: false, delete: false },
     plans: { view: false, create: false, edit: false, delete: false },
+    platform_store: { view: false, create: false, edit: false, delete: false },
     payments: { view: false, create: false, edit: false, delete: false },
+    staff: { view: false, create: false, edit: false, delete: false },
+    landing: { view: false, create: false, edit: false, delete: false },
+    notifications: { view: false, create: false, edit: false, delete: false },
+    stores: { view: false, create: false, edit: false, delete: false },
     app_updates: { view: false, create: false, edit: false, delete: false },
-    reports: { view: false, create: false, edit: false, delete: false, export: false },
+    changelog: { view: false, create: false, edit: false, delete: false },
     merchant_notes: { view: false, create: false, edit: false, delete: false },
   };
 }
 
 export function makeFullSuperAdminRuleMatrix(): StaffRuleMatrix {
   return {
+    reports: { view: true, create: true, edit: true, delete: true, export: true },
     merchants: { view: true, create: true, edit: true, delete: true },
     plans: { view: true, create: true, edit: true, delete: true },
+    platform_store: { view: true, create: true, edit: true, delete: true },
     payments: { view: true, create: true, edit: true, delete: true },
+    staff: { view: true, create: true, edit: true, delete: true },
+    landing: { view: true, create: true, edit: true, delete: true },
+    notifications: { view: true, create: true, edit: true, delete: true },
+    stores: { view: true, create: true, edit: true, delete: true },
     app_updates: { view: true, create: true, edit: true, delete: true },
-    reports: { view: true, create: true, edit: true, delete: true, export: true },
+    changelog: { view: true, create: true, edit: true, delete: true },
     merchant_notes: { view: true, create: true, edit: true, delete: true },
   };
 }
 
 /**
- * Enforces Part C dependency invariant on a single area rule:
+ * Enforces dependency invariant on a single area rule:
  * - If view is false, create/edit/delete/export cannot remain true.
  * - If any of create/edit/delete/export is true, view must be true.
+ * - Missing/ungranted sections always default to false (default deny).
  */
 export function normalizeAreaRule(
   raw: unknown,
@@ -117,52 +201,29 @@ export function normalizeAreaRule(
 
 export function normalizeStaffRuleMatrix(raw: unknown): StaffRuleMatrix {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const merchants = normalizeAreaRule(obj.merchants, false);
-  const plans = normalizeAreaRule(obj.plans, false);
-  const payments = normalizeAreaRule(obj.payments, false);
-  const appUpdates = normalizeAreaRule(obj.app_updates, false);
-  const reports = normalizeAreaRule(obj.reports, true);
-  const merchantNotes = normalizeAreaRule(obj.merchant_notes, false);
+  const result = makeEmptyStaffRuleMatrix();
 
-  return {
-    merchants: {
-      view: merchants.view,
-      create: merchants.create,
-      edit: merchants.edit,
-      delete: merchants.delete,
-    },
-    plans: {
-      view: plans.view,
-      create: plans.create,
-      edit: plans.edit,
-      delete: plans.delete,
-    },
-    payments: {
-      view: payments.view,
-      create: payments.create,
-      edit: payments.edit,
-      delete: payments.delete,
-    },
-    app_updates: {
-      view: appUpdates.view,
-      create: appUpdates.create,
-      edit: appUpdates.edit,
-      delete: appUpdates.delete,
-    },
-    reports: {
-      view: reports.view,
-      create: reports.create,
-      edit: reports.edit,
-      delete: reports.delete,
-      export: reports.export,
-    },
-    merchant_notes: {
-      view: merchantNotes.view,
-      create: merchantNotes.create,
-      edit: merchantNotes.edit,
-      delete: merchantNotes.delete,
-    },
-  };
+  for (const area of ADMIN_SECTIONS) {
+    const normalized = normalizeAreaRule(obj[area.key], Boolean(area.supportsExport));
+    if (area.key === 'reports') {
+      result.reports = {
+        view: normalized.view,
+        create: normalized.create,
+        edit: normalized.edit,
+        delete: normalized.delete,
+        export: normalized.export,
+      };
+    } else {
+      result[area.key] = {
+        view: normalized.view,
+        create: normalized.create,
+        edit: normalized.edit,
+        delete: normalized.delete,
+      };
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -228,7 +289,7 @@ export function toggleStaffRuleSwitch(
 export function areRuleMatricesEqual(a: StaffRuleMatrix, b: StaffRuleMatrix): boolean {
   const na = normalizeStaffRuleMatrix(a);
   const nb = normalizeStaffRuleMatrix(b);
-  for (const area of STAFF_AREAS) {
+  for (const area of ADMIN_SECTIONS) {
     const ra = na[area.key] as StaffAreaCrudRule & { export?: boolean };
     const rb = nb[area.key] as StaffAreaCrudRule & { export?: boolean };
     if (
@@ -265,6 +326,7 @@ export function resolveStaffEffectiveRules(
 
 /**
  * Checks if the actor (Super Admin or active Staff Member) has permission for (area, action).
+ * Deny-by-default for any ungranted or unrecognized section.
  */
 export function checkAdminPermission(
   isSuperAdmin: boolean,
@@ -274,7 +336,9 @@ export function checkAdminPermission(
 ): boolean {
   if (isSuperAdmin) return true;
   if (!staffMember || staffMember.status !== 'active') return false;
-  const areaRule = staffMember.effectiveRules[area] as StaffAreaCrudRule & { export?: boolean };
+  const areaRule = staffMember.effectiveRules[area] as
+    | (StaffAreaCrudRule & { export?: boolean })
+    | undefined;
   if (!areaRule) return false;
   if (action === 'export') {
     return Boolean(areaRule.view && areaRule.export);
@@ -285,27 +349,61 @@ export function checkAdminPermission(
   return Boolean(areaRule.view && areaRule[action]);
 }
 
+export function getAdminSectionByTabId(
+  tabId: string
+): AdminSectionDefinition | undefined {
+  return ADMIN_SECTIONS.find((sec) => sec.tabId === tabId);
+}
+
+/**
+ * Returns ONLY the Admin sections permitted for the current user from the single ADMIN_SECTIONS list.
+ * Any ungranted section is hidden (default deny).
+ */
+export function getPermittedAdminSections(
+  isSuperAdmin: boolean,
+  canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean
+): AdminSectionDefinition[] {
+  return ADMIN_SECTIONS.filter((sec) => {
+    if (isSuperAdmin) {
+      return !sec.hideInSuperAdminMenu;
+    }
+    return canAdmin(sec.key, 'view');
+  });
+}
+
+export function isAdminTabPermitted(
+  tabId: string,
+  isSuperAdmin: boolean,
+  canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean
+): boolean {
+  if (isSuperAdmin) return true;
+  const sec = getAdminSectionByTabId(tabId);
+  if (!sec) return false;
+  return canAdmin(sec.key, 'view');
+}
+
 /**
  * Two built-in starter roles ("মডারেটর" and "সাপোর্ট স্টাফ") shipped as ordinary editable roles.
+ * All newly-added sections start denied (false) unless explicitly granted by Super Admin.
  */
 export function buildStarterStaffRoles(nowMs = Date.now()): StaffRoleDoc[] {
-  const moderatorRules: StaffRuleMatrix = {
+  const moderatorRules = normalizeStaffRuleMatrix({
+    reports: { view: true, create: false, edit: false, delete: false, export: true },
     merchants: { view: true, create: false, edit: true, delete: false },
     plans: { view: true, create: false, edit: false, delete: false },
     payments: { view: true, create: false, edit: true, delete: false },
     app_updates: { view: true, create: true, edit: true, delete: false },
-    reports: { view: true, create: false, edit: false, delete: false, export: true },
     merchant_notes: { view: true, create: true, edit: true, delete: true },
-  };
+  });
 
-  const supportStaffRules: StaffRuleMatrix = {
+  const supportStaffRules = normalizeStaffRuleMatrix({
+    reports: { view: true, create: false, edit: false, delete: false, export: false },
     merchants: { view: true, create: false, edit: false, delete: false },
     plans: { view: true, create: false, edit: false, delete: false },
     payments: { view: true, create: false, edit: false, delete: false },
-    app_updates: { view: true, create: false, edit: false, delete: false },
-    reports: { view: true, create: false, edit: false, delete: false, export: false },
+    app_updates: { view: false, create: false, edit: false, delete: false },
     merchant_notes: { view: true, create: true, edit: true, delete: false },
-  };
+  });
 
   return [
     {

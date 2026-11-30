@@ -19,7 +19,10 @@ import {
   X,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
-import { isSmsUnmatchedForInbox } from '../lib/platformLogic';
+import {
+  countActivePendingSessions,
+  getMerchantPlanBadgeLabel,
+} from '../lib/merchantTruth';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { MarketingPlansView } from './MarketingPlansView';
 import { OverviewView } from './OverviewView';
@@ -82,7 +85,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     selectedStore,
     setSelectedStoreId,
     storeSessions,
-    smsList,
+    storeSmsPartition,
     deviceRejectedAlerts,
     newDeviceLoginAlert,
     dismissNewDeviceLoginAlert,
@@ -102,18 +105,22 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     }
   });
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [activeTab, showInAppPlans]);
 
   const waitingCount = useMemo(
-    () => storeSessions.filter((s) => s.status === 'waiting').length,
-    [storeSessions]
+    () => countActivePendingSessions(storeSessions, nowMs),
+    [storeSessions, nowMs]
   );
-  const unmatchedSmsCount = useMemo(
-    () => smsList.filter(isSmsUnmatchedForInbox).length,
-    [smsList]
-  );
+  const unmatchedSmsCount = storeSmsPartition.storeUnmatchedRealSms.length;
 
   const activeSectionLabel = showInAppPlans
     ? 'প্যাকেজ ও মূল্য'
@@ -269,7 +276,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
                       : 'text-rose-700'
                 }`}
               >
-                {planEvaluation.labelBn}
+                {getMerchantPlanBadgeLabel(planEvaluation)}
               </span>
             </div>
           )}
@@ -497,7 +504,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
                       : 'আপনার প্ল্যানের মেয়াদ শেষ হয়েছে'}
                   </div>
                   <div className="text-xs text-rose-800 mt-0.5">
-                    নতুন পেমেন্ট সেশন তৈরি করা বর্তমানে বন্ধ আছে। পুনরায় চালু করতে প্ল্যান নবায়ন করুন অথবা সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।
+                    নতুন পেমেন্ট সেশন তৈরি করা বর্তমানে বন্ধ আছে। পুনরায় চালু করতে প্ল্যান নবায়ন করুন অথবা সাপোর্টের সাথে যোগাযোগ করুন।
                   </div>
                 </div>
               </div>
@@ -584,7 +591,9 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
           )}
           {activeTab === 'unmatched_sms' && <UnmatchedSmsView />}
           {activeTab === 'sms' && <TransactionsView />}
-          {activeTab === 'payment_page' && <PaymentPageSettingsView />}
+          {activeTab === 'payment_page' && (
+            <PaymentPageSettingsView onOpenStoreSettings={() => selectTab('store_settings')} />
+          )}
           {activeTab === 'store_settings' && <StoreSettingsView />}
           {activeTab === 'my_stores' && (
             <MyStoresView
@@ -595,7 +604,9 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
             />
           )}
           {activeTab === 'device' && <DeviceConnectionView />}
-          {activeTab === 'api_docs' && <ApiDocsView />}
+          {activeTab === 'api_docs' && (
+            <ApiDocsView onOpenStoreSettings={() => selectTab('store_settings')} />
+          )}
           {activeTab === 'changelog' && <ChangelogView />}
           {activeTab === 'account' && (
             <AccountView

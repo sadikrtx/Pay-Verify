@@ -20,43 +20,13 @@ import {
   type StoreApiCredentialStatus,
 } from '../lib/workerClient';
 import { formatBanglaDateTime } from '../lib/money';
+import { copyTextToClipboard } from '../lib/clipboard';
 
 export interface StoreApiCredentialCardProps {
   storeId: string;
   canEdit: boolean;
   isPaused?: boolean;
   isPlatformStore?: boolean;
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) return false;
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below (important inside sandboxed iframes)
-    }
-  }
-  if (typeof document === 'undefined') return false;
-  try {
-    const el = document.createElement('textarea');
-    el.value = text;
-    el.setAttribute('readonly', '');
-    el.style.position = 'fixed';
-    el.style.top = '-9999px';
-    el.style.left = '-9999px';
-    el.style.opacity = '0';
-    document.body.appendChild(el);
-    el.focus();
-    el.select();
-    el.setSelectionRange(0, text.length);
-    const copied = document.execCommand('copy');
-    document.body.removeChild(el);
-    return copied;
-  } catch {
-    return false;
-  }
 }
 
 export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
@@ -271,12 +241,12 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
             <KeyRound className="w-4.5 h-4.5" />
           </div>
           <h2 className={`${isPlatformStore ? 'text-lg sm:text-xl' : 'text-lg'} font-bold text-slate-900 leading-snug break-words`}>
-            API Credential (সংযুক্ত অ্যাপের জন্য যেমন XADIK AI)
+            API Credential (সংযুক্ত অ্যাপের জন্য)
           </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {showHeaderActions && (
+          {showHeaderActions && !confirmRotate && !confirmRevoke && (
             <>
               <button
                 type="button"
@@ -286,10 +256,10 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
                   setConfirmRotate(true);
                 }}
                 data-testid="rotate-api-credential-btn"
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 transition-colors"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors"
               >
-                <RefreshCw className={`w-4 h-4 ${creating ? 'animate-spin' : ''}`} />
-                {creating ? 'তৈরি হচ্ছে...' : 'নতুন তৈরি (রোটেট)'}
+                <RefreshCw className={`w-4 h-4 text-[#0F766E] ${creating ? 'animate-spin' : ''}`} />
+                {creating ? 'তৈরি হচ্ছে...' : 'পরিবর্তন করুন'}
               </button>
               <button
                 type="button"
@@ -311,8 +281,8 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
 
       <p className="text-[15px] text-slate-700 leading-relaxed break-words">
         {isPlatformStore
-          ? 'সংযুক্ত অ্যাপ (যেমন XADIK AI Billing Settings) থেকে এই প্ল্যাটফর্ম স্টোরে কল করার জন্য API Key এবং Secret এখানে তৈরি করুন।'
-          : 'সংযুক্ত অ্যাপ (যেমন XADIK AI Billing Settings) থেকে এই স্টোরে কল করার জন্য API Key এবং Secret এখানে তৈরি করুন।'}
+          ? 'সংযুক্ত অ্যাপ থেকে এই প্ল্যাটফর্ম স্টোরে কল করার জন্য API Key এবং Secret এখানে তৈরি করুন।'
+          : 'সংযুক্ত অ্যাপ থেকে এই স্টোরে কল করার জন্য API Key এবং Secret এখানে তৈরি করুন।'}
       </p>
 
       {/* Action Error */}
@@ -553,14 +523,15 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
                 </div>
               </div>
 
-              {savedStatus.createdAtMs !== null && (
-                <div
-                  className="text-sm text-slate-700"
-                  data-testid="saved-api-credential-created-at"
-                >
-                  তৈরি হয়েছে: {formatBanglaDateTime(savedStatus.createdAtMs)}
-                </div>
-              )}
+              <div
+                className="text-sm text-slate-700"
+                data-testid="saved-api-credential-created-at"
+              >
+                তৈরি হয়েছে:{' '}
+                {savedStatus.createdAtMs !== null
+                  ? formatBanglaDateTime(savedStatus.createdAtMs)
+                  : 'তারিখ পাওয়া যায়নি'}
+              </div>
             </div>
           ) : (
             <div
@@ -618,14 +589,24 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
         </div>
       )}
 
-      {/* Inline Rotate Confirmation */}
+      {/* Inline Fresh Replacement Panel */}
       {confirmRotate && (
-        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-[15px] text-amber-950 space-y-2.5">
-          <div className="font-bold">নতুন API Credential তৈরি (রোটেট) করবেন?</div>
+        <div
+          data-testid="rotate-api-credential-panel"
+          className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-[15px] text-amber-950 space-y-2.5"
+        >
+          <div className="font-bold">নতুন API Credential তৈরি করে পুরনোটি বদলাবেন?</div>
           <div className="text-sm text-amber-900 leading-relaxed">
-            পুরনো Key ও Secret কাজ করা বন্ধ করে দেবে এবং নতুন জোড়া তৈরি হবে যা সংযুক্ত অ্যাপে আপডেট করতে হবে।
+            নতুন Key ও Secret তৈরি হয়ে সংরক্ষিত হলে পুরনো জোড়া সাথে সাথে বাতিল হয়ে যাবে। নতুন জোড়া সংযুক্ত অ্যাপে আপডেট করতে হবে।
           </div>
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setConfirmRotate(false)}
+              className="min-h-[40px] px-4 py-2 rounded-xl border border-amber-300 bg-white text-amber-900 text-sm font-semibold hover:bg-amber-100 transition-colors"
+            >
+              বাতিল
+            </button>
             <button
               type="button"
               disabled={creating}
@@ -633,14 +614,7 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
               data-testid="confirm-rotate-api-credential-btn"
               className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-700 text-white text-sm font-semibold hover:bg-amber-800 disabled:opacity-50 transition-colors"
             >
-              {creating ? 'তৈরি হচ্ছে...' : 'হ্যাঁ, রোটেট করুন'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmRotate(false)}
-              className="min-h-[40px] px-4 py-2 rounded-xl border border-amber-300 bg-white text-amber-900 text-sm font-semibold hover:bg-amber-100 transition-colors"
-            >
-              বাতিল
+              {creating ? 'তৈরি হচ্ছে...' : 'নতুন তৈরি ও সংরক্ষণ করুন'}
             </button>
           </div>
         </div>

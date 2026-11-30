@@ -20,6 +20,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   onSnapshot,
@@ -51,13 +52,26 @@ import {
 } from './crypto';
 import { normalizeBdPhone } from './money';
 import {
+  applyNotificationReadState,
+  buildAdminNotifications,
   countSessionsToday,
+  countUnreadNotifications,
+  dismissNotificationState,
   evaluateAccountPlan,
   getStorePermissions,
   isValidHexColor,
+  markAllNotificationsReadState,
+  markNotificationReadState,
+  type AdminNotification,
   type EvaluatedAccountPlan,
+  type NotificationReadStateMap,
+  type NotificationWithStatus,
   type StorePermissions,
 } from './platformLogic';
+import {
+  partitionSmsForStore,
+  type StoreScopedSmsPartition,
+} from './merchantTruth';
 import {
   buildPairingQrPayload,
   buildSeededPlans,
@@ -77,23 +91,17 @@ import {
 } from './migration';
 import {
   cacheWorkerConfigLocally,
-  connectXadikConnectorViaWorker,
   createStoreApiCredentialViaWorker,
   createTestWorkerSession,
   createWorkerSession,
-  disconnectXadikConnectorViaWorker,
   fetchStoreApiCredentialStatus,
-  fetchXadikConnectorStatus,
   normalizeWorkerBaseUrl,
   redeemSubscriptionClaimToken,
   resolvePublicWorkerBaseUrl,
   revokeStoreApiCredentialViaWorker,
   submitSmsIngestWithSimulation,
-  testXadikConnectorViaWorker,
   type StoreApiCredentialCreated,
   type StoreApiCredentialStatus,
-  type XadikConnectorStatus,
-  type XadikConnectorTestResult,
 } from './workerClient';
 import {
   evaluateSmsAgainstSession,
@@ -103,7 +111,10 @@ import {
   type GeneratedSampleWalletSms,
 } from './testVerification';
 import {
+  buildPlatformSubscriptionStoreSeed,
   DEFAULT_PLATFORM_CONFIG,
+  filterMerchantVisibleStores,
+  isPlatformOwnedStore,
   mapAccount,
   mapActivity,
   mapAddon,
@@ -142,7 +153,10 @@ import { normalizeLandingConfig } from './landingConfig';
 import {
   DEFAULT_STORE_ACCENT,
   isSuperAdminEmail,
+  LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID,
   LEGACY_MIGRATED_STORE_ID,
+  PLATFORM_STORE_ACCOUNT_ID,
+  PLATFORM_SUBSCRIPTION_STORE_ID,
   SEEDED_PLAN_IDS,
   SUPER_ADMIN_EMAIL,
   TRIAL_DURATION_MS,
@@ -280,19 +294,28 @@ interface PayVerifyContextValue {
   accountSessions: PaySessionDoc[];
   storeSessions: PaySessionDoc[];
   subscriptionReceipts: PaySessionDoc[];
+  subscriptionSessions: PaySessionDoc[];
   smsList: PaySmsDoc[];
+  storeSmsPartition: StoreScopedSmsPartition;
   devices: PayDeviceDoc[];
   pairingTokens: PairingTokenDoc[];
   loginHistory: PayActivityDoc[];
   deviceRejectedAlerts: PayActivityDoc[];
   newDeviceLoginAlert: boolean;
   dismissNewDeviceLoginAlert: () => void;
-  // Super Admin & Permitted Staff datasets
+  // Super Admin & Permitted Staff datasets (payment sessions & SMS strictly scoped to the platform store)
   allAccounts: PayAccountDoc[];
   allStores: PayStoreDoc[];
   allSessions: PaySessionDoc[];
+  platformStoreSessions: PaySessionDoc[];
+  platformStoreSms: PaySmsDoc[];
   allDevices: PayDeviceDoc[];
   activityLog: PayActivityDoc[];
+  adminNotifications: NotificationWithStatus[];
+  unreadAdminNotificationsCount: number;
+  markAdminNotificationRead: (notificationId: string) => void;
+  markAllAdminNotificationsRead: () => void;
+  dismissAdminNotification: (notificationId: string) => void;
   subscriptionPurchases: PaySubscriptionPurchaseDoc[];
   staffRoles: StaffRoleDoc[];
   staffMembers: StaffMemberDoc[];
@@ -336,13 +359,22 @@ interface PayVerifyContextValue {
     storeId: string,
     input: {
       name: string;
+      nameEn?: string;
       numbers?: WalletNumbersMap;
       numberEnabled?: WalletEnabledMap;
       uniquePaisa: boolean;
       sessionMinutes: number;
       logoUrl: string;
+      logoDataUrl?: string;
       accentColor: string;
-      webhookUrl: string;
+      webhookUrl?: string;
+      webhookSecret?: string;
+    }
+  ) => Promise<void>;
+  saveStoreWebhook: (
+    storeId: string,
+    input: {
+      webhookUrl?: string;
       webhookSecret?: string;
     }
   ) => Promise<void>;
@@ -427,14 +459,6 @@ interface PayVerifyContextValue {
     provider: ChatWidgetProvider;
     embedCode: string;
   }) => Promise<void>;
-  // Super Admin ONLY: XADIK AI Billing Connector (platform subscription store only — completely separate from Chat Widget)
-  getXadikConnectorStatus: (storeId: string) => Promise<XadikConnectorStatus>;
-  connectXadikConnector: (
-    storeId: string,
-    payload: { apiKey: string; secret: string }
-  ) => Promise<XadikConnectorStatus>;
-  testXadikConnector: (storeId: string) => Promise<XadikConnectorTestResult>;
-  disconnectXadikConnector: (storeId: string) => Promise<void>;
   adminUpdateAccount: (
     targetAccountId: string,
     updates: {
@@ -473,6 +497,8 @@ interface PayVerifyContextValue {
     existingCouponId?: string,
     note?: string
   ) => Promise<PayCouponDoc>;
+  adminToggleCouponActive: (couponId: string, active: boolean) => Promise<void>;
+  adminDeleteCoupon: (couponId: string) => Promise<void>;
   adminSaveChangelog: (
     draft: { title: string; body: string; date: string },
     existingEntryId?: string
@@ -494,6 +520,8 @@ interface PayVerifyContextValue {
     }
   ) => Promise<void>;
   adminDeletePaymentSession: (sessionId: string, note?: string) => Promise<void>;
+  adminMatchPlatformSmsToSession: (sms: PaySmsDoc, sessionId: string) => Promise<void>;
+  adminDismissPlatformSms: (smsId: string) => Promise<void>;
   saveMerchantSupportNote: (
     input: { merchantAccountId: string; merchantEmail: string; body: string },
     existingNoteId?: string
@@ -538,7 +566,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isAutoTest = autoRole !== null;
   const loginLoggedUidRef = useRef<string | null>(null);
   const autoTestApiCredsRef = useRef<Map<string, StoreApiCredentialStatus>>(new Map());
-  const autoTestXadikConnectorRef = useRef<Map<string, XadikConnectorStatus>>(new Map());
 
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(isAutoTest);
@@ -730,7 +757,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [ownedSessions, setOwnedSessions] = useState<PaySessionDoc[]>([]);
   const [sharedSessions, setSharedSessions] = useState<PaySessionDoc[]>([]);
-  const [subscriptionReceipts, setSubscriptionReceipts] = useState<PaySessionDoc[]>([]);
+  const [subscriptionSessions, setSubscriptionSessions] = useState<PaySessionDoc[]>([]);
   const [smsList, setSmsList] = useState<PaySmsDoc[]>([]);
   const [devices, setDevices] = useState<PayDeviceDoc[]>([]);
   const [pairingTokens, setPairingTokens] = useState<PairingTokenDoc[]>([]);
@@ -741,14 +768,50 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [allAccounts, setAllAccounts] = useState<PayAccountDoc[]>(() =>
     account ? [account] : []
   );
-  const [allStores, setAllStores] = useState<PayStoreDoc[]>([]);
-  const [allSessions, setAllSessions] = useState<PaySessionDoc[]>([]);
+  const [allStores, setAllStores] = useState<PayStoreDoc[]>(() =>
+    isAutoTest ? [buildPlatformSubscriptionStoreSeed()] : []
+  );
+  const [platformDirectSessions, setPlatformDirectSessions] = useState<PaySessionDoc[]>([]);
+  const [platformSubscriptionTypeSessions, setPlatformSubscriptionTypeSessions] = useState<
+    PaySessionDoc[]
+  >([]);
+  const [platformPurchaseLinkedSessions, setPlatformPurchaseLinkedSessions] = useState<
+    PaySessionDoc[]
+  >([]);
+  const [platformStoreSmsByStore, setPlatformStoreSmsByStore] = useState<PaySmsDoc[]>([]);
+  const [platformStoreSmsByAccount, setPlatformStoreSmsByAccount] = useState<PaySmsDoc[]>([]);
   const [allDevices, setAllDevices] = useState<PayDeviceDoc[]>([]);
   const [activityLog, setActivityLog] = useState<PayActivityDoc[]>([]);
   const [subscriptionPurchases, setSubscriptionPurchases] = useState<PaySubscriptionPurchaseDoc[]>([]);
   const [appReleases, setAppReleases] = useState<AppReleaseDoc[]>([]);
   const [publishedReleasesSnapshot, setPublishedReleasesSnapshot] = useState<AppReleaseDoc[]>([]);
   const [appReleasesLoaded, setAppReleasesLoaded] = useState(isAutoTest);
+
+  const platformStoreSessions = useMemo(() => {
+    const map = new Map<string, PaySessionDoc>();
+    for (const s of platformPurchaseLinkedSessions) map.set(s.id, s);
+    for (const s of platformSubscriptionTypeSessions) map.set(s.id, s);
+    for (const s of platformDirectSessions) map.set(s.id, s);
+    return Array.from(map.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [platformDirectSessions, platformSubscriptionTypeSessions, platformPurchaseLinkedSessions]);
+
+  // Strict per-owner guarantee: admin portal `allSessions` is strictly scoped to platform store sessions only.
+  const allSessions = platformStoreSessions;
+
+  const platformStoreSms = useMemo(() => {
+    const map = new Map<string, PaySmsDoc>();
+    for (const m of platformStoreSmsByAccount) map.set(m.id, m);
+    for (const m of platformStoreSmsByStore) map.set(m.id, m);
+    return Array.from(map.values()).sort((a, b) => b.receivedAtMs - a.receivedAtMs);
+  }, [platformStoreSmsByStore, platformStoreSmsByAccount]);
+
+  const clearPlatformPaymentSlices = useCallback(() => {
+    setPlatformDirectSessions([]);
+    setPlatformSubscriptionTypeSessions([]);
+    setPlatformPurchaseLinkedSessions([]);
+    setPlatformStoreSmsByStore([]);
+    setPlatformStoreSmsByAccount([]);
+  }, []);
 
   const funnelSignupInProgressRef = useRef(false);
   const adminPortalCheckingRef = useRef(false);
@@ -808,13 +871,79 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return unsub;
   }, [isAutoTest, fbUser, portalContext]);
 
+  const [adminNotificationState, setAdminNotificationState] = useState<NotificationReadStateMap>({});
+
+  const activeNotificationStorageKey = useMemo(() => {
+    const uid = fbUser?.uid || account?.id || currentStaff?.id || 'guest';
+    return `pv_admin_notif_state_${uid}`;
+  }, [fbUser?.uid, account?.id, currentStaff?.id]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(activeNotificationStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object') {
+          setAdminNotificationState(parsed as NotificationReadStateMap);
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+    setAdminNotificationState({});
+  }, [activeNotificationStorageKey]);
+
+  const persistAdminNotificationState = useCallback(
+    (updater: (prev: NotificationReadStateMap) => NotificationReadStateMap) => {
+      setAdminNotificationState((prev) => {
+        const next = updater(prev);
+        if (next !== prev) {
+          try {
+            window.localStorage.setItem(activeNotificationStorageKey, JSON.stringify(next));
+          } catch {
+            // Ignore storage error
+          }
+        }
+        return next;
+      });
+    },
+    [activeNotificationStorageKey]
+  );
+
   // Public published Android App release listener (works for logged-out visitors on /app & /download and logged-in merchants)
   useEffect(() => {
     if (isAutoTest) return;
+    let settled = false;
     const qPublished = query(collection(db, 'appReleases'), where('published', '==', true));
+
+    // Immediate one-shot fetch so /download shows "শীঘ্রই আসছে" or live APK immediately without waiting for WebChannel stream handshake
+    void getDocs(qPublished)
+      .then((snap) => {
+        settled = true;
+        setPublishedReleasesSnapshot(
+          snap.docs
+            .map((d) => mapAppRelease(d.id, d.data()))
+            .sort((a, b) => b.versionCode - a.versionCode || b.createdAtMs - a.createdAtMs)
+        );
+        setAppReleasesLoaded(true);
+      })
+      .catch(() => {
+        settled = true;
+        setAppReleasesLoaded(true);
+      });
+
+    // Short safety fallback so an empty/slow network never stalls /download for 10+ seconds
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        setAppReleasesLoaded(true);
+      }
+    }, 2200);
+
     const unsub = onSnapshot(
       qPublished,
       (snap) => {
+        settled = true;
         setPublishedReleasesSnapshot(
           snap.docs
             .map((d) => mapAppRelease(d.id, d.data()))
@@ -823,10 +952,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setAppReleasesLoaded(true);
       },
       () => {
+        settled = true;
         setAppReleasesLoaded(true);
       }
     );
-    return unsub;
+    return () => {
+      window.clearTimeout(timer);
+      unsub();
+    };
   }, [isAutoTest]);
 
   useEffect(() => {
@@ -860,7 +993,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSharedStores([]);
         setOwnedSessions([]);
         setSharedSessions([]);
-        setSubscriptionReceipts([]);
+        setSubscriptionSessions([]);
         setSmsList([]);
         setDevices([]);
         setPairingTokens([]);
@@ -868,7 +1001,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setNewDeviceLoginAlert(false);
         setAllAccounts([]);
         setAllStores([]);
-        setAllSessions([]);
+        clearPlatformPaymentSlices();
         setAllDevices([]);
         setActivityLog([]);
         setSubscriptionPurchases([]);
@@ -882,7 +1015,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     });
     return unsub;
-  }, [isAutoTest]);
+  }, [isAutoTest, clearPlatformPaymentSlices]);
 
   // Bootstrap account or staff profile, run idempotent migrations, record login event, and attach listeners
   useEffect(() => {
@@ -894,7 +1027,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCurrentStaff(null);
       setAllAccounts([]);
       setAllStores([]);
-      setAllSessions([]);
+      clearPlatformPaymentSlices();
       setAllDevices([]);
       setActivityLog([]);
       setSubscriptionPurchases([]);
@@ -915,7 +1048,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCurrentStaff(null);
       setAllAccounts([]);
       setAllStores([]);
-      setAllSessions([]);
+      clearPlatformPaymentSlices();
       setAllDevices([]);
       setActivityLog([]);
       setSubscriptionPurchases([]);
@@ -930,7 +1063,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSharedStores([]);
       setOwnedSessions([]);
       setSharedSessions([]);
-      setSubscriptionReceipts([]);
+      setSubscriptionSessions([]);
       setSmsList([]);
       setDevices([]);
       setPairingTokens([]);
@@ -1052,6 +1185,30 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const accSnap = await getDoc(accountRef);
         if (cancelled) return;
         if (!accSnap.exists()) {
+          let resolvedTrialPlanId: string | null = null;
+          let resolvedDailySessionCap = 200;
+          if (!isBootstrappedSuperAdmin) {
+            try {
+              const cfgSnap = await getDoc(doc(db, 'payPlatform', 'config'));
+              if (cfgSnap.exists()) {
+                const cfg = mapPlatformConfig(cfgSnap.data());
+                resolvedTrialPlanId = cfg.trialPlanId ? cfg.trialPlanId : null;
+              } else {
+                resolvedTrialPlanId = DEFAULT_PLATFORM_CONFIG.trialPlanId || null;
+              }
+              if (resolvedTrialPlanId) {
+                const tPlanSnap = await getDoc(doc(db, 'payPlans', resolvedTrialPlanId));
+                if (tPlanSnap.exists()) {
+                  const mappedTPlan = mapPlan(tPlanSnap.id, tPlanSnap.data());
+                  if (!mappedTPlan.archived && mappedTPlan.dailySessionCap > 0) {
+                    resolvedDailySessionCap = mappedTPlan.dailySessionCap;
+                  }
+                }
+              }
+            } catch {
+              resolvedTrialPlanId = null;
+            }
+          }
           const trialEnd = Timestamp.fromMillis(Date.now() + TRIAL_DURATION_MS);
           await setDoc(accountRef, {
             email: emailLower,
@@ -1059,10 +1216,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             isSuperAdmin: isBootstrappedSuperAdmin,
             planStatus: isBootstrappedSuperAdmin ? 'active' : 'trial',
             planTier: isBootstrappedSuperAdmin ? 'pro' : 'basic',
-            planId: isBootstrappedSuperAdmin ? SEEDED_PLAN_IDS.vip : null,
+            planId: isBootstrappedSuperAdmin ? SEEDED_PLAN_IDS.vip : resolvedTrialPlanId,
             trialEndsAt: trialEnd,
             paidUntil: null,
-            dailySessionCap: 200,
+            dailySessionCap: isBootstrappedSuperAdmin ? 2000 : resolvedDailySessionCap,
             dailySessionCapOverride: null,
             storeLimitOverride: null,
             ownedAddons: [],
@@ -1314,7 +1471,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   migratedFromSettingsMain: existingPlatform.migratedFromSettingsMain,
                   migratedStoreId: existingPlatform.migratedStoreId,
                   trialPlanId: a2Plan.defaultTrialPlanIdToSet || existingPlatform.trialPlanId,
-                  subscriptionStoreId: existingPlatform.subscriptionStoreId,
+                  subscriptionStoreId: PLATFORM_SUBSCRIPTION_STORE_ID,
                   plansSeeded: true,
                   updatedAt: serverTimestamp(),
                 },
@@ -1325,6 +1482,121 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         } catch {
           // Non-fatal on fresh project
+        }
+      }
+
+      // 4c. Prompt 49: Idempotent Platform-Owned Subscription Store ('store_platform_subscription')
+      // Runs whenever the Super Admin account is authenticated so Firestore always has:
+      // 1) payStores/store_platform_subscription (accountId: 'platform', type: 'platform') with live settings migrated from store_b87236c9bb6d092a6b9c
+      // 2) payStores/store_b87236c9bb6d092a6b9c normalized to ordinary merchant store (type: 'customer')
+      // 3) payPlatform/config.subscriptionStoreId permanently set to 'store_platform_subscription'
+      if (isSuperAdminFlag) {
+        try {
+          const [platformStoreSnap, legacyMerchantSubSnap, platformCfgSnap] = await Promise.all([
+            getDoc(doc(db, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID)),
+            getDoc(doc(db, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID)),
+            getDoc(doc(db, 'payPlatform', 'config')),
+          ]);
+          if (!cancelled) {
+            const legacyRaw = legacyMerchantSubSnap.exists() ? legacyMerchantSubSnap.data() : null;
+            const seed = buildPlatformSubscriptionStoreSeed(legacyRaw);
+
+            if (!platformStoreSnap.exists()) {
+              const { keyHash: freshStoreKeyHash } = await generateStoreKey();
+              const platformStorePayload: Record<string, unknown> = {
+                accountId: PLATFORM_STORE_ACCOUNT_ID,
+                name: seed.name,
+                nameEn: seed.nameEn || '',
+                type: 'platform',
+                numbers: seed.numbers,
+                numberEnabled: seed.numberEnabled,
+                paymentAccounts: seed.paymentAccounts,
+                uniquePaisa: seed.uniquePaisa,
+                sessionMinutes: seed.sessionMinutes,
+                storeKeyHash:
+                  (legacyRaw &&
+                    typeof legacyRaw.storeKeyHash === 'string' &&
+                    legacyRaw.storeKeyHash) ||
+                  freshStoreKeyHash,
+                storeKeyLegacy: false,
+                webhookUrl: seed.webhookUrl,
+                webhookSecretSet: seed.webhookSecretSet,
+                lastWebhook: seed.lastWebhook,
+                logoUrl: seed.logoUrl,
+                logoDataUrl: seed.logoDataUrl || '',
+                accentColor: seed.accentColor,
+                memberRoles: {},
+                memberEmails: {},
+                memberUids: [],
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              };
+              if (
+                legacyRaw &&
+                typeof legacyRaw.webhookSecretHash === 'string' &&
+                legacyRaw.webhookSecretHash
+              ) {
+                platformStorePayload.webhookSecretHash = legacyRaw.webhookSecretHash;
+              }
+              if (
+                legacyRaw &&
+                legacyRaw.apiCredential &&
+                typeof legacyRaw.apiCredential === 'object'
+              ) {
+                platformStorePayload.apiCredential = legacyRaw.apiCredential;
+              }
+              await setDoc(
+                doc(db, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID),
+                platformStorePayload
+              );
+            } else {
+              const existingData = platformStoreSnap.data();
+              if (
+                existingData.accountId !== PLATFORM_STORE_ACCOUNT_ID ||
+                existingData.type !== 'platform'
+              ) {
+                await updateDoc(doc(db, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID), {
+                  accountId: PLATFORM_STORE_ACCOUNT_ID,
+                  type: 'platform',
+                  memberRoles: {},
+                  memberEmails: {},
+                  memberUids: [],
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+
+            if (legacyMerchantSubSnap.exists() && legacyRaw && legacyRaw.type !== 'customer') {
+              await updateDoc(doc(db, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID), {
+                type: 'customer',
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            const rawSubId = platformCfgSnap.exists()
+              ? (platformCfgSnap.data().subscriptionStoreId as string | undefined)
+              : null;
+            if (rawSubId !== PLATFORM_SUBSCRIPTION_STORE_ID) {
+              const existingCfg = platformCfgSnap.exists()
+                ? mapPlatformConfig(platformCfgSnap.data())
+                : DEFAULT_PLATFORM_CONFIG;
+              await setDoc(
+                doc(db, 'payPlatform', 'config'),
+                {
+                  workerBaseUrl: existingCfg.workerBaseUrl || '',
+                  migratedFromSettingsMain: existingCfg.migratedFromSettingsMain,
+                  migratedStoreId: existingCfg.migratedStoreId,
+                  trialPlanId: existingCfg.trialPlanId || SEEDED_PLAN_IDS.standard,
+                  subscriptionStoreId: PLATFORM_SUBSCRIPTION_STORE_ID,
+                  plansSeeded: true,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            }
+          }
+        } catch {
+          // Non-fatal if rules not yet deployed or offline
         }
       }
 
@@ -1403,100 +1675,103 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!isAdminSession) {
         const uOwnedStores = onSnapshot(
           query(collection(db, 'payStores'), where('accountId', '==', uid)),
-        (snap) => {
-          setOwnedStores(
-            snap.docs
-              .map((d) => mapStore(d.id, d.data()))
-              .sort((a, b) => a.createdAtMs - b.createdAtMs)
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'payStores')
-      );
+          (snap) => {
+            setOwnedStores(
+              filterMerchantVisibleStores(
+                snap.docs
+                  .map((d) => mapStore(d.id, d.data()))
+                  .sort((a, b) => a.createdAtMs - b.createdAtMs)
+              )
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores')
+        );
 
-      const uSharedStores = onSnapshot(
-        query(collection(db, 'payStores'), where('memberUids', 'array-contains', uid)),
-        (snap) => {
-          setSharedStores(
-            snap.docs
-              .map((d) => mapStore(d.id, d.data()))
-              .sort((a, b) => a.createdAtMs - b.createdAtMs)
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(shared)')
-      );
+        const uSharedStores = onSnapshot(
+          query(collection(db, 'payStores'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            setSharedStores(
+              filterMerchantVisibleStores(
+                snap.docs
+                  .map((d) => mapStore(d.id, d.data()))
+                  .sort((a, b) => a.createdAtMs - b.createdAtMs)
+              )
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(shared)')
+        );
 
-      const uOwnedSessions = onSnapshot(
-        query(collection(db, 'paySessions'), where('accountId', '==', uid)),
-        (snap) => {
-          setOwnedSessions(
-            snap.docs
-              .map((d) => mapSession(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs)
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions')
-      );
+        const uOwnedSessions = onSnapshot(
+          query(collection(db, 'paySessions'), where('accountId', '==', uid)),
+          (snap) => {
+            setOwnedSessions(
+              snap.docs
+                .map((d) => mapSession(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions')
+        );
 
-      const uSharedSessions = onSnapshot(
-        query(collection(db, 'paySessions'), where('memberUids', 'array-contains', uid)),
-        (snap) => {
-          setSharedSessions(
-            snap.docs
-              .map((d) => mapSession(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs)
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(shared)')
-      );
+        const uSharedSessions = onSnapshot(
+          query(collection(db, 'paySessions'), where('memberUids', 'array-contains', uid)),
+          (snap) => {
+            setSharedSessions(
+              snap.docs
+                .map((d) => mapSession(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(shared)')
+        );
 
-      const uReceipts = onSnapshot(
-        query(collection(db, 'paySessions'), where('subscriptionRefAccountId', '==', uid)),
-        (snap) => {
-          setSubscriptionReceipts(
-            snap.docs
-              .map((d) => mapSession(d.id, d.data()))
-              .filter((s) => s.status === 'paid')
-              .sort((a, b) => (b.paidAtMs ?? b.createdAtMs) - (a.paidAtMs ?? a.createdAtMs))
-          );
-        },
-        () => {}
-      );
+        const uReceipts = onSnapshot(
+          query(collection(db, 'paySessions'), where('subscriptionRefAccountId', '==', uid)),
+          (snap) => {
+            setSubscriptionSessions(
+              snap.docs
+                .map((d) => mapSession(d.id, d.data()))
+                .sort((a, b) => (b.paidAtMs ?? b.createdAtMs) - (a.paidAtMs ?? a.createdAtMs))
+            );
+          },
+          () => {}
+        );
 
-      const uSms = onSnapshot(
-        query(collection(db, 'paySms'), where('accountId', '==', uid)),
-        (snap) => {
-          setSmsList(
-            snap.docs
-              .map((d) => mapSms(d.id, d.data()))
-              .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'paySms')
-      );
+        const uSms = onSnapshot(
+          query(collection(db, 'paySms'), where('accountId', '==', uid)),
+          (snap) => {
+            setSmsList(
+              snap.docs
+                .map((d) => mapSms(d.id, d.data()))
+                .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySms')
+        );
 
-      const uDevices = onSnapshot(
-        query(collection(db, 'payDevices'), where('accountId', '==', uid)),
-        (snap) => {
-          setDevices(
-            snap.docs
-              .map((d) => mapDevice(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs)
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'payDevices')
-      );
+        const uDevices = onSnapshot(
+          query(collection(db, 'payDevices'), where('accountId', '==', uid)),
+          (snap) => {
+            setDevices(
+              snap.docs
+                .map((d) => mapDevice(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payDevices')
+        );
 
-      const uTokens = onSnapshot(
-        query(collection(db, 'pairingTokens'), where('accountId', '==', uid)),
-        (snap) => {
-          setPairingTokens(
-            snap.docs
-              .map((d) => mapPairingToken(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs)
-          );
-        },
-        () => {}
-      );
+        const uTokens = onSnapshot(
+          query(collection(db, 'pairingTokens'), where('accountId', '==', uid)),
+          (snap) => {
+            setPairingTokens(
+              snap.docs
+                .map((d) => mapPairingToken(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
+        );
 
         const uAccountActivity = onSnapshot(
           query(collection(db, 'payActivity'), where('accountId', '==', uid)),
@@ -1540,25 +1815,67 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const uAllStores = onSnapshot(
           collection(db, 'payStores'),
           (snap) => {
-            setAllStores(
-              snap.docs
-                .map((d) => mapStore(d.id, d.data()))
-                .sort((a, b) => b.createdAtMs - a.createdAtMs)
-            );
+            const mapped = snap.docs
+              .map((d) => mapStore(d.id, d.data()))
+              .sort((a, b) => b.createdAtMs - a.createdAtMs);
+            if (!mapped.some((s) => s.id === PLATFORM_SUBSCRIPTION_STORE_ID)) {
+              const legacyCandidate =
+                mapped.find((s) => s.id === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID) || null;
+              mapped.unshift(buildPlatformSubscriptionStoreSeed(legacyCandidate));
+            }
+            setAllStores(mapped);
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(admin)')
         );
 
-        const uAllSessions = onSnapshot(
-          collection(db, 'paySessions'),
+        // Strictly query-scoped to the platform store only — NEVER pulls other merchants' paySessions
+        const uPlatformDirectSessions = onSnapshot(
+          query(collection(db, 'paySessions'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
           (snap) => {
-            setAllSessions(
+            setPlatformDirectSessions(
               snap.docs
                 .map((d) => mapSession(d.id, d.data()))
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(platform)')
+        );
+
+        const uPlatformSubTypeSessions = onSnapshot(
+          query(collection(db, 'paySessions'), where('subscriptionItemType', 'in', ['plan', 'addon'])),
+          (snap) => {
+            setPlatformSubscriptionTypeSessions(
+              snap.docs
+                .map((d) => mapSession(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
+        );
+
+        // Strictly query-scoped to platform-store SMS only — NEVER pulls other merchants' paySms
+        const uPlatformSmsByStore = onSnapshot(
+          query(collection(db, 'paySms'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
+          (snap) => {
+            setPlatformStoreSmsByStore(
+              snap.docs
+                .map((d) => mapSms(d.id, d.data()))
+                .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+            );
+          },
+          () => {}
+        );
+
+        const uPlatformSmsByAccount = onSnapshot(
+          query(collection(db, 'paySms'), where('accountId', '==', PLATFORM_STORE_ACCOUNT_ID)),
+          (snap) => {
+            setPlatformStoreSmsByAccount(
+              snap.docs
+                .map((d) => mapSms(d.id, d.data()))
+                .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+            );
+          },
+          () => {}
         );
 
         const uAllDevices = onSnapshot(
@@ -1661,7 +1978,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         unsubs.push(
           uAllAccounts,
           uAllStores,
-          uAllSessions,
+          uPlatformDirectSessions,
+          uPlatformSubTypeSessions,
+          uPlatformSmsByStore,
+          uPlatformSmsByAccount,
           uAllDevices,
           uActivity,
           uCoupons,
@@ -1680,7 +2000,63 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       cancelled = true;
       for (const u of unsubs) u();
     };
-  }, [isAutoTest, authReady, fbUser, portalContext]);
+  }, [isAutoTest, authReady, fbUser, portalContext, clearPlatformPaymentSlices]);
+
+  // Query-scoped listener for historical platform subscription sessions referenced by paySubscriptionPurchases
+  // (e.g. pre-Prompt-49 subscription funnel sessions). Uses documentId() `in` chunks so NO non-subscription
+  // merchant session can ever be fetched from Firestore.
+  useEffect(() => {
+    if (isAutoTest || !authReady || !fbUser || portalContext !== 'admin') {
+      setPlatformPurchaseLinkedSessions([]);
+      return;
+    }
+    const uniqueSessionIds = Array.from(
+      new Set(
+        subscriptionPurchases
+          .map((p) => (p.sessionId || '').trim())
+          .filter((id) => id.length > 0)
+      )
+    );
+    if (uniqueSessionIds.length === 0) {
+      setPlatformPurchaseLinkedSessions([]);
+      return;
+    }
+
+    const CHUNK_SIZE = 30;
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueSessionIds.length; i += CHUNK_SIZE) {
+      chunks.push(uniqueSessionIds.slice(i, i + CHUNK_SIZE));
+    }
+
+    const chunkResults = new Map<number, PaySessionDoc[]>();
+    const recompute = () => {
+      const merged = new Map<string, PaySessionDoc>();
+      for (const docs of chunkResults.values()) {
+        for (const s of docs) merged.set(s.id, s);
+      }
+      setPlatformPurchaseLinkedSessions(
+        Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs)
+      );
+    };
+
+    const unsubs = chunks.map((chunk, idx) =>
+      onSnapshot(
+        query(collection(db, 'paySessions'), where(documentId(), 'in', chunk)),
+        (snap) => {
+          chunkResults.set(
+            idx,
+            snap.docs.map((d) => mapSession(d.id, d.data()))
+          );
+          recompute();
+        },
+        () => {}
+      )
+    );
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [isAutoTest, authReady, fbUser, portalContext, subscriptionPurchases]);
 
   // Dynamic permission-scoped listeners for active Staff Member (Admin Portal ONLY)
   useEffect(() => {
@@ -1699,7 +2075,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const rules = currentStaff.effectiveRules;
     const unsubs: Array<() => void> = [];
 
-    if (rules.merchants.view || rules.reports.view) {
+    if (rules.merchants.view || rules.reports.view || rules.notifications.view) {
       unsubs.push(
         onSnapshot(
           collection(db, 'payAccounts'),
@@ -1711,13 +2087,48 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             );
           },
           () => {}
-        ),
+        )
+      );
+    } else {
+      setAllAccounts([]);
+    }
+
+    if (
+      rules.merchants.view ||
+      rules.reports.view ||
+      rules.stores.view ||
+      rules.platform_store.view ||
+      rules.payments.view
+    ) {
+      unsubs.push(
         onSnapshot(
           collection(db, 'payStores'),
           (snap) => {
-            setAllStores(
+            const mapped = snap.docs
+              .map((d) => mapStore(d.id, d.data()))
+              .sort((a, b) => b.createdAtMs - a.createdAtMs);
+            if (!mapped.some((s) => s.id === PLATFORM_SUBSCRIPTION_STORE_ID)) {
+              const legacyCandidate =
+                mapped.find((s) => s.id === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID) || null;
+              mapped.unshift(buildPlatformSubscriptionStoreSeed(legacyCandidate));
+            }
+            setAllStores(mapped);
+          },
+          () => {}
+        )
+      );
+    } else {
+      setAllStores([]);
+    }
+
+    if (rules.notifications.view || rules.reports.view) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'payDevices'),
+          (snap) => {
+            setAllDevices(
               snap.docs
-                .map((d) => mapStore(d.id, d.data()))
+                .map((d) => mapDevice(d.id, d.data()))
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
@@ -1725,29 +2136,74 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         )
       );
     } else {
-      setAllAccounts([]);
-      setAllStores([]);
+      setAllDevices([]);
     }
 
-    if (rules.payments.view || rules.reports.view) {
+    if (rules.payments.view || rules.platform_store.view || rules.reports.view) {
+      // Strictly query-scoped to platform store sessions & SMS only (never merchant sessions)
       unsubs.push(
         onSnapshot(
-          collection(db, 'paySessions'),
+          query(collection(db, 'paySessions'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
           (snap) => {
-            setAllSessions(
+            setPlatformDirectSessions(
               snap.docs
                 .map((d) => mapSession(d.id, d.data()))
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
           () => {}
+        ),
+        onSnapshot(
+          query(collection(db, 'paySessions'), where('subscriptionItemType', 'in', ['plan', 'addon'])),
+          (snap) => {
+            setPlatformSubscriptionTypeSessions(
+              snap.docs
+                .map((d) => mapSession(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
+        ),
+        onSnapshot(
+          query(collection(db, 'paySms'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
+          (snap) => {
+            setPlatformStoreSmsByStore(
+              snap.docs
+                .map((d) => mapSms(d.id, d.data()))
+                .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+            );
+          },
+          () => {}
+        ),
+        onSnapshot(
+          query(collection(db, 'paySms'), where('accountId', '==', PLATFORM_STORE_ACCOUNT_ID)),
+          (snap) => {
+            setPlatformStoreSmsByAccount(
+              snap.docs
+                .map((d) => mapSms(d.id, d.data()))
+                .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+            );
+          },
+          () => {}
+        ),
+        onSnapshot(
+          collection(db, 'paySubscriptionPurchases'),
+          (snap) => {
+            setSubscriptionPurchases(
+              snap.docs
+                .map((d) => mapSubscriptionPurchase(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
         )
       );
     } else {
-      setAllSessions([]);
+      clearPlatformPaymentSlices();
+      setSubscriptionPurchases([]);
     }
 
-    if (rules.plans.view) {
+    if (rules.plans.view || rules.landing.view) {
       unsubs.push(
         onSnapshot(
           collection(db, 'payPlans'),
@@ -1761,6 +2217,36 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           () => {}
         )
       );
+    }
+
+    if (rules.staff.view || rules.reports.view) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'roles'),
+          (snap) => {
+            setStaffRoles(
+              snap.docs
+                .map((d) => mapStaffRole(d.id, d.data()))
+                .sort((a, b) => a.createdAtMs - b.createdAtMs)
+            );
+          },
+          () => {}
+        ),
+        onSnapshot(
+          collection(db, 'staff'),
+          (snap) => {
+            setStaffMembers(
+              snap.docs
+                .map((d) => mapStaffMember(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
+        )
+      );
+    } else {
+      setStaffRoles([]);
+      setStaffMembers([]);
     }
 
     if (rules.app_updates.view) {
@@ -1817,7 +2303,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isAutoTest, authReady, fbUser, portalContext, currentStaff, account?.isSuperAdmin]);
+  }, [
+    isAutoTest,
+    authReady,
+    fbUser,
+    portalContext,
+    currentStaff,
+    account?.isSuperAdmin,
+    clearPlatformPaymentSlices,
+  ]);
 
   // If an account is on an archived plan (hidden from active plans list), fetch it directly so limits stay live
   useEffect(() => {
@@ -1882,8 +2376,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const accessibleStores = useMemo(() => {
     const map = new Map<string, PayStoreDoc>();
-    for (const s of ownedStores) map.set(s.id, s);
-    for (const s of sharedStores) {
+    for (const s of filterMerchantVisibleStores(ownedStores)) map.set(s.id, s);
+    for (const s of filterMerchantVisibleStores(sharedStores)) {
       if (!map.has(s.id)) map.set(s.id, s);
     }
     return Array.from(map.values());
@@ -1930,6 +2424,25 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!selectedStore) return [];
     return accountSessions.filter((s) => s.storeId === selectedStore.id);
   }, [accountSessions, selectedStore]);
+
+  const subscriptionReceipts = useMemo(
+    () =>
+      subscriptionSessions
+        .filter((s) => s.status === 'paid')
+        .sort((a, b) => (b.paidAtMs ?? b.createdAtMs) - (a.paidAtMs ?? a.createdAtMs)),
+    [subscriptionSessions]
+  );
+
+  const storeSmsPartition = useMemo(
+    () =>
+      partitionSmsForStore(
+        smsList,
+        selectedStore?.id ?? null,
+        accountSessions,
+        accessibleStores
+      ),
+    [smsList, selectedStore, accountSessions, accessibleStores]
+  );
 
   const activeUser = useMemo(() => {
     if (isAutoTest) {
@@ -2368,7 +2881,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const id = generateDocId('store');
       const { rawKey, keyHash } = await generateStoreKey();
-      const storeType: StoreType = account.isSuperAdmin ? 'own' : 'customer';
+      const storeType: StoreType = 'customer';
       const nowMs = Date.now();
 
       const emptyAccounts = buildEmptyPaymentAccounts();
@@ -2385,8 +2898,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes: 15,
         storeKeyHash: keyHash,
         storeKeyLegacy: false,
+        storeKeyCreatedAtMs: nowMs,
         webhookUrl: '',
         webhookSecretSet: false,
+        webhookSecretTail: null,
+        webhookSecretCreatedAtMs: null,
+        webhookUpdatedAtMs: null,
         lastWebhook: null,
         logoUrl: '',
         accentColor: DEFAULT_STORE_ACCENT,
@@ -2415,6 +2932,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           sessionMinutes: 15,
           storeKeyHash: keyHash,
           storeKeyLegacy: false,
+          storeKeyCreatedAt: serverTimestamp(),
           webhookUrl: '',
           webhookSecretSet: false,
           lastWebhook: null,
@@ -2442,9 +2960,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       rawPaymentAccounts: PaymentAccountsMap,
       rawNumberEnabled: WalletEnabledMap
     ) => {
-      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      if (!activeUser) throw new Error('সাইন ইন করুন।');
       const isPlatformSubStoreAdmin = Boolean(
-        account.isSuperAdmin && platformConfig.subscriptionStoreId === storeId
+        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
       );
       if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
@@ -2452,7 +2972,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
         (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
-      const perms = getStorePermissions(target || null, account);
+      const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
       if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের পেমেন্ট মাধ্যম পরিবর্তন করার অনুমতি আপনার নেই।');
       }
@@ -2499,6 +3019,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       activeUser,
       account,
+      canAdmin,
       platformConfig.subscriptionStoreId,
       accessibleStores,
       allStores,
@@ -2512,19 +3033,23 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       storeId: string,
       input: {
         name: string;
+        nameEn?: string;
         numbers?: WalletNumbersMap;
         numberEnabled?: WalletEnabledMap;
         uniquePaisa: boolean;
         sessionMinutes: number;
         logoUrl: string;
+        logoDataUrl?: string;
         accentColor: string;
-        webhookUrl: string;
+        webhookUrl?: string;
         webhookSecret?: string;
       }
     ) => {
-      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      if (!activeUser) throw new Error('সাইন ইন করুন।');
       const isPlatformSubStoreAdmin = Boolean(
-        account.isSuperAdmin && platformConfig.subscriptionStoreId === storeId
+        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
       );
       if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
@@ -2532,13 +3057,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
         (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
-      const perms = getStorePermissions(target || null, account);
+      const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
       if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
       }
 
       const name = input.name.trim().slice(0, 80);
       if (!name) throw new Error('স্টোরের নাম লিখুন।');
+      const nameEn =
+        input.nameEn !== undefined ? input.nameEn.trim().slice(0, 80) : target.nameEn || '';
 
       // Single source of truth: keep canonical paymentAccounts untouched unless updating store general/branding/webhook
       const canonicalAccounts = normalizePaymentAccounts(target.paymentAccounts, target.numbers);
@@ -2553,29 +3080,46 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (logoUrl && !isSafeHttpUrl(logoUrl)) {
         throw new Error('লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
       }
+      const logoDataUrl =
+        input.logoDataUrl !== undefined ? input.logoDataUrl.trim() : target.logoDataUrl || '';
+      if (logoDataUrl && !isValidLogoDataUrl(logoDataUrl)) {
+        throw new Error('আপলোড করা লোগো ফাইলটি সঠিক নয় বা আকার অনেক বড়।');
+      }
       const accentColor = isValidHexColor(input.accentColor)
         ? input.accentColor.trim()
         : DEFAULT_STORE_ACCENT;
-      const webhookUrl = input.webhookUrl.trim().slice(0, 512);
+      const webhookUrl =
+        input.webhookUrl !== undefined
+          ? input.webhookUrl.trim().slice(0, 512)
+          : target.webhookUrl;
       if (webhookUrl && !isSafeHttpUrl(webhookUrl)) {
         throw new Error('Webhook URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
       }
 
       const newSecretTrimmed = (input.webhookSecret || '').trim();
+      const nowMs = Date.now();
       const patch: Record<string, unknown> = {
         name,
+        nameEn,
         paymentAccounts: canonicalAccounts,
         numbers: syncedNumbers,
         numberEnabled: syncedEnabled,
         uniquePaisa: Boolean(input.uniquePaisa),
         sessionMinutes,
         logoUrl,
+        logoDataUrl,
         accentColor,
         webhookUrl,
       };
+      if (input.webhookUrl !== undefined && webhookUrl !== target.webhookUrl) {
+        patch.webhookUpdatedAt = serverTimestamp();
+      }
       if (newSecretTrimmed) {
         patch.webhookSecretHash = await sha256Hex(newSecretTrimmed);
         patch.webhookSecretSet = true;
+        patch.webhookSecretTail = newSecretTrimmed.slice(-4);
+        patch.webhookSecretCreatedAt = serverTimestamp();
+        patch.webhookUpdatedAt = serverTimestamp();
       }
 
       if (isAutoTest) {
@@ -2584,15 +3128,28 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ? {
                 ...s,
                 name,
+                nameEn,
                 paymentAccounts: canonicalAccounts,
                 numbers: syncedNumbers,
                 numberEnabled: syncedEnabled,
                 uniquePaisa: Boolean(input.uniquePaisa),
                 sessionMinutes,
                 logoUrl,
+                logoDataUrl,
                 accentColor,
                 webhookUrl,
                 webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
+                webhookSecretTail: newSecretTrimmed
+                  ? newSecretTrimmed.slice(-4)
+                  : s.webhookSecretTail ?? null,
+                webhookSecretCreatedAtMs: newSecretTrimmed
+                  ? nowMs
+                  : s.webhookSecretCreatedAtMs ?? null,
+                webhookUpdatedAtMs:
+                  newSecretTrimmed ||
+                  (input.webhookUrl !== undefined && webhookUrl !== s.webhookUrl)
+                    ? nowMs
+                    : s.webhookUpdatedAtMs ?? null,
               }
             : s;
         setOwnedStores((prev) => prev.map(applyLocal));
@@ -2613,6 +3170,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       activeUser,
       account,
+      canAdmin,
       platformConfig.subscriptionStoreId,
       accessibleStores,
       allStores,
@@ -2793,23 +3351,122 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ]
   );
 
+  const saveStoreWebhook = useCallback(
+    async (
+      storeId: string,
+      input: {
+        webhookUrl?: string;
+        webhookSecret?: string;
+      }
+    ) => {
+      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      const isPlatformSubStoreAdmin = Boolean(
+        account.isSuperAdmin &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
+      );
+      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
+        throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
+      }
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      const perms = getStorePermissions(target || null, account);
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+        throw new Error('এই স্টোরের Webhook পরিবর্তন করার অনুমতি আপনার নেই।');
+      }
+
+      const nextUrl =
+        input.webhookUrl !== undefined ? input.webhookUrl.trim().slice(0, 512) : target.webhookUrl;
+      if (nextUrl && !isSafeHttpUrl(nextUrl)) {
+        throw new Error('Webhook URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
+      }
+      const newSecretTrimmed = (input.webhookSecret || '').trim();
+      if (input.webhookUrl === undefined && !newSecretTrimmed) {
+        throw new Error('নতুন Webhook URL অথবা নতুন Webhook Secret দিন।');
+      }
+
+      const nowMs = Date.now();
+      const patch: Record<string, unknown> = {
+        webhookUrl: nextUrl,
+        webhookUpdatedAt: serverTimestamp(),
+      };
+      if (newSecretTrimmed) {
+        patch.webhookSecretHash = await sha256Hex(newSecretTrimmed);
+        patch.webhookSecretSet = true;
+        patch.webhookSecretTail = newSecretTrimmed.slice(-4);
+        patch.webhookSecretCreatedAt = serverTimestamp();
+      }
+
+      if (isAutoTest) {
+        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+          s.id === storeId
+            ? {
+                ...s,
+                webhookUrl: nextUrl,
+                webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
+                webhookSecretTail: newSecretTrimmed
+                  ? newSecretTrimmed.slice(-4)
+                  : s.webhookSecretTail ?? null,
+                webhookSecretCreatedAtMs: newSecretTrimmed
+                  ? nowMs
+                  : s.webhookSecretCreatedAtMs ?? null,
+                webhookUpdatedAtMs: nowMs,
+              }
+            : s;
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'payStores', storeId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+      }
+    },
+    [
+      activeUser,
+      account,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+    ]
+  );
+
   const rotateStoreKey = useCallback(
     async (storeId: string): Promise<string> => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
-      if (pausedStoreIds.has(storeId)) {
+      const isPlatformSubStoreAdmin = Boolean(
+        account.isSuperAdmin &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
+      );
+      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('পজ করা স্টোরের কী পরিবর্তন করা যাবে না।');
       }
-      const target = accessibleStores.find((s) => s.id === storeId);
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = getStorePermissions(target || null, account);
-      if (!target || !perms.canRotateStoreKey) {
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canRotateStoreKey)) {
         throw new Error('শুধুমাত্র স্টোরের মূল মালিক স্টোর কী পরিবর্তন (রোটেট) করতে পারেন।');
       }
 
       const { rawKey, keyHash } = await generateStoreKey();
+      const nowMs = Date.now();
 
       if (isAutoTest) {
         const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId ? { ...s, storeKeyHash: keyHash, storeKeyLegacy: false } : s;
+          s.id === storeId
+            ? { ...s, storeKeyHash: keyHash, storeKeyLegacy: false, storeKeyCreatedAtMs: nowMs }
+            : s;
         setOwnedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
         return rawKey;
@@ -2819,6 +3476,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await updateDoc(doc(db, 'payStores', storeId), {
           storeKeyHash: keyHash,
           storeKeyLegacy: false,
+          storeKeyCreatedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -2826,7 +3484,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return rawKey;
     },
-    [activeUser, account, accessibleStores, pausedStoreIds, isAutoTest]
+    [
+      activeUser,
+      account,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+    ]
   );
 
   const getStoreApiCredentialStatus = useCallback(
@@ -3856,7 +4522,35 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [account, plans, addons, platformConfig, isAutoTest, fbUser]
   );
 
-  // ─── Super Admin Mutations (Every action writes payActivity) ───────────
+  // ─── Super Admin & Staff Mutations (Every action writes payActivity) ────
+  const getAdminActorMeta = useCallback(() => {
+    if (account?.isSuperAdmin) {
+      return {
+        actorAccountId: account.id,
+        actorEmail: account.email,
+        actorName: account.displayName || 'সুপার অ্যাডমিন',
+        actorRoleId: 'super_admin',
+        actorRoleName: 'সুপার অ্যাডমিন',
+      };
+    }
+    if (currentStaff) {
+      return {
+        actorAccountId: currentStaff.id,
+        actorEmail: currentStaff.email,
+        actorName: currentStaff.name,
+        actorRoleId: currentStaff.roleId,
+        actorRoleName: currentStaff.roleName,
+      };
+    }
+    return {
+      actorAccountId: fbUser?.uid || account?.id || 'unknown',
+      actorEmail: fbUser?.email || account?.email || '',
+      actorName: account?.displayName || fbUser?.displayName || 'অ্যাডমিন',
+      actorRoleId: 'unknown',
+      actorRoleName: 'অ্যাডমিন',
+    };
+  }, [account, currentStaff, fbUser]);
+
   const adminSavePlatformSettings = useCallback(
     async (
       input: {
@@ -3872,17 +4566,26 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       note: string
     ) => {
-      if (!account?.isSuperAdmin) throw new Error('শুধুমাত্র সুপার অ্যাডমিন এটি পরিবর্তন করতে পারেন।');
+      const touchesSystemCore =
+        input.workerBaseUrl !== undefined ||
+        input.trialPlanId !== undefined ||
+        input.subscriptionStoreId !== undefined;
+      if (touchesSystemCore) {
+        if (!account?.isSuperAdmin) {
+          throw new Error('শুধুমাত্র সুপার অ্যাডমিন এটি পরিবর্তন করতে পারেন।');
+        }
+      } else if (!canAdmin('landing', 'edit')) {
+        throw new Error('ল্যান্ডিং পেজ ও ব্র্যান্ড সেটিংস সম্পাদনা করার অনুমতি আপনার নেই।');
+      }
+
+      const actor = getAdminActorMeta();
       const nextWorker =
         input.workerBaseUrl !== undefined
           ? normalizeWorkerBaseUrl(input.workerBaseUrl).slice(0, 256)
           : platformConfig.workerBaseUrl;
       const nextTrialPlan =
         input.trialPlanId !== undefined ? input.trialPlanId : platformConfig.trialPlanId;
-      const nextSubStore =
-        input.subscriptionStoreId !== undefined
-          ? input.subscriptionStoreId
-          : platformConfig.subscriptionStoreId;
+      const nextSubStore = PLATFORM_SUBSCRIPTION_STORE_ID;
 
       const rawBrandUrl =
         input.brandLogoUrl !== undefined
@@ -3924,10 +4627,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             : null
           : platformConfig.chatWidget;
 
-      cacheWorkerConfigLocally(nextWorker, selectedStore?.name || '');
+      if (touchesSystemCore) {
+        cacheWorkerConfigLocally(nextWorker, selectedStore?.name || '');
+      }
       const actId = generateDocId('act');
       const cleanNote = note.trim().slice(0, 300) || 'প্ল্যাটফর্ম সেটিংস আপডেট';
-      const detail = `Platform config updated (trialPlan=${nextTrialPlan || 'none'}, subStore=${nextSubStore || 'none'})`;
+      const detail = touchesSystemCore
+        ? `Platform config updated (trialPlan=${nextTrialPlan || 'none'}, subStore=${nextSubStore || 'none'})`
+        : cleanNote;
 
       if (isAutoTest) {
         setPlatformConfig((prev) => ({
@@ -3946,13 +4653,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setActivityLog((prev) => [
           {
             id: actId,
-            actorAccountId: account.id,
-            actorEmail: account.email,
+            ...actor,
             type: 'admin_action',
             action: 'update_platform_config',
             targetType: 'platform',
             targetId: 'config',
-            detail,
+            detail: detail.slice(0, 400),
             note: cleanNote,
             createdAtMs: Date.now(),
           },
@@ -3964,26 +4670,37 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         const batch = writeBatch(db);
         const configPayload: Record<string, unknown> = {
-          workerBaseUrl: nextWorker,
-          migratedFromSettingsMain: platformConfig.migratedFromSettingsMain,
-          migratedStoreId: platformConfig.migratedStoreId,
-          trialPlanId: nextTrialPlan,
-          subscriptionStoreId: nextSubStore,
-          plansSeeded: true,
-          brandLogoUrl: rawBrandUrl,
-          brandLogoDataUrl: nextBrandDataUrl,
-          supportWhatsApp: nextWhatsApp,
-          supportPhone: nextPhone,
-          landing: nextLanding,
           updatedAt: serverTimestamp(),
         };
-        if (nextChatWidget !== null || input.chatWidget !== undefined) {
+        if (touchesSystemCore || account?.isSuperAdmin) {
+          configPayload.workerBaseUrl = nextWorker;
+          configPayload.migratedFromSettingsMain = platformConfig.migratedFromSettingsMain;
+          configPayload.migratedStoreId = platformConfig.migratedStoreId;
+          configPayload.trialPlanId = nextTrialPlan;
+          configPayload.subscriptionStoreId = nextSubStore;
+          configPayload.plansSeeded = true;
+        }
+        if (input.brandLogoUrl !== undefined || touchesSystemCore) {
+          configPayload.brandLogoUrl = rawBrandUrl;
+        }
+        if (input.brandLogoDataUrl !== undefined || touchesSystemCore) {
+          configPayload.brandLogoDataUrl = nextBrandDataUrl;
+        }
+        if (input.supportWhatsApp !== undefined || touchesSystemCore) {
+          configPayload.supportWhatsApp = nextWhatsApp;
+        }
+        if (input.supportPhone !== undefined || touchesSystemCore) {
+          configPayload.supportPhone = nextPhone;
+        }
+        if (input.landing !== undefined || touchesSystemCore) {
+          configPayload.landing = nextLanding;
+        }
+        if (input.chatWidget !== undefined) {
           configPayload.chatWidget = nextChatWidget;
         }
         batch.set(doc(db, 'payPlatform', 'config'), configPayload, { merge: true });
         batch.set(doc(db, 'payActivity', actId), {
-          actorAccountId: account.id,
-          actorEmail: account.email,
+          ...actor,
           type: 'admin_action',
           action: 'update_platform_config',
           targetType: 'platform',
@@ -3997,22 +4714,22 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.WRITE, 'payPlatform/config');
       }
     },
-    [account, platformConfig, selectedStore, isAutoTest]
+    [account, canAdmin, getAdminActorMeta, platformConfig, selectedStore, isAutoTest]
   );
 
   const adminSaveChatWidgetConfig = useCallback(
     async (input: { provider: ChatWidgetProvider; embedCode: string }) => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন Chat Widget পরিবর্তন করতে পারেন।');
+      if (!canAdmin('landing', 'edit')) {
+        throw new Error('চ্যাট উইজেট পরিবর্তন করার অনুমতি আপনার নেই।');
       }
       const provider: ChatWidgetProvider =
         input.provider === 'xadik' || input.provider === 'custom' ? input.provider : 'none';
       const trimmedCode = provider === 'none' ? '' : String(input.embedCode || '').trim();
       if (provider === 'custom' && !trimmedCode) {
-        throw new Error('অন্য সার্ভিস নির্বাচন করলে Embed code খালি রাখা যাবে না।');
+        throw new Error('অন্য সার্ভিস নির্বাচন করলে এম্বেড কোড খালি রাখা যাবে না।');
       }
       if (trimmedCode.length > 12_000) {
-        throw new Error('Embed code সর্বোচ্চ ১২,০০০ অক্ষরের মধ্যে হতে হবে।');
+        throw new Error('এম্বেড কোড সর্বোচ্চ ১২,০০০ অক্ষরের মধ্যে হতে হবে।');
       }
       const nextWidget: ChatWidgetConfig = {
         provider,
@@ -4021,164 +4738,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
       const note =
         provider === 'none'
-          ? 'পাবলিক সাইটের Chat Widget বন্ধ করা হয়েছে'
+          ? 'পাবলিক সাইটের চ্যাট উইজেট বন্ধ করা হয়েছে'
           : provider === 'xadik' && !trimmedCode
-            ? 'পাবলিক সাইটের Chat Widget: PayVerify সহায়ক (বিল্ট-ইন) চালু করা হয়েছে'
-            : `পাবলিক সাইটের Chat Widget আপডেট (${provider === 'xadik' ? 'PayVerify সহায়ক' : 'কাস্টম সার্ভিস'})`;
+            ? 'পাবলিক সাইটের চ্যাট উইজেট: PayVerify সহায়ক (বিল্ট-ইন) চালু করা হয়েছে'
+            : `পাবলিক সাইটের চ্যাট উইজেট আপডেট (${provider === 'xadik' ? 'PayVerify সহায়ক' : 'কাস্টম সার্ভিস'})`;
       await adminSavePlatformSettings({ chatWidget: nextWidget }, note);
     },
-    [account?.isSuperAdmin, adminSavePlatformSettings]
+    [canAdmin, adminSavePlatformSettings]
   );
-
-  // ─── Super Admin ONLY: XADIK AI Billing Connector (Platform Subscription Store ONLY) ───
-  const getXadikConnectorStatus = useCallback(
-    async (storeId: string): Promise<XadikConnectorStatus> => {
-      if (!activeUser || !account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন XADIK AI Connector দেখতে পারেন।');
-      }
-      if (isAutoTest) {
-        return (
-          autoTestXadikConnectorRef.current.get(storeId) || {
-            connected: false,
-            apiKey: null,
-            secretMasked: null,
-            secretHead: null,
-            secretTail: null,
-            connectedAtMs: null,
-          }
-        );
-      }
-      const workerBase = normalizeWorkerBaseUrl(
-        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
-      );
-      if (!workerBase) {
-        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
-      }
-      if (!fbUser) {
-        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
-      }
-      return fetchXadikConnectorStatus(workerBase, storeId, (force) =>
-        fbUser.getIdToken(Boolean(force))
-      );
-    },
-    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
-  );
-
-  const connectXadikConnector = useCallback(
-    async (
-      storeId: string,
-      payload: { apiKey: string; secret: string }
-    ): Promise<XadikConnectorStatus> => {
-      if (!activeUser || !account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন XADIK AI Connector সংযুক্ত করতে পারেন।');
-      }
-      const apiKey = payload.apiKey.trim();
-      const secret = payload.secret.trim();
-      if (!apiKey || !secret) {
-        throw new Error('API Key এবং Secret দুটোই দিতে হবে।');
-      }
-
-      if (isAutoTest) {
-        if (secret.toLowerCase().includes('wrong') || secret.toLowerCase().includes('bad')) {
-          throw new Error('Secret মেলেনি — XADIK AI এই Secret গ্রহণ করেনি (secret_mismatch (HTTP 401))।');
-        }
-        const status: XadikConnectorStatus = {
-          connected: true,
-          apiKey,
-          secretMasked: `${secret.slice(0, 4)}••••••••••••${secret.slice(-4)}`,
-          secretHead: secret.slice(0, 4),
-          secretTail: secret.slice(-4),
-          connectedAtMs: Date.now(),
-        };
-        autoTestXadikConnectorRef.current.set(storeId, status);
-        return status;
-      }
-
-      const workerBase = normalizeWorkerBaseUrl(
-        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
-      );
-      if (!workerBase) {
-        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
-      }
-      if (!fbUser) {
-        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
-      }
-      return connectXadikConnectorViaWorker(
-        workerBase,
-        storeId,
-        { apiKey, secret },
-        (force) => fbUser.getIdToken(Boolean(force))
-      );
-    },
-    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
-  );
-
-  const testXadikConnector = useCallback(
-    async (storeId: string): Promise<XadikConnectorTestResult> => {
-      if (!activeUser || !account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন সংযোগ পরীক্ষা করতে পারেন।');
-      }
-      if (isAutoTest) {
-        const curr = autoTestXadikConnectorRef.current.get(storeId);
-        if (!curr?.connected) {
-          throw new Error('কোনো সক্রিয় XADIK AI সংযোগ নেই।');
-        }
-        return { ok: true, latencyMs: 42, testedAtMs: Date.now() };
-      }
-      const workerBase = normalizeWorkerBaseUrl(
-        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
-      );
-      if (!workerBase) {
-        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
-      }
-      if (!fbUser) {
-        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
-      }
-      return testXadikConnectorViaWorker(workerBase, storeId, (force) =>
-        fbUser.getIdToken(Boolean(force))
-      );
-    },
-    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
-  );
-
-  const disconnectXadikConnector = useCallback(
-    async (storeId: string): Promise<void> => {
-      if (!activeUser || !account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন সংযোগ বিচ্ছিন্ন করতে পারেন।');
-      }
-      if (isAutoTest) {
-        autoTestXadikConnectorRef.current.delete(storeId);
-        return;
-      }
-      const workerBase = normalizeWorkerBaseUrl(
-        platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()
-      );
-      if (!workerBase) {
-        throw new Error('প্ল্যাটফর্মের Worker URL এখনো কনফিগার করা হয়নি।');
-      }
-      if (!fbUser) {
-        throw new Error('Firebase সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন ইন করুন।');
-      }
-      await disconnectXadikConnectorViaWorker(workerBase, storeId, (force) =>
-        fbUser.getIdToken(Boolean(force))
-      );
-    },
-    [activeUser, account?.isSuperAdmin, isAutoTest, platformConfig.workerBaseUrl, fbUser]
-  );
-
-  useEffect(() => {
-    if (
-      account?.isSuperAdmin &&
-      platformConfig.subscriptionStoreId &&
-      allStores.length > 0 &&
-      !allStores.some((s) => s.id === platformConfig.subscriptionStoreId)
-    ) {
-      void adminSavePlatformSettings(
-        { subscriptionStoreId: null },
-        'নির্ধারিত সাবস্ক্রিপশন স্টোর মুছে যাওয়ায় সেটিংস স্বয়ংক্রিয়ভাবে পরিষ্কার করা হয়েছে'
-      ).catch(() => {});
-    }
-  }, [account?.isSuperAdmin, platformConfig.subscriptionStoreId, allStores, adminSavePlatformSettings]);
 
   const adminSaveWorkerBaseUrl = useCallback(
     async (rawUrl: string, note = 'প্ল্যাটফর্ম Worker URL আপডেট') => {
@@ -4186,28 +4753,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     },
     [adminSavePlatformSettings]
   );
-
-  const getAdminActorMeta = useCallback(() => {
-    if (account?.isSuperAdmin) {
-      return {
-        actorAccountId: account.id,
-        actorEmail: account.email,
-        actorName: account.displayName || 'সুপার অ্যাডমিন',
-        actorRoleId: 'super_admin',
-        actorRoleName: 'সুপার অ্যাডমিন',
-      };
-    }
-    if (currentStaff && currentStaff.status === 'active') {
-      return {
-        actorAccountId: currentStaff.id,
-        actorEmail: currentStaff.email,
-        actorName: currentStaff.name,
-        actorRoleId: currentStaff.roleId,
-        actorRoleName: currentStaff.roleName,
-      };
-    }
-    throw new Error('অ্যাডমিন পোর্টালে এই কাজের অনুমতি আপনার নেই।');
-  }, [account, currentStaff]);
 
   const adminUpdateAccount = useCallback(
     async (
@@ -4383,7 +4928,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const adminConvertStoreType = useCallback(
     async (storeId: string, newType: StoreType, note: string) => {
-      if (!canAdmin('merchants', 'edit')) {
+      if (!canAdmin('stores', 'edit') && !canAdmin('merchants', 'edit')) {
         throw new Error('স্টোরের ধরন পরিবর্তনের অনুমতি আপনার নেই।');
       }
       const actor = getAdminActorMeta();
@@ -4392,6 +4937,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const store = allStores.find((s) => s.id === storeId);
       if (!store) throw new Error('স্টোরটি খুঁজে পাওয়া যায়নি।');
+      if (isPlatformOwnedStore(store) || newType === 'platform') {
+        throw new Error('প্ল্যাটফর্ম স্টোরের ধরন পরিবর্তন করা যাবে না।');
+      }
       const detail = `${store.name}: ${store.type} → ${newType}`;
       const actId = generateDocId('act');
 
@@ -4442,7 +4990,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const adminReassignStore = useCallback(
     async (storeId: string, newAccountId: string, newOwnerEmail: string, note: string) => {
-      if (!canAdmin('merchants', 'edit')) {
+      if (!canAdmin('stores', 'edit') && !canAdmin('merchants', 'edit')) {
         throw new Error('স্টোরের মালিক পরিবর্তনের অনুমতি আপনার নেই।');
       }
       const actor = getAdminActorMeta();
@@ -4452,6 +5000,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const store = allStores.find((s) => s.id === storeId);
       if (!store) throw new Error('স্টোরটি খুঁজে পাওয়া যায়নি।');
+      if (isPlatformOwnedStore(store) || newAccountId === PLATFORM_STORE_ACCOUNT_ID) {
+        throw new Error('প্ল্যাটফর্ম স্টোরের মালিকানা পরিবর্তন করা যাবে না।');
+      }
       const prevOwner = allAccounts.find((a) => a.id === store.accountId);
       const detail = `${store.name}: ${prevOwner?.email || store.accountId} → ${newOwnerEmail}`;
       const actId = generateDocId('act');
@@ -4938,12 +5489,121 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [account, getAdminActorMeta, coupons, isAutoTest]
   );
 
+  const adminToggleCouponActive = useCallback(
+    async (couponId: string, active: boolean) => {
+      if (!account?.isSuperAdmin) throw new Error('শুধুমাত্র সুপার অ্যাডমিনের অনুমতি রয়েছে।');
+      const target = coupons.find((c) => c.id === couponId);
+      if (!target) throw new Error('কুপনটি খুঁজে পাওয়া যায়নি।');
+      const actor = getAdminActorMeta();
+      const actId = generateDocId('act');
+      const detail = `${target.code}: ${active ? 'চালু করা হয়েছে' : 'বন্ধ করা হয়েছে'}`;
+      const cleanNote = detail;
+
+      if (isAutoTest) {
+        setCoupons((prev) => prev.map((c) => (c.id === couponId ? { ...c, active } : c)));
+        setActivityLog((prev) => [
+          {
+            id: actId,
+            ...actor,
+            type: 'admin_action',
+            action: active ? 'enable_coupon' : 'disable_coupon',
+            targetType: 'coupon',
+            targetId: couponId,
+            detail,
+            note: cleanNote,
+            createdAtMs: Date.now(),
+          },
+          ...prev,
+        ]);
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'payCoupons', couponId), {
+          active,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'payActivity', actId), {
+          ...actor,
+          type: 'admin_action',
+          action: active ? 'enable_coupon' : 'disable_coupon',
+          targetType: 'coupon',
+          targetId: couponId,
+          detail: detail.slice(0, 400),
+          note: cleanNote.slice(0, 300),
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `payCoupons/${couponId}`);
+      }
+    },
+    [account, coupons, getAdminActorMeta, isAutoTest]
+  );
+
+  const adminDeleteCoupon = useCallback(
+    async (couponId: string) => {
+      if (!account?.isSuperAdmin) throw new Error('শুধুমাত্র সুপার অ্যাডমিনের অনুমতি রয়েছে।');
+      const target = coupons.find((c) => c.id === couponId);
+      if (!target) throw new Error('কুপনটি খুঁজে পাওয়া যায়নি।');
+      const actor = getAdminActorMeta();
+      const actId = generateDocId('act');
+      const detail = `কুপন মুছে ফেলা হয়েছে: ${target.code}`;
+
+      if (isAutoTest) {
+        setCoupons((prev) => prev.filter((c) => c.id !== couponId));
+        setActivityLog((prev) => [
+          {
+            id: actId,
+            ...actor,
+            type: 'admin_action',
+            action: 'delete_coupon',
+            targetType: 'coupon',
+            targetId: couponId,
+            detail,
+            note: detail,
+            createdAtMs: Date.now(),
+          },
+          ...prev,
+        ]);
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'payCoupons', couponId));
+        batch.set(doc(db, 'payActivity', actId), {
+          ...actor,
+          type: 'admin_action',
+          action: 'delete_coupon',
+          targetType: 'coupon',
+          targetId: couponId,
+          detail: detail.slice(0, 400),
+          note: detail.slice(0, 300),
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `payCoupons/${couponId}`);
+      }
+    },
+    [account, coupons, getAdminActorMeta, isAutoTest]
+  );
+
   const adminSaveChangelog = useCallback(
     async (
       draft: { title: string; body: string; date: string },
       existingEntryId?: string
     ): Promise<PayChangelogDoc> => {
-      if (!account?.isSuperAdmin) throw new Error('শুধুমাত্র সুপার অ্যাডমিনের অনুমতি রয়েছে।');
+      const isEdit = Boolean(existingEntryId);
+      if (!canAdmin('changelog', isEdit ? 'edit' : 'create')) {
+        throw new Error(
+          isEdit
+            ? 'নতুন কি এসেছে তালিকা সম্পাদনা করার অনুমতি আপনার নেই।'
+            : 'নতুন কি এসেছে এন্ট্রি যোগ করার অনুমতি আপনার নেই।'
+        );
+      }
       const title = draft.title.trim().slice(0, 120);
       const body = draft.body.trim().slice(0, 600);
       const date = draft.date.trim().slice(0, 40);
@@ -4951,7 +5611,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error('শিরোনাম, বিবরণ এবং তারিখ পূরণ করুন।');
       }
       const id = existingEntryId || generateDocId('chg');
-      const isEdit = Boolean(existingEntryId);
       const entry: PayChangelogDoc = {
         id,
         title,
@@ -4993,12 +5652,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return entry;
     },
-    [account, changelog, isAutoTest]
+    [canAdmin, changelog, isAutoTest]
   );
 
   const adminDeleteChangelog = useCallback(
     async (entryId: string) => {
-      if (!account?.isSuperAdmin) throw new Error('শুধুমাত্র সুপার অ্যাডমিনের অনুমতি রয়েছে।');
+      if (!canAdmin('changelog', 'delete')) {
+        throw new Error('নতুন কি এসেছে এন্ট্রি মুছে ফেলার অনুমতি আপনার নেই।');
+      }
       if (isAutoTest) {
         setChangelog((prev) => prev.filter((c) => c.id !== entryId));
         return;
@@ -5009,7 +5670,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.DELETE, `payChangelog/${entryId}`);
       }
     },
-    [account, isAutoTest]
+    [canAdmin, isAutoTest]
   );
 
   const adminSaveAppRelease = useCallback(
@@ -5375,7 +6036,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const detail = `পেমেন্ট সেশন (${target.orderId}): ${target.status} → ${nextStatus}`;
 
       if (isAutoTest) {
-        setAllSessions((prev) =>
+        const applyUpdate = (prev: PaySessionDoc[]) =>
           prev.map((s) =>
             s.id === sessionId
               ? {
@@ -5387,8 +6048,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   paidAtMs: nextStatus === 'paid' ? s.paidAtMs ?? nowMs : s.paidAtMs,
                 }
               : s
-          )
-        );
+          );
+        setPlatformDirectSessions(applyUpdate);
+        setPlatformSubscriptionTypeSessions(applyUpdate);
+        setPlatformPurchaseLinkedSessions(applyUpdate);
         setActivityLog((prev) => [
           {
             id: actId,
@@ -5413,8 +6076,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           status: nextStatus,
           trxId: nextTrxId,
           manual: true,
-          manualNote: cleanNote,
-          updatedAt: serverTimestamp(),
+          manualNote: cleanNote.slice(0, 200),
         };
         if (nextStatus === 'paid' && !target.paidAtMs) {
           patch.paidAt = serverTimestamp();
@@ -5453,7 +6115,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const detail = `পেমেন্ট সেশন মোছা হয়েছে: ${target?.orderId || sessionId}`;
 
       if (isAutoTest) {
-        setAllSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        const filterOut = (prev: PaySessionDoc[]) => prev.filter((s) => s.id !== sessionId);
+        setPlatformDirectSessions(filterOut);
+        setPlatformSubscriptionTypeSessions(filterOut);
+        setPlatformPurchaseLinkedSessions(filterOut);
         setActivityLog((prev) => [
           {
             id: actId,
@@ -5477,7 +6142,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         batch.delete(doc(db, 'paySessions', sessionId));
         batch.set(doc(db, 'payActivity', actId), {
           ...actor,
-          accountId: target?.accountId || null,
+          accountId: target?.accountId || PLATFORM_STORE_ACCOUNT_ID,
           type: 'admin_action',
           action: 'delete_payment_session',
           targetType: 'session',
@@ -5492,6 +6157,103 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [canAdmin, getAdminActorMeta, allSessions, isAutoTest]
+  );
+
+  const adminMatchPlatformSmsToSession = useCallback(
+    async (sms: PaySmsDoc, sessionId: string) => {
+      if (!canAdmin('payments', 'edit')) {
+        throw new Error('প্ল্যাটফর্ম স্টোরের SMS মেলানোর অনুমতি আপনার নেই।');
+      }
+      const target = platformStoreSessions.find((s) => s.id === sessionId);
+      if (!target) throw new Error('নির্বাচিত প্ল্যাটফর্ম সেশনটি খুঁজে পাওয়া যায়নি।');
+      const trxId = sms.trxId.trim().toUpperCase();
+      if (trxId.length < 4) throw new Error('এই SMS-এ বৈধ TrxID নেই।');
+
+      const actor = getAdminActorMeta();
+      const actId = generateDocId('act');
+      const nowMs = Date.now();
+      const detail = `প্ল্যাটফর্ম SMS (${trxId}) → সেশন ${target.orderId}`;
+      const note = `ম্যানুয়াল SMS ম্যাচ: ${trxId}`;
+
+      if (isAutoTest) {
+        const updateSession = (prev: PaySessionDoc[]) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  status: 'paid' as const,
+                  manual: true,
+                  trxId,
+                  sender: sms.sender,
+                  paidAtMs: nowMs,
+                }
+              : s
+          );
+        const updateSms = (prev: PaySmsDoc[]) =>
+          prev.map((m) =>
+            m.id === sms.id ? { ...m, matchResult: 'matched' as const, matched: true, sessionId } : m
+          );
+        setPlatformDirectSessions(updateSession);
+        setPlatformSubscriptionTypeSessions(updateSession);
+        setPlatformPurchaseLinkedSessions(updateSession);
+        setPlatformStoreSmsByStore(updateSms);
+        setPlatformStoreSmsByAccount(updateSms);
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'paySessions', sessionId), {
+          status: 'paid',
+          manual: true,
+          manualNote: note,
+          trxId,
+          sender: sms.sender,
+          paidAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'paySms', sms.id), {
+          matchResult: 'matched',
+          matched: true,
+          sessionId,
+        });
+        batch.set(doc(db, 'payActivity', actId), {
+          ...actor,
+          accountId: target.accountId || PLATFORM_STORE_ACCOUNT_ID,
+          type: 'admin_action',
+          action: 'match_platform_sms',
+          targetType: 'session',
+          targetId: sessionId,
+          detail: detail.slice(0, 400),
+          note,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `paySms/${sms.id}`);
+      }
+    },
+    [canAdmin, getAdminActorMeta, platformStoreSessions, isAutoTest]
+  );
+
+  const adminDismissPlatformSms = useCallback(
+    async (smsId: string) => {
+      if (!canAdmin('payments', 'edit')) {
+        throw new Error('প্ল্যাটফর্ম স্টোরের SMS বাদ দেওয়ার অনুমতি আপনার নেই।');
+      }
+      if (isAutoTest) {
+        const markDismissed = (prev: PaySmsDoc[]) =>
+          prev.map((m) => (m.id === smsId ? { ...m, dismissed: true } : m));
+        setPlatformStoreSmsByStore(markDismissed);
+        setPlatformStoreSmsByAccount(markDismissed);
+        return;
+      }
+      try {
+        await updateDoc(doc(db, 'paySms', smsId), { dismissed: true });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `paySms/${smsId}`);
+      }
+    },
+    [canAdmin, isAutoTest]
   );
 
   // ─── Admin / Staff Merchant Support Notes CRUD (Area: merchant_notes) ─────
@@ -5793,8 +6555,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       input: { name: string; rules: StaffRuleMatrix; isStarter?: boolean },
       existingRoleId?: string
     ): Promise<StaffRoleDoc> => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন রোল তৈরি বা পরিবর্তন করতে পারেন।');
+      const isEditRole = Boolean(existingRoleId);
+      if (!canAdmin('staff', isEditRole ? 'edit' : 'create')) {
+        throw new Error('রোল তৈরি বা পরিবর্তন করার অনুমতি আপনার নেই।');
       }
       const cleanName = input.name.trim().slice(0, 80);
       if (!cleanName) throw new Error('রোলের নাম লিখুন (যেমন: হিসাবরক্ষক, সাপোর্ট লিড)।');
@@ -5919,13 +6682,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       return savedRole;
     },
-    [account, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
   );
 
   const adminDuplicateStaffRole = useCallback(
     async (roleId: string): Promise<StaffRoleDoc> => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন রোল ডুপ্লিকেট করতে পারেন।');
+      if (!canAdmin('staff', 'create')) {
+        throw new Error('রোল ডুপ্লিকেট করার অনুমতি আপনার নেই।');
       }
       const source = staffRoles.find((r) => r.id === roleId);
       if (!source) throw new Error('রোলটি খুঁজে পাওয়া যায়নি।');
@@ -5943,13 +6706,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isStarter: false,
       });
     },
-    [account, staffRoles, adminSaveStaffRole]
+    [canAdmin, staffRoles, adminSaveStaffRole]
   );
 
   const adminDeleteStaffRole = useCallback(
     async (roleId: string) => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন রোল মুছে ফেলতে পারেন।');
+      if (!canAdmin('staff', 'delete')) {
+        throw new Error('রোল মুছে ফেলার অনুমতি আপনার নেই।');
       }
       const target = staffRoles.find((r) => r.id === roleId);
       if (!target) throw new Error('রোলটি খুঁজে পাওয়া যায়নি।');
@@ -6003,7 +6766,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.DELETE, `roles/${roleId}`);
       }
     },
-    [account, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
   );
 
   const adminCreateStaffAccount = useCallback(
@@ -6016,8 +6779,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       hasCustomOverride: boolean;
       overrideRules: StaffRuleMatrix | null;
     }): Promise<StaffMemberDoc> => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন নতুন স্টাফ অ্যাকাউন্ট তৈরি করতে পারেন।');
+      if (!canAdmin('staff', 'create')) {
+        throw new Error('নতুন স্টাফ অ্যাকাউন্ট তৈরি করার অনুমতি আপনার নেই।');
       }
 
       const cleanName = input.name.trim().slice(0, 80);
@@ -6182,7 +6945,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       return createdStaff;
     },
-    [account, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
   );
 
   const adminUpdateStaffMember = useCallback(
@@ -6196,8 +6959,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         overrideRules: StaffRuleMatrix | null;
       }
     ) => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফের রোল বা নিয়ম পরিবর্তন করতে পারেন।');
+      if (!canAdmin('staff', 'edit')) {
+        throw new Error('স্টাফের রোল বা নিয়ম পরিবর্তন করার অনুমতি আপনার নেই।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -6289,13 +7052,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
-    [account, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
   );
 
   const adminToggleStaffStatus = useCallback(
     async (staffUid: string, nextStatus: StaffMemberStatus) => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফ অ্যাকাউন্ট সক্রিয় বা বন্ধ করতে পারেন।');
+      if (!canAdmin('staff', 'edit')) {
+        throw new Error('স্টাফ অ্যাকাউন্ট সক্রিয় বা বন্ধ করার অনুমতি আপনার নেই।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -6349,13 +7112,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
-    [account, staffMembers, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
   );
 
   const adminSendStaffPasswordReset = useCallback(
     async (staffUid: string) => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফের পাসওয়ার্ড রিসেট ইমেইল পাঠাতে পারেন।');
+      if (!canAdmin('staff', 'edit')) {
+        throw new Error('স্টাফের পাসওয়ার্ড রিসেট ইমেইল পাঠানোর অনুমতি আপনার নেই।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -6398,13 +7161,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // Non-fatal audit write
       }
     },
-    [account, staffMembers, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
   );
 
   const adminRemoveStaffMember = useCallback(
     async (staffUid: string) => {
-      if (!account?.isSuperAdmin) {
-        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফ অ্যাকাউন্ট মুছে ফেলতে পারেন।');
+      if (!canAdmin('staff', 'delete')) {
+        throw new Error('স্টাফ অ্যাকাউন্ট মুছে ফেলার অনুমতি আপনার নেই।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -6450,10 +7213,46 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         handleFirestoreError(err, OperationType.DELETE, `staff/${staffUid}`);
       }
     },
-    [account, staffMembers, getAdminActorMeta, isAutoTest]
+    [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
   );
 
   const dismissNewDeviceLoginAlert = useCallback(() => setNewDeviceLoginAlert(false), []);
+
+  const rawAdminNotifications = useMemo<AdminNotification[]>(() => {
+    if (!isAdminPortalUser) return [];
+    if (!canAdmin('notifications', 'view') && !canAdmin('reports', 'view')) return [];
+    return buildAdminNotifications(allAccounts, allDevices, Date.now(), activityLog);
+  }, [isAdminPortalUser, canAdmin, allAccounts, allDevices, activityLog]);
+
+  const adminNotifications = useMemo(
+    () => applyNotificationReadState(rawAdminNotifications, adminNotificationState),
+    [rawAdminNotifications, adminNotificationState]
+  );
+
+  const unreadAdminNotificationsCount = useMemo(
+    () => countUnreadNotifications(rawAdminNotifications, adminNotificationState),
+    [rawAdminNotifications, adminNotificationState]
+  );
+
+  const markAdminNotificationRead = useCallback(
+    (notificationId: string) => {
+      persistAdminNotificationState((prev) => markNotificationReadState(prev, notificationId));
+    },
+    [persistAdminNotificationState]
+  );
+
+  const markAllAdminNotificationsRead = useCallback(() => {
+    persistAdminNotificationState((prev) =>
+      markAllNotificationsReadState(prev, rawAdminNotifications)
+    );
+  }, [persistAdminNotificationState, rawAdminNotifications]);
+
+  const dismissAdminNotification = useCallback(
+    (notificationId: string) => {
+      persistAdminNotificationState((prev) => dismissNotificationState(prev, notificationId));
+    },
+    [persistAdminNotificationState]
+  );
 
   const value = useMemo<PayVerifyContextValue>(
     () => ({
@@ -6488,7 +7287,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       accountSessions,
       storeSessions,
       subscriptionReceipts,
+      subscriptionSessions,
       smsList,
+      storeSmsPartition,
       devices,
       pairingTokens,
       loginHistory,
@@ -6498,8 +7299,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       allAccounts,
       allStores,
       allSessions,
+      platformStoreSessions,
+      platformStoreSms,
       allDevices,
       activityLog,
+      adminNotifications,
+      unreadAdminNotificationsCount,
+      markAdminNotificationRead,
+      markAllAdminNotificationsRead,
+      dismissAdminNotification,
       subscriptionPurchases,
       staffRoles,
       staffMembers,
@@ -6519,6 +7327,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createStore,
       saveStorePaymentMethods,
       saveStoreSettings,
+      saveStoreWebhook,
       savePaymentPageSettings,
       rotateStoreKey,
       getStoreApiCredentialStatus,
@@ -6544,10 +7353,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminSaveWorkerBaseUrl,
       adminSavePlatformSettings,
       adminSaveChatWidgetConfig,
-      getXadikConnectorStatus,
-      connectXadikConnector,
-      testXadikConnector,
-      disconnectXadikConnector,
       adminUpdateAccount,
       adminDeleteMerchantAccount,
       adminConvertStoreType,
@@ -6557,6 +7362,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminDeletePlan,
       adminSaveAddon,
       adminSaveCoupon,
+      adminToggleCouponActive,
+      adminDeleteCoupon,
       adminSaveChangelog,
       adminDeleteChangelog,
       adminSaveAppRelease,
@@ -6565,6 +7372,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       recordAppReleaseDownload,
       adminVerifyOrNotePaymentSession,
       adminDeletePaymentSession,
+      adminMatchPlatformSmsToSession,
+      adminDismissPlatformSms,
       saveMerchantSupportNote,
       deleteMerchantSupportNote,
       logAdminReportExport,
@@ -6608,7 +7417,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       accountSessions,
       storeSessions,
       subscriptionReceipts,
+      subscriptionSessions,
       smsList,
+      storeSmsPartition,
       devices,
       pairingTokens,
       loginHistory,
@@ -6618,8 +7429,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       allAccounts,
       allStores,
       allSessions,
+      platformStoreSessions,
+      platformStoreSms,
       allDevices,
       activityLog,
+      adminNotifications,
+      unreadAdminNotificationsCount,
+      markAdminNotificationRead,
+      markAllAdminNotificationsRead,
+      dismissAdminNotification,
       subscriptionPurchases,
       staffRoles,
       staffMembers,
@@ -6639,6 +7457,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createStore,
       saveStorePaymentMethods,
       saveStoreSettings,
+      saveStoreWebhook,
       savePaymentPageSettings,
       rotateStoreKey,
       getStoreApiCredentialStatus,
@@ -6664,10 +7483,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminSaveWorkerBaseUrl,
       adminSavePlatformSettings,
       adminSaveChatWidgetConfig,
-      getXadikConnectorStatus,
-      connectXadikConnector,
-      testXadikConnector,
-      disconnectXadikConnector,
       adminUpdateAccount,
       adminDeleteMerchantAccount,
       adminConvertStoreType,
@@ -6677,6 +7492,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminDeletePlan,
       adminSaveAddon,
       adminSaveCoupon,
+      adminToggleCouponActive,
+      adminDeleteCoupon,
       adminSaveChangelog,
       adminDeleteChangelog,
       adminSaveAppRelease,
@@ -6685,6 +7502,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       recordAppReleaseDownload,
       adminVerifyOrNotePaymentSession,
       adminDeletePaymentSession,
+      adminMatchPlatformSmsToSession,
+      adminDismissPlatformSms,
       saveMerchantSupportNote,
       deleteMerchantSupportNote,
       logAdminReportExport,

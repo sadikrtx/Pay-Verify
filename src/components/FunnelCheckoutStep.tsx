@@ -25,6 +25,7 @@ import {
   type PublicSubscriptionCheckoutResponse,
 } from '../lib/workerClient';
 import {
+  PLATFORM_SUBSCRIPTION_STORE_ID,
   WALLET_METHODS,
   type PayPlanDoc,
   type PayPlatformConfig,
@@ -162,7 +163,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
     setSubmitting(true);
     try {
       const checkout = await createPublicSubscriptionCheckout(platformConfig.workerBaseUrl, {
-        subscriptionStoreId: platformConfig.subscriptionStoreId || '',
+        subscriptionStoreId: platformConfig.subscriptionStoreId || PLATFORM_SUBSCRIPTION_STORE_ID,
         planId: plan.id,
         billingCycle,
         method,

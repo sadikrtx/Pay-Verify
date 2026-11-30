@@ -2,8 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   ArrowRightLeft,
   Bell,
+  Building2,
+  Check,
   CheckCircle2,
   Download,
   Edit3,
@@ -13,16 +16,15 @@ import {
   Globe,
   KeyRound,
   Layers,
+  Lock,
   LogOut,
   Megaphone,
   MessageSquarePlus,
-  Plug,
   Receipt,
   Save,
   ShieldAlert,
   Smartphone,
   Sparkles,
-  Building2,
   Store,
   Trash2,
   UserCheck,
@@ -35,20 +37,30 @@ import {
   computeLast7DaysPaid,
   formatBanglaDateTime,
   formatBdt,
+  formatIsoDateBn,
 } from '../lib/money';
+import { computeTodayStoreStats, evaluateAccountPlan } from '../lib/platformLogic';
 import {
-  computeSuperAdminNotifications,
-  computeTodayStoreStats,
-  countSessionsToday,
-  evaluateAccountPlan,
-} from '../lib/platformLogic';
-import { formatLimitBn, resolveEffectiveAccountPlan } from '../lib/planEngine';
+  getPermittedAdminSections,
+  isAdminTabPermitted as checkAdminTabPermitted,
+  type AdminSectionTabId,
+} from '../lib/staffRoles';
+import {
+  formatLimitBn,
+  parseStoredOverrideToDraft,
+  resolveEffectiveAccountPlan,
+  resolveOverrideDraftToStored,
+  type LimitOverrideDraft,
+  type LimitOverrideMode,
+} from '../lib/planEngine';
+import { isPlatformOwnedStore } from '../lib/storeMappers';
 import type {
   MerchantSupportNoteDoc,
   PayAccountDoc,
-  PaySessionDoc,
   PayStoreDoc,
   PlanStatus,
+  StaffActionKey,
+  StaffAreaKey,
   StoreType,
 } from '../types/payment';
 import { SuperAdminPlansTab } from './SuperAdminPlansTab';
@@ -56,9 +68,10 @@ import { SuperAdminChangelogTab } from './SuperAdminChangelogTab';
 import { SuperAdminLandingTab } from './SuperAdminLandingTab';
 import { SuperAdminAppUpdatesTab } from './SuperAdminAppUpdatesTab';
 import { SuperAdminPlatformStoreTab } from './SuperAdminPlatformStoreTab';
-import { SuperAdminConnectorsTab } from './SuperAdminConnectorsTab';
 import { SuperAdminStaffTab } from './SuperAdminStaffTab';
+import { PlatformStoreActivitySection } from './PlatformStoreActivitySection';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
+import { BanglaDateInput } from './BanglaDateInput';
 import {
   CHECKOUT_METHOD_BRANDS,
   CHECKOUT_METHODS,
@@ -71,22 +84,8 @@ import {
 import { HostedPaymentPage } from './HostedPaymentPage';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { PaymentLogo } from './PaymentLogo';
-import { ApiDocsView } from './ApiDocsView';
 
-export type AdminTab =
-  | 'summary'
-  | 'accounts'
-  | 'plans'
-  | 'payments'
-  | 'app_updates'
-  | 'merchant_notes'
-  | 'staff'
-  | 'landing'
-  | 'notifications'
-  | 'stores'
-  | 'changelog'
-  | 'platform_store'
-  | 'connectors';
+export type AdminTab = AdminSectionTabId;
 
 const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'summary',
@@ -101,24 +100,17 @@ const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'stores',
   'changelog',
   'platform_store',
-  'connectors',
 ]);
 
 export function readInitialUrlArea(): AdminTab | null {
   if (typeof window === 'undefined') return null;
   const raw = new URLSearchParams(window.location.search).get('area');
   if (!raw) return null;
-  if (raw === 'reports') return 'summary';
+  if (raw === 'reports' || raw === 'connectors') return 'summary';
   if (raw === 'merchants') return 'accounts';
   if (raw === 'purchases') return 'payments';
   if (ALL_ADMIN_TABS.has(raw)) return raw as AdminTab;
   return null;
-}
-
-export function readInitialUrlConnector(): 'xadik' | null {
-  if (typeof window === 'undefined') return null;
-  const raw = new URLSearchParams(window.location.search).get('connector');
-  return raw === 'xadik' ? 'xadik' : null;
 }
 
 export interface AdminNavItemMeta {
@@ -128,57 +120,80 @@ export interface AdminNavItemMeta {
   badge?: number;
 }
 
+const ADMIN_TAB_ICONS: Record<AdminTab, React.ComponentType<{ className?: string }>> = {
+  summary: Activity,
+  accounts: Users,
+  plans: Layers,
+  platform_store: Building2,
+  payments: Receipt,
+  staff: UserCog,
+  landing: Megaphone,
+  notifications: Bell,
+  stores: Store,
+  app_updates: Smartphone,
+  changelog: Sparkles,
+  merchant_notes: MessageSquarePlus,
+};
+
 export function isAdminTabPermitted(
   t: AdminTab,
   isSuperAdmin: boolean,
-  canAdmin: (area: 'reports' | 'merchants' | 'plans' | 'payments' | 'app_updates' | 'merchant_notes', action: 'view') => boolean
+  canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean
 ): boolean {
-  if (isSuperAdmin) return true;
-  switch (t) {
-    case 'summary':
-      return canAdmin('reports', 'view');
-    case 'accounts':
-      return canAdmin('merchants', 'view');
-    case 'plans':
-      return canAdmin('plans', 'view');
-    case 'payments':
-      return canAdmin('payments', 'view');
-    case 'app_updates':
-      return canAdmin('app_updates', 'view');
-    case 'merchant_notes':
-      return canAdmin('merchant_notes', 'view');
-    case 'staff':
-    case 'landing':
-    case 'notifications':
-    case 'stores':
-    case 'changelog':
-    case 'platform_store':
-    case 'connectors':
-      return false;
-    default:
-      return false;
-  }
+  return checkAdminTabPermitted(t, isSuperAdmin, canAdmin);
+}
+
+export function buildAdminNavItems(params: {
+  isSuperAdmin: boolean;
+  canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean;
+  counts: {
+    accounts: number;
+    plans: number;
+    platformSessions: number;
+    appReleases: number;
+    merchantNotes: number;
+    staffMembers: number;
+    unreadNotifications: number;
+    stores: number;
+    changelog: number;
+  };
+}): AdminNavItemMeta[] {
+  const { isSuperAdmin, canAdmin, counts } = params;
+  const badgeMap: Partial<Record<AdminTab, number>> = {
+    accounts: counts.accounts,
+    plans: counts.plans,
+    platform_store: counts.platformSessions,
+    payments: counts.platformSessions,
+    app_updates: counts.appReleases,
+    merchant_notes: counts.merchantNotes,
+    staff: counts.staffMembers,
+    notifications: counts.unreadNotifications,
+    stores: counts.stores,
+    changelog: counts.changelog,
+  };
+  return getPermittedAdminSections(isSuperAdmin, canAdmin).map((sec) => ({
+    id: sec.tabId,
+    label: sec.labelBn,
+    icon: ADMIN_TAB_ICONS[sec.tabId],
+    badge: badgeMap[sec.tabId],
+  }));
 }
 
 interface SuperAdminViewProps {
   initialArea?: AdminTab | null;
-  initialConnector?: 'xadik' | null;
   deepLinkNonce?: number;
   embeddedInAdminShell?: boolean;
   activeTabOverride?: AdminTab | null;
-  onSelectAdminTab?: (nextTab: AdminTab, connector?: 'xadik' | null) => void;
-  onOpenApiDocs?: () => void;
+  onSelectAdminTab?: (nextTab: AdminTab) => void;
   onSignedOut?: () => void;
 }
 
 export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   initialArea = null,
-  initialConnector = null,
   deepLinkNonce = 0,
   embeddedInAdminShell = false,
   activeTabOverride = null,
   onSelectAdminTab,
-  onOpenApiDocs,
   onSignedOut,
 }) => {
   const {
@@ -195,10 +210,14 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     appReleases,
     allAccounts,
     allStores,
-    allSessions,
+    platformStoreSessions,
     allDevices,
     activityLog,
-    subscriptionPurchases,
+    adminNotifications,
+    unreadAdminNotificationsCount,
+    markAdminNotificationRead,
+    markAllAdminNotificationsRead,
+    dismissAdminNotification,
     signOutUser,
     completeStaffFirstLoginPasswordChange,
     adminSaveWorkerBaseUrl,
@@ -206,8 +225,6 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     adminDeleteMerchantAccount,
     adminConvertStoreType,
     adminReassignStore,
-    adminVerifyOrNotePaymentSession,
-    adminDeletePaymentSession,
     saveMerchantSupportNote,
     deleteMerchantSupportNote,
     logAdminReportExport,
@@ -222,80 +239,43 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
 
   const nowMs = Date.now();
 
-  const notifications = useMemo(
-    () => computeSuperAdminNotifications(allAccounts, allDevices, nowMs, activityLog),
-    [allAccounts, allDevices, nowMs, activityLog]
+  const visibleTabs = useMemo(
+    () =>
+      buildAdminNavItems({
+        isSuperAdmin,
+        canAdmin,
+        counts: {
+          accounts: allAccounts.length,
+          plans: plans.length,
+          platformSessions: platformStoreSessions.length,
+          appReleases: appReleases.length,
+          merchantNotes: merchantSupportNotes.length,
+          staffMembers: staffMembers.length,
+          unreadNotifications: unreadAdminNotificationsCount,
+          stores: allStores.length,
+          changelog: changelog.length,
+        },
+      }),
+    [
+      isSuperAdmin,
+      canAdmin,
+      allAccounts.length,
+      plans.length,
+      platformStoreSessions.length,
+      appReleases.length,
+      merchantSupportNotes.length,
+      staffMembers.length,
+      unreadAdminNotificationsCount,
+      allStores.length,
+      changelog.length,
+    ]
   );
-
-  const visibleTabs = useMemo(() => {
-    const all: Array<{
-      id: AdminTab;
-      label: string;
-      icon: React.ComponentType<{ className?: string }>;
-      badge?: number;
-    }> = [
-      { id: 'summary', label: 'রিপোর্ট ও সারসংক্ষেপ', icon: Activity },
-      { id: 'accounts', label: 'মার্চেন্ট', icon: Users, badge: allAccounts.length },
-      { id: 'plans', label: 'প্ল্যান', icon: Layers, badge: plans.length },
-      {
-        id: 'payments',
-        label: 'পেমেন্ট ও লেনদেন',
-        icon: Receipt,
-        badge: allSessions.length + subscriptionPurchases.length,
-      },
-      {
-        id: 'app_updates',
-        label: 'Android App আপডেট',
-        icon: Smartphone,
-        badge: appReleases.length,
-      },
-      {
-        id: 'merchant_notes',
-        label: 'মার্চেন্ট নোট / সাপোর্ট মন্তব্য',
-        icon: MessageSquarePlus,
-        badge: merchantSupportNotes.length,
-      },
-    ];
-
-    if (isSuperAdmin) {
-      all.push(
-        { id: 'platform_store', label: 'প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)', icon: Building2 },
-        { id: 'connectors', label: 'সংযোগ (Connectors)', icon: Plug },
-        { id: 'staff', label: 'স্টাফ', icon: UserCog, badge: staffMembers.length },
-        { id: 'landing', label: 'ল্যান্ডিং পেজ / বিজ্ঞাপন', icon: Megaphone },
-        { id: 'notifications', label: 'বিজ্ঞপ্তি', icon: Bell, badge: notifications.length },
-        { id: 'stores', label: 'সব স্টোর', icon: Store, badge: allStores.length },
-        { id: 'changelog', label: 'নতুন কি এসেছে', icon: Sparkles, badge: changelog.length }
-      );
-    }
-
-    return all.filter((item) => isTabPermitted(item.id));
-  }, [
-    isSuperAdmin,
-    isTabPermitted,
-    allAccounts.length,
-    plans.length,
-    allSessions.length,
-    subscriptionPurchases.length,
-    appReleases.length,
-    merchantSupportNotes.length,
-    staffMembers.length,
-    notifications.length,
-    allStores.length,
-    changelog.length,
-  ]);
 
   const [tab, setTab] = useState<AdminTab>(() => {
-    if (activeTabOverride) return activeTabOverride;
-    if (initialArea) return initialArea;
-    const fromUrl = readInitialUrlArea();
-    if (fromUrl) return fromUrl;
-    return 'summary';
+    const candidate = activeTabOverride ?? initialArea ?? readInitialUrlArea() ?? 'summary';
+    if (candidate === 'payments' && isSuperAdmin) return 'platform_store';
+    return candidate;
   });
-  const [requestedConnector, setRequestedConnector] = useState<'xadik' | null>(
-    () => initialConnector ?? readInitialUrlConnector()
-  );
-  const [apiDocsModalOpen, setApiDocsModalOpen] = useState(false);
 
   // Sync tab when driven by standalone AdminPortalShell sidebar
   useEffect(() => {
@@ -308,10 +288,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   useEffect(() => {
     if (!initialArea) return;
     setTab(initialArea);
-    if (initialConnector) {
-      setRequestedConnector(initialConnector);
-    }
-  }, [initialArea, initialConnector, deepLinkNonce]);
+  }, [initialArea, deepLinkNonce]);
 
   // Auto-select first permitted tab if no URL ?area= was explicitly requested and current tab is forbidden
   useEffect(() => {
@@ -327,22 +304,13 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     }
   }, [isTabPermitted, tab, visibleTabs, initialArea, activeTabOverride]);
 
-  const selectAdminTab = (nextTab: AdminTab, connector?: 'xadik' | null) => {
+  const selectAdminTab = (nextTab: AdminTab) => {
     setTab(nextTab);
-    if (connector !== undefined) {
-      setRequestedConnector(connector);
-    } else if (nextTab !== 'connectors') {
-      setRequestedConnector(null);
-    }
-    onSelectAdminTab?.(nextTab, connector);
+    onSelectAdminTab?.(nextTab);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('area', nextTab);
-      if (nextTab === 'connectors' && connector) {
-        url.searchParams.set('connector', connector);
-      } else {
-        url.searchParams.delete('connector');
-      }
+      url.searchParams.delete('connector');
       window.history.replaceState({}, '', url.pathname + url.search);
     }
   };
@@ -367,14 +335,22 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [activityStaffFilter, setActivityStaffFilter] = useState<string>('all');
   const [activityRoleFilter, setActivityRoleFilter] = useState<string>('all');
 
-  // Account action modal (live planId + optional overrides)
+  // Account action modal (locked-first summary + explicit edit mode + 3-mode overrides)
   const [editAccountTarget, setEditAccountTarget] = useState<PayAccountDoc | null>(null);
+  const [accountModalEditMode, setAccountModalEditMode] = useState(false);
   const [editPlanStatus, setEditPlanStatus] = useState<PlanStatus>('active');
   const [editPlanId, setEditPlanId] = useState<string>('');
   const [editPaidUntil, setEditPaidUntil] = useState('');
-  const [editStoreOverride, setEditStoreOverride] = useState('');
-  const [editDailyCapOverride, setEditDailyCapOverride] = useState('');
+  const [editStoreOverrideDraft, setEditStoreOverrideDraft] = useState<LimitOverrideDraft>({
+    mode: 'default',
+    customValue: '',
+  });
+  const [editDailyCapOverrideDraft, setEditDailyCapOverrideDraft] = useState<LimitOverrideDraft>({
+    mode: 'default',
+    customValue: '',
+  });
   const [editAccountNote, setEditAccountNote] = useState('');
+  const [accountModalError, setAccountModalError] = useState<string | null>(null);
   const [accountBusy, setAccountBusy] = useState(false);
 
   // Delete merchant modal
@@ -396,16 +372,6 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [inspectBrandingTarget, setInspectBrandingTarget] = useState<PayStoreDoc | null>(null);
   const [adminPreviewStore, setAdminPreviewStore] = useState<PayStoreDoc | null>(null);
 
-  // Payments & Transactions state (Part C.3)
-  const [paymentsSubView, setPaymentsSubView] = useState<'sessions' | 'subscriptions'>('sessions');
-  const [verifySessionTarget, setVerifySessionTarget] = useState<PaySessionDoc | null>(null);
-  const [verifySessionStatus, setVerifySessionStatus] = useState<
-    'paid' | 'waiting' | 'cancelled' | 'failed'
-  >('paid');
-  const [verifySessionTrxId, setVerifySessionTrxId] = useState('');
-  const [verifySessionNote, setVerifySessionNote] = useState('');
-  const [verifySessionBusy, setVerifySessionBusy] = useState(false);
-
   // Merchant Support Notes state (Part C.6)
   const [noteMerchantFilter, setNoteMerchantFilter] = useState<string>('all');
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
@@ -418,7 +384,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     start.setHours(0, 0, 0, 0);
     const startMs = start.getTime();
     const endMs = startMs + 24 * 60 * 60 * 1000;
-    const stats = computeTodayStoreStats(allSessions, nowMs);
+    const stats = computeTodayStoreStats(platformStoreSessions, nowMs);
     const newAccountsToday = allAccounts.filter(
       (a) => a.createdAtMs >= startMs && a.createdAtMs < endMs
     ).length;
@@ -426,11 +392,11 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       ...stats,
       newAccountsToday,
     };
-  }, [allSessions, allAccounts, nowMs]);
+  }, [platformStoreSessions, allAccounts, nowMs]);
 
   const platform7Days = useMemo(
-    () => computeLast7DaysPaid(allSessions, nowMs),
-    [allSessions, nowMs]
+    () => computeLast7DaysPaid(platformStoreSessions, nowMs),
+    [platformStoreSessions, nowMs]
   );
 
   const maxDailyPaisa = useMemo(
@@ -598,22 +564,16 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const openAccountModal = (acc: PayAccountDoc) => {
     const eff = resolveEffectiveAccountPlan(acc, plans, platformConfig, nowMs);
     setEditAccountTarget(acc);
+    setAccountModalEditMode(false);
     setEditPlanStatus(acc.planStatus);
     setEditPlanId(acc.planId || eff.plan.id);
     setEditPaidUntil(
       acc.paidUntilMs ? new Date(acc.paidUntilMs).toISOString().slice(0, 10) : ''
     );
-    setEditStoreOverride(
-      acc.storeLimitOverride !== null && acc.storeLimitOverride !== undefined
-        ? String(acc.storeLimitOverride)
-        : ''
-    );
-    setEditDailyCapOverride(
-      acc.dailySessionCapOverride !== null && acc.dailySessionCapOverride !== undefined
-        ? String(acc.dailySessionCapOverride)
-        : ''
-    );
+    setEditStoreOverrideDraft(parseStoredOverrideToDraft(acc.storeLimitOverride));
+    setEditDailyCapOverrideDraft(parseStoredOverrideToDraft(acc.dailySessionCapOverride));
     setEditAccountNote('');
+    setAccountModalError(null);
     setGlobalError(null);
   };
 
@@ -664,17 +624,30 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     e.preventDefault();
     if (!editAccountTarget) return;
     setGlobalError(null);
+    setAccountModalError(null);
+
+    const storeRes = resolveOverrideDraftToStored(
+      editStoreOverrideDraft,
+      'স্টোর সীমা ওভাররাইড'
+    );
+    if (!storeRes.ok) {
+      setAccountModalError(storeRes.errorBn);
+      return;
+    }
+    const capRes = resolveOverrideDraftToStored(
+      editDailyCapOverrideDraft,
+      'দৈনিক সেশন ওভাররাইড'
+    );
+    if (!capRes.ok) {
+      setAccountModalError(capRes.errorBn);
+      return;
+    }
+
     setAccountBusy(true);
     try {
       const paidUntilMs = editPaidUntil
         ? new Date(`${editPaidUntil}T23:59:59`).getTime()
         : null;
-      const storeLimitOverride =
-        editStoreOverride.trim() === '' ? null : Math.max(0, Number(editStoreOverride) || 0);
-      const dailySessionCapOverride =
-        editDailyCapOverride.trim() === ''
-          ? null
-          : Math.max(0, Number(editDailyCapOverride) || 0);
       const chosenPlanName = plans.find((p) => p.id === editPlanId)?.name || editPlanId;
       const detail = `${editAccountTarget.email}: স্ট্যাটাস ${editAccountTarget.planStatus}→${editPlanStatus}, প্ল্যান ${chosenPlanName}`;
       await adminUpdateAccount(
@@ -683,15 +656,17 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           planStatus: editPlanStatus,
           planId: editPlanId || null,
           paidUntilMs,
-          storeLimitOverride,
-          dailySessionCapOverride,
+          storeLimitOverride: storeRes.value,
+          dailySessionCapOverride: capRes.value,
         },
         detail,
         editAccountNote
       );
       setEditAccountTarget(null);
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'অ্যাকাউন্ট আপডেট ব্যর্থ হয়েছে।');
+      const msg = err instanceof Error ? err.message : 'অ্যাকাউন্ট আপডেট ব্যর্থ হয়েছে।';
+      setAccountModalError(msg);
+      setGlobalError(msg);
     } finally {
       setAccountBusy(false);
     }
@@ -751,36 +726,6 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       setGlobalError(err instanceof Error ? err.message : 'মালিক পরিবর্তন ব্যর্থ হয়েছে।');
     } finally {
       setStoreBusy(false);
-    }
-  };
-
-  const handleVerifySessionSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!verifySessionTarget) return;
-    setGlobalError(null);
-    setVerifySessionBusy(true);
-    try {
-      await adminVerifyOrNotePaymentSession(verifySessionTarget.id, {
-        status: verifySessionStatus,
-        trxId: verifySessionTrxId.trim() || null,
-        manualNote: verifySessionNote,
-      });
-      setVerifySessionTarget(null);
-      setGlobalSuccess('পেমেন্ট সেশন আপডেট করা হয়েছে।');
-    } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'পেমেন্ট সেশন আপডেট ব্যর্থ হয়েছে।');
-    } finally {
-      setVerifySessionBusy(false);
-    }
-  };
-
-  const handleDeletePaymentSessionClick = async (session: PaySessionDoc) => {
-    setGlobalError(null);
-    try {
-      await adminDeletePaymentSession(session.id, `অর্ডার ${session.orderId} মুছে ফেলা হয়েছে`);
-      setGlobalSuccess(`পেমেন্ট সেশন (${session.orderId}) মুছে ফেলা হয়েছে।`);
-    } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'পেমেন্ট সেশন মুছে ফেলা যায়নি।');
     }
   };
 
@@ -936,34 +881,6 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
               </div>
             )}
           </div>
-        </div>
-      )}
-
-      {isSuperAdmin && !platformConfig.subscriptionStoreId && (
-        <div
-          className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs"
-          data-testid="sub-store-missing-banner"
-        >
-          <div className="flex items-center gap-3">
-            <span className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-              <ShieldAlert className="w-5 h-5" />
-            </span>
-            <div>
-              <div className="text-sm font-bold text-amber-900">
-                সাবস্ক্রিপশন পেমেন্ট স্টোর নির্ধারণ করা হয়নি — plan বিক্রি বন্ধ আছে
-              </div>
-              <div className="text-xs text-amber-700">
-                গ্রাহকরা এখন প্ল্যান কিনতে পারছেন না। অনুগ্রহ করে অবিলম্বে একটি পেমেন্ট স্টোর সিলেক্ট করুন।
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => selectAdminTab('platform_store')}
-            className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 shrink-0"
-          >
-            স্টোর নির্ধারণ করুন
-          </button>
         </div>
       )}
 
@@ -1217,359 +1134,139 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════
-          TAB: স্টাফ (PART A — SUPER ADMIN ONLY)
+          TAB: প্ল্যাটফর্ম স্টোর ও স্টাফ (Permission-gated)
          ═══════════════════════════════════════════════════════════════════ */}
-      {isSuperAdmin && tab === 'platform_store' && (
-        <SuperAdminPlatformStoreTab
-          onOpenConnectors={() => selectAdminTab('connectors', 'xadik')}
-        />
-      )}
-      {isSuperAdmin && tab === 'connectors' && (
-        <SuperAdminConnectorsTab
-          initialConnector={requestedConnector}
-          onOpenPlatformStore={() => selectAdminTab('platform_store')}
-          onOpenApiDocs={onOpenApiDocs ?? (() => setApiDocsModalOpen(true))}
-        />
-      )}
-      {isSuperAdmin && tab === 'staff' && <SuperAdminStaffTab />}
+      {currentTabPermitted && tab === 'platform_store' && <SuperAdminPlatformStoreTab />}
+      {currentTabPermitted && tab === 'staff' && <SuperAdminStaffTab />}
 
       {/* ═══════════════════════════════════════════════════════════════════
-          TAB: বিজ্ঞপ্তি (Super Admin only)
+          TAB: বিজ্ঞপ্তি (Time + Unread/Read + Mark All Read + Dismiss)
          ═══════════════════════════════════════════════════════════════════ */}
-      {isSuperAdmin && tab === 'notifications' && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          {notifications.length === 0 ? (
+      {currentTabPermitted && tab === 'notifications' && (
+        <div
+          className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden"
+          data-testid="super-admin-notifications-tab"
+        >
+          <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">প্ল্যাটফর্ম বিজ্ঞপ্তি</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                মোট {adminNotifications.length.toLocaleString('bn-BD')}টি বিজ্ঞপ্তি · অপঠিত{' '}
+                <strong className="text-slate-800">
+                  {unreadAdminNotificationsCount.toLocaleString('bn-BD')}টি
+                </strong>
+              </p>
+            </div>
+            {adminNotifications.length > 0 && unreadAdminNotificationsCount > 0 && (
+              <button
+                type="button"
+                data-testid="mark-all-notifications-read-btn"
+                onClick={markAllAdminNotificationsRead}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50 text-xs font-bold text-teal-800 hover:bg-teal-100 transition-colors"
+              >
+                <Check className="w-3.5 h-3.5" />
+                সব পড়া হয়েছে করুন
+              </button>
+            )}
+          </div>
+
+          {adminNotifications.length === 0 ? (
             <div className="py-16 px-6 text-center space-y-2">
               <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
               <p className="text-sm font-semibold text-slate-700">বর্তমানে কোনো নতুন বিজ্ঞপ্তি নেই</p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {notifications.map((n) => (
-                <button
+              {adminNotifications.map((n) => (
+                <div
                   key={n.id}
-                  type="button"
-                  onClick={() => jumpToAccount(n.accountId)}
-                  className="w-full text-left px-6 py-4 hover:bg-slate-50 transition-colors flex flex-wrap items-center justify-between gap-3"
+                  data-testid={`admin-notification-row-${n.id}`}
+                  className={`px-5 sm:px-6 py-4 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    n.isRead ? 'bg-white hover:bg-slate-50/70' : 'bg-sky-50/45 hover:bg-sky-50/70'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markAdminNotificationRead(n.id);
+                      jumpToAccount(n.accountId);
+                    }}
+                    className="flex-1 text-left flex items-start gap-3 min-w-0"
+                  >
                     <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                        n.severity === 'danger'
-                          ? 'bg-rose-500'
-                          : n.severity === 'warning'
-                            ? 'bg-amber-500'
-                            : 'bg-teal-500'
+                      className={`mt-1.5 w-2.5 h-2.5 rounded-full shrink-0 ${
+                        n.isRead
+                          ? 'bg-slate-300'
+                          : n.severity === 'danger'
+                            ? 'bg-rose-500'
+                            : n.severity === 'warning'
+                              ? 'bg-amber-500'
+                              : 'bg-teal-600'
                       }`}
                     />
-                    <span className="text-sm font-medium text-slate-900">{n.messageBn}</span>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-sm ${
+                            n.isRead ? 'font-medium text-slate-700' : 'font-bold text-slate-900'
+                          }`}
+                        >
+                          {n.messageBn}
+                        </span>
+                        {!n.isRead && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
+                            নতুন
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        সময়: {formatBanglaDateTime(n.timestampMs)}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-2 shrink-0 pl-5 sm:pl-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markAdminNotificationRead(n.id);
+                        jumpToAccount(n.accountId);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                    >
+                      অ্যাকাউন্ট দেখুন →
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`dismiss-notification-${n.id}`}
+                      onClick={() => dismissAdminNotification(n.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      মুছে দিন
+                    </button>
                   </div>
-                  <span className="text-xs font-semibold text-teal-700">অ্যাকাউন্ট দেখুন →</span>
-                </button>
+                </div>
               ))}
             </div>
           )}
         </div>
       )}
 
-      {/* TAB: ল্যান্ডিং পেজ / বিজ্ঞাপন (Super Admin only) */}
-      {isSuperAdmin && tab === 'landing' && <SuperAdminLandingTab />}
+      {/* TAB: ল্যান্ডিং পেজ ও ব্র্যান্ড (Permission-gated) */}
+      {currentTabPermitted && tab === 'landing' && (
+        <SuperAdminLandingTab onNavigateTab={(nextTab) => selectAdminTab(nextTab)} />
+      )}
 
       {/* ═══════════════════════════════════════════════════════════════════
-          TAB: পেমেন্ট ও লেনদেন (payments — Part C.3)
+          TAB: লেনদেন ও SMS (single platform-store activity component — no duplicate table)
          ═══════════════════════════════════════════════════════════════════ */}
       {currentTabPermitted && tab === 'payments' && (
-        <div className="space-y-4" data-testid="super-admin-payments-tab">
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPaymentsSubView('sessions')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors ${
-                  paymentsSubView === 'sessions'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                পেমেন্ট সেশন ({allSessions.length.toLocaleString('bn-BD')})
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaymentsSubView('subscriptions')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors ${
-                  paymentsSubView === 'subscriptions'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                সাবস্ক্রিপশন ক্রয় ({subscriptionPurchases.length.toLocaleString('bn-BD')})
-              </button>
-            </div>
-          </div>
-
-          {paymentsSubView === 'sessions' ? (
-            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-              {allSessions.length === 0 ? (
-                <div className="py-12 text-center text-sm text-slate-500">
-                  এখনো কোনো পেমেন্ট সেশন নেই
-                </div>
-              ) : (
-                <>
-                  {/* Desktop Table */}
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-bold text-slate-600">
-                          <th className="py-3 px-4">অর্ডার ও স্টোর</th>
-                          <th className="py-3 px-4">পরিমাণ</th>
-                          <th className="py-3 px-4">মাধ্যম ও TrxID</th>
-                          <th className="py-3 px-4">অবস্থা</th>
-                          <th className="py-3 px-4">সময়</th>
-                          <th className="py-3 px-4 text-right">অ্যাকশন</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-xs">
-                        {allSessions.slice(0, 60).map((s) => {
-                          const canEditPay = canAdmin('payments', 'edit');
-                          const canDelPay = canAdmin('payments', 'delete');
-                          const storeName = storeById.get(s.storeId)?.name || s.storeId;
-                          return (
-                            <tr key={s.id} className="hover:bg-slate-50/60">
-                              <td className="py-3.5 px-4">
-                                <div className="font-bold text-slate-900">{s.orderId}</div>
-                                <div className="text-slate-500">{storeName}</div>
-                              </td>
-                              <td className="py-3.5 px-4 font-bold text-teal-800 tabular-nums">
-                                {formatBdt(s.payablePaisa)}
-                              </td>
-                              <td className="py-3.5 px-4">
-                                <div className="flex items-center gap-1.5">
-                                  <PaymentLogo method={s.method} size="sm" />
-                                </div>
-                                <div className="font-mono text-slate-600 mt-0.5">
-                                  {s.trxId ? `TrxID: ${s.trxId}` : '—'}
-                                </div>
-                              </td>
-                              <td className="py-3.5 px-4">
-                                <span
-                                  className={`inline-flex px-2.5 py-0.5 rounded-md border font-bold ${
-                                    s.status === 'paid'
-                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                      : s.status === 'waiting'
-                                        ? 'bg-amber-50 text-amber-900 border-amber-200'
-                                        : 'bg-slate-100 text-slate-600 border-slate-200'
-                                  }`}
-                                >
-                                  {s.status === 'paid'
-                                    ? 'পেইড'
-                                    : s.status === 'waiting'
-                                      ? 'অপেক্ষমাণ'
-                                      : s.status === 'expired'
-                                        ? 'মেয়াদোত্তীর্ণ'
-                                        : s.status === 'cancelled'
-                                          ? 'বাতিল'
-                                          : 'ব্যর্থ'}
-                                </span>
-                              </td>
-                              <td className="py-3.5 px-4 text-slate-500 whitespace-nowrap">
-                                {formatBanglaDateTime(s.createdAtMs)}
-                              </td>
-                              <td className="py-3.5 px-4 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  {canEditPay && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setVerifySessionTarget(s);
-                                        setVerifySessionStatus(
-                                          s.status === 'expired' ? 'failed' : s.status
-                                        );
-                                        setVerifySessionTrxId(s.trxId || '');
-                                        setVerifySessionNote(s.manualNote || '');
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800"
-                                    >
-                                      ম্যানুয়াল যাচাই / নোট
-                                    </button>
-                                  )}
-                                  {canDelPay && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeletePaymentSessionClick(s)}
-                                      className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100"
-                                    >
-                                      মুছুন
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Mobile Cards */}
-                  <div className="md:hidden divide-y divide-slate-100">
-                    {allSessions.slice(0, 40).map((s) => {
-                      const canEditPay = canAdmin('payments', 'edit');
-                      const canDelPay = canAdmin('payments', 'delete');
-                      const storeName = storeById.get(s.storeId)?.name || s.storeId;
-                      return (
-                        <div key={s.id} className="p-4 space-y-2.5 text-xs">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <div className="font-bold text-slate-900 text-sm">{s.orderId}</div>
-                              <div className="text-slate-500">{storeName}</div>
-                            </div>
-                            <div className="text-right">
-                              <div className="font-bold text-teal-800 text-sm tabular-nums">
-                                {formatBdt(s.payablePaisa)}
-                              </div>
-                              <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-slate-100 font-bold text-slate-700">
-                                {s.status}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="flex items-center justify-between text-slate-500">
-                            <span className="font-mono">{s.trxId || 'TrxID নেই'}</span>
-                            <span>{formatBanglaDateTime(s.createdAtMs)}</span>
-                          </div>
-                          {(canEditPay || canDelPay) && (
-                            <div className="flex items-center gap-2 pt-1">
-                              {canEditPay && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setVerifySessionTarget(s);
-                                    setVerifySessionStatus(
-                                      s.status === 'expired' ? 'failed' : s.status
-                                    );
-                                    setVerifySessionTrxId(s.trxId || '');
-                                    setVerifySessionNote(s.manualNote || '');
-                                  }}
-                                  className="flex-1 py-2 rounded-xl bg-slate-900 text-white font-bold"
-                                >
-                                  ম্যানুয়াল যাচাই / নোট
-                                </button>
-                              )}
-                              {canDelPay && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeletePaymentSessionClick(s)}
-                                  className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-bold"
-                                >
-                                  মুছুন
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
+        <div data-testid="super-admin-payments-tab">
+          {isSuperAdmin ? (
+            <SuperAdminPlatformStoreTab />
           ) : (
-            <div
-              className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden"
-              data-testid="super-admin-purchases-tab"
-            >
-              {subscriptionPurchases.length === 0 ? (
-                <div className="py-12 text-center text-sm text-slate-500">
-                  এখনো কোনো পাবলিক সাবস্ক্রিপশন ক্রয় রেকর্ড নেই
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
-                        <th className="py-3 px-4">ক্রেতা ও মোবাইল</th>
-                        <th className="py-3 px-4">প্যাকেজ ও পরিমাণ</th>
-                        <th className="py-3 px-4">মাধ্যম ও TrxID</th>
-                        <th className="py-3 px-4">অবস্থা</th>
-                        <th className="py-3 px-4">অ্যাকাউন্ট ও সময়</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
-                      {subscriptionPurchases.map((p) => {
-                        const statusBadge =
-                          p.status === 'paid'
-                            ? {
-                                label: 'পেইড (যাচাইকৃত)',
-                                cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-                              }
-                            : p.status === 'pending'
-                              ? {
-                                  label: 'পেন্ডিং',
-                                  cls: 'bg-amber-50 text-amber-900 border-amber-200',
-                                }
-                              : p.status === 'expired'
-                                ? {
-                                    label: 'মেয়াদোত্তীর্ণ',
-                                    cls: 'bg-slate-100 text-slate-600 border-slate-200',
-                                  }
-                                : p.status === 'cancelled'
-                                  ? {
-                                      label: 'বাতিল',
-                                      cls: 'bg-slate-100 text-slate-600 border-slate-200',
-                                    }
-                                  : {
-                                      label: 'ব্যর্থ',
-                                      cls: 'bg-rose-50 text-rose-800 border-rose-200',
-                                    };
-                        return (
-                          <tr key={p.id} className="hover:bg-slate-50/60">
-                            <td className="py-3.5 px-4">
-                              <div className="font-bold text-slate-900">{p.buyerName || '—'}</div>
-                              <div className="font-mono text-slate-500 mt-0.5">
-                                {p.buyerPhone || '—'}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <div className="font-bold text-slate-900">
-                                {p.planName} ({p.billingCycle === 'yearly' ? 'বাৎসরিক' : 'মাসিক'})
-                              </div>
-                              <div className="font-semibold text-teal-800 tabular-nums mt-0.5">
-                                {formatBdt(p.amountPaisa)}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <div className="flex items-center gap-2">
-                                <PaymentLogo method={p.method} size="sm" />
-                              </div>
-                              <div className="font-mono text-slate-600 mt-1">
-                                {p.trxId ? `TrxID: ${p.trxId}` : `Ref: ${p.reference}`}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <span
-                                className={`inline-flex px-2.5 py-1 rounded-md border font-semibold ${statusBadge.cls}`}
-                              >
-                                {statusBadge.label}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-4 text-slate-600">
-                              <div className="font-mono text-slate-800">
-                                {p.claimedEmail ||
-                                  (p.claimedAccountId
-                                    ? p.claimedAccountId
-                                    : 'এখনো অ্যাকাউন্ট তৈরি হয়নি')}
-                              </div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                {formatBanglaDateTime(p.createdAtMs)}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+            <PlatformStoreActivitySection />
           )}
         </div>
       )}
@@ -1580,14 +1277,18 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       {/* TAB: Android App আপডেট (app_updates) */}
       {currentTabPermitted && tab === 'app_updates' && <SuperAdminAppUpdatesTab />}
 
-      {/* TAB: নতুন কি এসেছে (Super Admin only) */}
-      {isSuperAdmin && tab === 'changelog' && <SuperAdminChangelogTab />}
+      {/* TAB: নতুন কি এসেছে (changelog — Permission-gated) */}
+      {currentTabPermitted && tab === 'changelog' && <SuperAdminChangelogTab />}
 
       {/* ═══════════════════════════════════════════════════════════════════
           TAB: মার্চেন্ট নোট / সাপোর্ট মন্তব্য (merchant_notes — Part C.6)
          ═══════════════════════════════════════════════════════════════════ */}
       {currentTabPermitted && tab === 'merchant_notes' && (
         <div className="space-y-5" data-testid="super-admin-merchant-notes-tab">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-medium text-slate-700">
+            এই নোটগুলো শুধুমাত্র অ্যাডমিন ও অনুমোদিত স্টাফরা দেখতে পান — মার্চেন্ট কখনোই দেখতে পান না।
+          </div>
+
           {(editingNoteId
             ? canAdmin('merchant_notes', 'edit')
             : canAdmin('merchant_notes', 'create')) && (
@@ -1763,7 +1464,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                       <th className="py-3 px-4">প্ল্যান ও অবস্থা</th>
                       <th className="py-3 px-4">ট্রায়াল / পেইড মেয়াদ</th>
                       <th className="py-3 px-4">স্টোর</th>
-                      <th className="py-3 px-4">আজকের সেশন</th>
+                      <th className="py-3 px-4">দৈনিক সেশন সীমা</th>
                       <th className="py-3 px-4">যোগদান</th>
                       <th className="py-3 px-4 text-right">অ্যাকশন</th>
                     </tr>
@@ -1772,11 +1473,9 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                     {allAccounts.map((acc) => {
                       const evalPlan = evaluateAccountPlan(acc, nowMs);
                       const effPlan = resolveEffectiveAccountPlan(acc, plans, platformConfig, nowMs);
-                      const accStoresCount = allStores.filter((s) => s.accountId === acc.id).length;
-                      const accSessionsToday = countSessionsToday(
-                        allSessions.filter((s) => s.accountId === acc.id),
-                        nowMs
-                      );
+                      const accStoresCount = allStores.filter(
+                        (s) => s.accountId === acc.id && !isPlatformOwnedStore(s)
+                      ).length;
                       const highlighted = highlightedAccountId === acc.id;
                       const canEditMerchant = canAdmin('merchants', 'edit');
                       const canDeleteMerchant = canAdmin('merchants', 'delete');
@@ -1821,12 +1520,42 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                             </div>
                           </td>
                           <td className="py-3.5 px-4 text-xs font-semibold text-slate-800 tabular-nums">
-                            {accStoresCount.toLocaleString('bn-BD')} /{' '}
-                            {formatLimitBn(effPlan.storeLimit)}
+                            <div>
+                              {accStoresCount.toLocaleString('bn-BD')} /{' '}
+                              {formatLimitBn(effPlan.storeLimit)}
+                            </div>
+                            <div className="text-[11px] font-normal text-slate-500 mt-0.5">
+                              ডিভাইস: {formatLimitBn(effPlan.deviceLimit)}
+                            </div>
+                            {!acc.isSuperAdmin && acc.storeLimitOverride === 0 && (
+                              <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                                ওভাররাইড: আনলিমিটেড (০)
+                              </span>
+                            )}
+                            {!acc.isSuperAdmin &&
+                              acc.storeLimitOverride !== null &&
+                              acc.storeLimitOverride !== undefined &&
+                              acc.storeLimitOverride > 0 && (
+                                <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-medium text-slate-700">
+                                  কাস্টম ওভাররাইড
+                                </span>
+                              )}
                           </td>
                           <td className="py-3.5 px-4 text-xs font-mono text-slate-800 tabular-nums">
-                            {accSessionsToday.toLocaleString('bn-BD')} /{' '}
-                            {formatLimitBn(effPlan.dailySessionCap)}
+                            <div>{formatLimitBn(effPlan.dailySessionCap)}</div>
+                            {!acc.isSuperAdmin && acc.dailySessionCapOverride === 0 && (
+                              <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 font-sans text-[10px] font-semibold text-amber-800">
+                                ওভাররাইড: আনলিমিটেড (০)
+                              </span>
+                            )}
+                            {!acc.isSuperAdmin &&
+                              acc.dailySessionCapOverride !== null &&
+                              acc.dailySessionCapOverride !== undefined &&
+                              acc.dailySessionCapOverride > 0 && (
+                                <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-sans text-[10px] font-medium text-slate-700">
+                                  কাস্টম ওভাররাইড
+                                </span>
+                              )}
                           </td>
                           <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
                             {formatBanglaDateTime(acc.createdAtMs)}
@@ -1874,8 +1603,14 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 {allAccounts.map((acc) => {
                   const evalPlan = evaluateAccountPlan(acc, nowMs);
                   const effPlan = resolveEffectiveAccountPlan(acc, plans, platformConfig, nowMs);
+                  const accStoresCount = allStores.filter(
+                    (s) => s.accountId === acc.id && !isPlatformOwnedStore(s)
+                  ).length;
                   const canEditMerchant = canAdmin('merchants', 'edit');
                   const canDeleteMerchant = canAdmin('merchants', 'delete');
+                  const hasZeroOverride =
+                    !acc.isSuperAdmin &&
+                    (acc.storeLimitOverride === 0 || acc.dailySessionCapOverride === 0);
                   return (
                     <div key={acc.id} className="p-4 space-y-2.5 text-xs">
                       <div className="flex items-start justify-between gap-2">
@@ -1889,6 +1624,32 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                           {effPlan.plan.name} · {evalPlan.labelBn}
                         </span>
                       </div>
+                      <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 border border-slate-200/80 p-2.5">
+                        <div>
+                          <div className="text-[10px] text-slate-500">স্টোর</div>
+                          <div className="font-semibold text-slate-900 tabular-nums">
+                            {accStoresCount.toLocaleString('bn-BD')} /{' '}
+                            {formatLimitBn(effPlan.storeLimit)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">দৈনিক সেশন</div>
+                          <div className="font-semibold text-slate-900 tabular-nums">
+                            {formatLimitBn(effPlan.dailySessionCap)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">ডিভাইস</div>
+                          <div className="font-semibold text-slate-900 tabular-nums">
+                            {formatLimitBn(effPlan.deviceLimit)}
+                          </div>
+                        </div>
+                      </div>
+                      {hasZeroOverride && (
+                        <div className="inline-block px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
+                          ওভাররাইড: আনলিমিটেড (০)
+                        </div>
+                      )}
                       {!acc.isSuperAdmin && (canEditMerchant || canDeleteMerchant) && (
                         <div className="flex items-center gap-2 pt-1">
                           {canEditMerchant && (
@@ -1923,8 +1684,8 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         </div>
       )}
 
-      {/* TAB: সব স্টোর (Super Admin only) */}
-      {isSuperAdmin && tab === 'stores' && (
+      {/* TAB: সব স্টোর (Permission-gated) */}
+      {currentTabPermitted && tab === 'stores' && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           {allStores.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">কোনো স্টোর নেই</div>
@@ -1943,33 +1704,63 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {allStores.map((st) => {
+                    const isPlatformStore = isPlatformOwnedStore(st);
+                    const canEditStores = canAdmin('stores', 'edit') || canAdmin('merchants', 'edit');
                     const owner = accountById.get(st.accountId);
-                    const stStats = computeTodayStoreStats(
-                      allSessions.filter((s) => s.storeId === st.id),
-                      nowMs
-                    );
+                    const stStats = isPlatformStore
+                      ? computeTodayStoreStats(platformStoreSessions, nowMs)
+                      : null;
+                    const typeBadgeClass = isPlatformStore
+                      ? 'bg-teal-50 text-teal-800 border-teal-200'
+                      : st.type === 'own'
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-200';
+                    const typeLabelBn = isPlatformStore
+                      ? 'প্ল্যাটফর্ম'
+                      : st.type === 'own'
+                        ? 'নিজের'
+                        : 'কাস্টমার';
+
                     return (
-                      <tr key={st.id} className="hover:bg-slate-50/60">
+                      <tr
+                        key={st.id}
+                        data-testid={`admin-store-row-${st.id}`}
+                        className="hover:bg-slate-50/60"
+                      >
                         <td className="py-3.5 px-4 font-semibold text-slate-900">{st.name}</td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
-                          {owner?.email || st.accountId}
+                        <td
+                          className="py-3.5 px-4 text-xs"
+                          data-testid={`admin-store-owner-${st.id}`}
+                        >
+                          {isPlatformStore ? (
+                            <span className="font-semibold text-teal-800">প্ল্যাটফর্ম</span>
+                          ) : (
+                            <span className="font-mono text-slate-600">
+                              {owner?.email || st.accountId}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           <span
-                            className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${
-                              st.type === 'own'
-                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}
+                            data-testid={`admin-store-type-${st.id}`}
+                            className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${typeBadgeClass}`}
                           >
-                            {st.type === 'own' ? 'নিজের' : 'কাস্টমার'}
+                            {typeLabelBn}
                           </span>
                         </td>
                         <td className="py-3.5 px-4 tabular-nums">
-                          {stStats.sessionsToday.toLocaleString('bn-BD')}
+                          {stStats ? (
+                            stStats.sessionsToday.toLocaleString('bn-BD')
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 font-semibold text-emerald-700 tabular-nums">
-                          {formatBdt(stStats.paidTodayPaisa)}
+                          {stStats ? (
+                            formatBdt(stStats.paidTodayPaisa)
+                          ) : (
+                            <span className="text-slate-400 font-normal">—</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
@@ -1982,28 +1773,38 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                               <Eye className="w-3.5 h-3.5" />
                               ব্র্যান্ডিং
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConvertTarget(st);
-                                setConvertNote('');
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
-                            >
-                              <ArrowRightLeft className="w-3.5 h-3.5" />
-                              ধরন বদলান
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReassignTarget(st);
-                                setReassignOwnerId(st.accountId);
-                                setReassignNote('');
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                            >
-                              মালিক বদলান
-                            </button>
+                            {canEditStores && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isPlatformStore}
+                                  data-testid={`admin-convert-store-type-${st.id}`}
+                                  onClick={() => {
+                                    if (isPlatformStore) return;
+                                    setConvertTarget(st);
+                                    setConvertNote('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-45 disabled:cursor-not-allowed"
+                                >
+                                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                                  ধরন বদলান
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isPlatformStore}
+                                  data-testid={`admin-reassign-store-owner-${st.id}`}
+                                  onClick={() => {
+                                    if (isPlatformStore) return;
+                                    setReassignTarget(st);
+                                    setReassignOwnerId(st.accountId);
+                                    setReassignNote('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 disabled:cursor-not-allowed"
+                                >
+                                  মালিক বদলান
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2013,96 +1814,6 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
               </table>
             </div>
           )}
-        </div>
-      )}
-
-      {/* Modal: Manual Verify / Note Payment Session (Part C.3) */}
-      {verifySessionTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">পেমেন্ট সেশন যাচাই ও নোট</h2>
-              <button
-                type="button"
-                onClick={() => setVerifySessionTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
-              <div className="font-bold text-slate-900">অর্ডার: {verifySessionTarget.orderId}</div>
-              <div className="text-slate-600">
-                স্টোর: {storeById.get(verifySessionTarget.storeId)?.name || verifySessionTarget.storeId} · পরিমাণ:{' '}
-                {formatBdt(verifySessionTarget.payablePaisa)}
-              </div>
-            </div>
-
-            <form onSubmit={handleVerifySessionSubmit} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">অবস্থা</label>
-                <select
-                  value={verifySessionStatus}
-                  onChange={(e) =>
-                    setVerifySessionStatus(
-                      e.target.value as 'paid' | 'waiting' | 'cancelled' | 'failed'
-                    )
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
-                >
-                  <option value="paid">পেইড (Paid)</option>
-                  <option value="waiting">অপেক্ষমাণ (Waiting)</option>
-                  <option value="cancelled">বাতিল (Cancelled)</option>
-                  <option value="failed">ব্যর্থ (Failed)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  TrxID (ঐচ্ছিক)
-                </label>
-                <input
-                  type="text"
-                  value={verifySessionTrxId}
-                  onChange={(e) => setVerifySessionTrxId(e.target.value)}
-                  placeholder="যেমন: BKA1234567"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  যাচাই নোট (বাধ্যতামূলক)
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={verifySessionNote}
-                  onChange={(e) => setVerifySessionNote(e.target.value)}
-                  placeholder="যাচাইয়ের কারণ বা মন্তব্য লিখুন"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setVerifySessionTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700"
-                >
-                  বাতিল
-                </button>
-                <button
-                  type="submit"
-                  disabled={verifySessionBusy}
-                  className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700 disabled:opacity-50"
-                >
-                  {verifySessionBusy ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
-                </button>
-              </div>
-            </form>
-          </div>
         </div>
       )}
 
@@ -2158,137 +1869,351 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         </div>
       )}
 
-      {/* Modal: Edit Account (Activate/Suspend, Paid Until, Tier, Daily Cap + Mandatory Note) */}
-      {editAccountTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-slate-900">অ্যাকাউন্ট পরিচালনা</h2>
-              <button
-                type="button"
-                onClick={() => setEditAccountTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-700">
-              {editAccountTarget.email}
-            </div>
-
-            <form onSubmit={handleSaveAccount} className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    প্ল্যান স্ট্যাটাস
-                  </label>
-                  <select
-                    value={editPlanStatus}
-                    onChange={(e) => setEditPlanStatus(e.target.value as PlanStatus)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
-                  >
-                    <option value="active">সক্রিয় করুন (Active)</option>
-                    <option value="trial">ট্রায়াল (Trial)</option>
-                    <option value="suspended">স্থগিত করুন (Suspended)</option>
-                  </select>
+      {/* Modal: Account Manage (Locked summary first → click সম্পাদনা to edit) */}
+      {editAccountTarget && (() => {
+        const selectedModalPlan = plans.find((p) => p.id === editPlanId) || plans[0];
+        const targetEvalPlan = evaluateAccountPlan(editAccountTarget, nowMs);
+        const targetEffPlan = resolveEffectiveAccountPlan(editAccountTarget, plans, platformConfig, nowMs);
+        const hasStoredZeroOverride =
+          editAccountTarget.storeLimitOverride === 0 ||
+          editAccountTarget.dailySessionCapOverride === 0;
+        const canEditThisMerchant = canAdmin('merchants', 'edit');
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl p-6 my-8 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg font-bold text-slate-900">অ্যাকাউন্ট পরিচালনা</h2>
+                  {!accountModalEditMode && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                      <Lock className="w-3 h-3" />
+                      লক করা সারাংশ
+                    </span>
+                  )}
                 </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    প্ল্যান নির্বাচন করুন
-                  </label>
-                  <select
-                    value={editPlanId}
-                    onChange={(e) => setEditPlanId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
-                  >
-                    {plans.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                        {p.archived ? ' (আর্কাইভ)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  পেইড মেয়াদ (Paid Until)
-                </label>
-                <input
-                  type="date"
-                  value={editPaidUntil}
-                  onChange={(e) => setEditPaidUntil(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    স্টোর সীমা ওভাররাইড (খালি = প্ল্যান ডিফল্ট, ০ = আনলিমিটেড)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="প্ল্যান ডিফল্ট"
-                    value={editStoreOverride}
-                    onChange={(e) => setEditStoreOverride(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    দৈনিক সেশন ওভাররাইড (খালি = প্ল্যান ডিফল্ট, ০ = আনলিমিটেড)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="প্ল্যান ডিফল্ট"
-                    value={editDailyCapOverride}
-                    onChange={(e) => setEditDailyCapOverride(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  নিশ্চিতকরণ নোট (বাধ্যতামূলক)
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  maxLength={300}
-                  value={editAccountNote}
-                  onChange={(e) => setEditAccountNote(e.target.value)}
-                  placeholder="যেমন: ১ মাসের সাবস্ক্রিপশন ফি পাওয়া গেছে"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setEditAccountTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+                  aria-label="বন্ধ করুন"
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
                 >
-                  বাতিল
-                </button>
-                <button
-                  type="submit"
-                  disabled={accountBusy}
-                  className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50"
-                >
-                  {accountBusy ? 'সংরক্ষণ হচ্ছে...' : 'নিশ্চিত করুন'}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-700">
+                {editAccountTarget.email}
+              </div>
+
+              {!accountModalEditMode ? (
+                <div className="space-y-3" data-testid="account-modal-locked-summary">
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4 text-xs">
+                    <div>
+                      <div className="text-slate-500 mb-0.5">প্ল্যান স্ট্যাটাস</div>
+                      <div className="font-bold text-slate-900">{targetEvalPlan.labelBn}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 mb-0.5">বর্তমান প্ল্যান</div>
+                      <div className="font-bold text-slate-900">{targetEffPlan.plan.name}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 mb-0.5">পেইড মেয়াদ</div>
+                      <div className="font-semibold text-slate-800">
+                        {editAccountTarget.paidUntilMs
+                          ? formatBanglaDateTime(editAccountTarget.paidUntilMs)
+                          : 'নির্ধারিত নয়'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 mb-0.5">ট্রায়াল শেষ</div>
+                      <div className="font-semibold text-slate-800">
+                        {formatBanglaDateTime(editAccountTarget.trialEndsAtMs)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 mb-0.5">কার্যকর স্টোর সীমা</div>
+                      <div className="font-bold text-slate-900">
+                        {formatLimitBn(targetEffPlan.storeLimit)}
+                        {editAccountTarget.storeLimitOverride === 0
+                          ? ' (ওভাররাইড: আনলিমিটেড)'
+                          : editAccountTarget.storeLimitOverride
+                            ? ' (কাস্টম)'
+                            : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 mb-0.5">দৈনিক সেশন সীমা</div>
+                      <div className="font-bold text-slate-900">
+                        {formatLimitBn(targetEffPlan.dailySessionCap)}
+                        {editAccountTarget.dailySessionCapOverride === 0
+                          ? ' (ওভাররাইড: আনলিমিটেড)'
+                          : editAccountTarget.dailySessionCapOverride
+                            ? ' (কাস্টম)'
+                            : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  {hasStoredZeroOverride && (
+                    <div
+                      className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2"
+                      data-testid="stored-zero-override-banner"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        এই অ্যাকাউন্টে আগে থেকে <strong>০ (আনলিমিটেড)</strong> ওভাররাইড সংরক্ষিত আছে।
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditAccountTarget(null)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      বন্ধ করুন
+                    </button>
+                    {canEditThisMerchant && (
+                      <button
+                        type="button"
+                        data-testid="account-modal-unlock-edit-btn"
+                        onClick={() => {
+                          setAccountModalError(null);
+                          setAccountModalEditMode(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                        সম্পাদনা
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {selectedModalPlan && (
+                    <div className="p-2.5 rounded-xl bg-slate-50/70 border border-slate-200/80 text-xs text-slate-600">
+                      প্ল্যান ডিফল্ট ({selectedModalPlan.name}): স্টোর{' '}
+                      <strong className="text-slate-900">{formatLimitBn(selectedModalPlan.storeLimit)}</strong>{' '}
+                      · দৈনিক সেশন{' '}
+                      <strong className="text-slate-900">{formatLimitBn(selectedModalPlan.dailySessionCap)}</strong>{' '}
+                      · ডিভাইস{' '}
+                      <strong className="text-slate-900">{formatLimitBn(selectedModalPlan.deviceLimit)}</strong>
+                    </div>
+                  )}
+
+                  {hasStoredZeroOverride && (
+                    <div
+                      className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2"
+                      data-testid="stored-zero-override-banner"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        এই অ্যাকাউন্টে আগে থেকে <strong>০ (আনলিমিটেড)</strong> ওভাররাইড সংরক্ষিত আছে।
+                        প্ল্যান ডিফল্টে ফিরিয়ে নিতে চাইলে নিচে “প্ল্যান ডিফল্ট” বেছে সংরক্ষণ করুন।
+                      </span>
+                    </div>
+                  )}
+
+                  {accountModalError && (
+                    <div
+                      className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-start gap-2"
+                      data-testid="account-modal-error"
+                    >
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{accountModalError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleSaveAccount} className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          প্ল্যান স্ট্যাটাস
+                        </label>
+                        <select
+                          value={editPlanStatus}
+                          onChange={(e) => setEditPlanStatus(e.target.value as PlanStatus)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                        >
+                          <option value="active">সক্রিয়</option>
+                          <option value="trial">ট্রায়াল</option>
+                          <option value="suspended">স্থগিত</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          প্ল্যান নির্বাচন করুন
+                        </label>
+                        <select
+                          value={editPlanId}
+                          onChange={(e) => setEditPlanId(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                        >
+                          {plans.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                              {p.archived ? ' (আর্কাইভ)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        পেইড মেয়াদ
+                      </label>
+                      <BanglaDateInput
+                        value={editPaidUntil}
+                        onChange={setEditPaidUntil}
+                        mode="date"
+                        ariaLabel="পেইড মেয়াদ"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/40">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          স্টোর সীমা ওভাররাইড
+                        </label>
+                        <select
+                          data-testid="account-store-override-mode"
+                          value={editStoreOverrideDraft.mode}
+                          onChange={(e) => {
+                            const mode = e.target.value as LimitOverrideMode;
+                            setAccountModalError(null);
+                            setEditStoreOverrideDraft((prev) => ({
+                              mode,
+                              customValue: mode === 'custom' ? prev.customValue : '',
+                            }));
+                          }}
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-medium bg-white"
+                        >
+                          <option value="default">
+                            প্ল্যান ডিফল্ট ({selectedModalPlan ? formatLimitBn(selectedModalPlan.storeLimit) : 'ডিফল্ট'})
+                          </option>
+                          <option value="custom">কাস্টম সংখ্যা (১+)</option>
+                          <option value="unlimited">আনলিমিটেড (সীমাহীন)</option>
+                        </select>
+                        {editStoreOverrideDraft.mode === 'custom' ? (
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            required
+                            data-testid="account-store-override-custom"
+                            placeholder="কমপক্ষে ১ লিখুন"
+                            value={editStoreOverrideDraft.customValue}
+                            onChange={(e) => {
+                              setAccountModalError(null);
+                              setEditStoreOverrideDraft({
+                                mode: 'custom',
+                                customValue: e.target.value,
+                              });
+                            }}
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-sm bg-white tabular-nums"
+                          />
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            {editStoreOverrideDraft.mode === 'unlimited'
+                              ? 'এই মার্চেন্টের জন্য স্টোর সীমা আনলিমিটেড থাকবে।'
+                              : 'নির্বাচিত প্ল্যানের ডিফল্ট স্টোর সীমা প্রযোজ্য হবে।'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 p-3 space-y-2 bg-slate-50/40">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          দৈনিক সেশন ওভাররাইড
+                        </label>
+                        <select
+                          data-testid="account-daily-cap-override-mode"
+                          value={editDailyCapOverrideDraft.mode}
+                          onChange={(e) => {
+                            const mode = e.target.value as LimitOverrideMode;
+                            setAccountModalError(null);
+                            setEditDailyCapOverrideDraft((prev) => ({
+                              mode,
+                              customValue: mode === 'custom' ? prev.customValue : '',
+                            }));
+                          }}
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-medium bg-white"
+                        >
+                          <option value="default">
+                            প্ল্যান ডিফল্ট ({selectedModalPlan ? formatLimitBn(selectedModalPlan.dailySessionCap) : 'ডিফল্ট'})
+                          </option>
+                          <option value="custom">কাস্টম সংখ্যা (১+)</option>
+                          <option value="unlimited">আনলিমিটেড (সীমাহীন)</option>
+                        </select>
+                        {editDailyCapOverrideDraft.mode === 'custom' ? (
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            required
+                            data-testid="account-daily-cap-override-custom"
+                            placeholder="কমপক্ষে ১ লিখুন"
+                            value={editDailyCapOverrideDraft.customValue}
+                            onChange={(e) => {
+                              setAccountModalError(null);
+                              setEditDailyCapOverrideDraft({
+                                mode: 'custom',
+                                customValue: e.target.value,
+                              });
+                            }}
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-sm bg-white tabular-nums"
+                          />
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            {editDailyCapOverrideDraft.mode === 'unlimited'
+                              ? 'এই মার্চেন্টের জন্য দৈনিক সেশন আনলিমিটেড থাকবে।'
+                              : 'নির্বাচিত প্ল্যানের ডিফল্ট দৈনিক সেশন প্রযোজ্য হবে।'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        নিশ্চিতকরণ নোট (বাধ্যতামূলক)
+                      </label>
+                      <textarea
+                        required
+                        rows={2}
+                        maxLength={300}
+                        value={editAccountNote}
+                        onChange={(e) => setEditAccountNote(e.target.value)}
+                        placeholder="যেমন: ১ মাসের সাবস্ক্রিপশন ফি পাওয়া গেছে"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => openAccountModal(editAccountTarget)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+                      >
+                        বাতিল
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={accountBusy}
+                        className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50"
+                      >
+                        {accountBusy ? 'সংরক্ষণ হচ্ছে...' : 'নিশ্চিত করুন'}
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal: Convert Store Type (own <-> customer) */}
       {convertTarget && (
@@ -2543,7 +2468,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700"
               >
                 <Eye className="w-4 h-4" />
-                প্রিভিউ দেখুন (TEST)
+                প্রিভিউ দেখুন
               </button>
             </div>
           </div>
@@ -2571,37 +2496,6 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
               onClosePreview: () => setAdminPreviewStore(null),
             }}
           />
-        </div>
-      )}
-      {/* In-Portal API Docs Modal (keeps /admin completely isolated from merchant shell) */}
-      {apiDocsModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
-          role="dialog"
-          aria-modal="true"
-          data-testid="admin-apidocs-modal"
-        >
-          <div className="w-full max-w-5xl bg-[#F6F8FB] rounded-2xl border border-slate-200 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Plug className="w-4 h-4 text-indigo-700" />
-                <span className="text-sm font-bold text-slate-900">
-                  API ডকুমেন্ট — অ্যাডমিন পোর্টাল
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setApiDocsModalOpen(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
-              >
-                <X className="w-3.5 h-3.5" />
-                সংযোগে ফিরুন
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-              <ApiDocsView />
-            </div>
-          </div>
         </div>
       )}
     </div>

@@ -19,7 +19,6 @@ import {
 import {
   computeSetupChecklist,
   evaluateDeviceFreshness,
-  isSmsUnmatchedForInbox,
 } from '../lib/platformLogic';
 
 export type OverviewTargetTab =
@@ -44,7 +43,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const {
     selectedStore,
     storeSessions,
-    smsList,
+    storeSmsPartition,
     devices,
     dataLoading,
     selectedStorePermissions,
@@ -59,8 +58,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   }, []);
 
   const metrics = useMemo(
-    () => computeDashboardMetrics(storeSessions, smsList.filter(isSmsUnmatchedForInbox), nowMs),
-    [storeSessions, smsList, nowMs]
+    () =>
+      computeDashboardMetrics(
+        storeSessions,
+        storeSmsPartition.storeUnmatchedRealSms,
+        nowMs
+      ),
+    [storeSessions, storeSmsPartition.storeUnmatchedRealSms, nowMs]
   );
 
   const last7Days = useMemo(
@@ -131,20 +135,29 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         )}
       </div>
 
-      {/* Feature #3: Real Setup Checklist (disappears automatically when all 4 steps are done) */}
-      {!dataLoading && selectedStore && !checklist.allDone && (
+      {/* Setup Checklist — shown consistently on every store's Overview */}
+      {!dataLoading && selectedStore && (
         <div
-          className="bg-white rounded-2xl border border-teal-200/80 p-5 shadow-xs space-y-4"
+          className={`bg-white rounded-2xl border p-5 shadow-xs space-y-4 ${
+            checklist.allDone ? 'border-emerald-200/80' : 'border-teal-200/80'
+          }`}
           data-testid="setup-checklist-card"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-slate-900">সেটআপ চেকলিস্ট</h2>
-            <span className="text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-md tabular-nums">
-              {checklist.completedCount.toLocaleString('bn-BD')} / ৪ সম্পন্ন
+            <span
+              data-testid="setup-checklist-progress"
+              className={`text-xs font-semibold px-2.5 py-1 rounded-md border tabular-nums ${
+                checklist.allDone
+                  ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                  : 'text-teal-800 bg-teal-50 border-teal-200'
+              }`}
+            >
+              {`${checklist.completedCount.toLocaleString('bn-BD')} / ${checklist.totalCount.toLocaleString('bn-BD')} সম্পন্ন`}
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {checklist.steps.map((step) => (
               <div
                 key={step.id}
@@ -154,14 +167,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     : 'bg-slate-50/70 border-slate-200'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-start gap-2.5">
                   {step.done ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   ) : (
-                    <Circle className="w-4 h-4 text-slate-400 shrink-0" />
+                    <Circle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                   )}
                   <span
-                    className={`text-sm font-semibold ${
+                    className={`text-sm font-semibold leading-snug ${
                       step.done ? 'text-emerald-900' : 'text-slate-800'
                     }`}
                   >
@@ -170,7 +183,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </div>
 
                 {!step.done && (
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     {step.id === 'test_payment' && onStartTestVerification ? (
                       <button
                         type="button"
@@ -178,8 +191,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         data-testid="checklist-test-verify-btn"
                         className="text-xs font-bold text-orange-700 hover:text-orange-900 inline-flex items-center gap-1"
                       >
-                        টেস্ট যাচাই
-                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <span>{step.actionLabelBn}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                       </button>
                     ) : (
                       <button
@@ -187,8 +200,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         onClick={() => onNavigate(step.targetTab)}
                         className="text-xs font-semibold text-teal-700 hover:text-teal-900 inline-flex items-center gap-1"
                       >
-                        সেট করুন
-                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <span>{step.actionLabelBn}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                       </button>
                     )}
                     {step.id === 'live' &&

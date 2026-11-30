@@ -472,3 +472,170 @@ export function getBrowserDeviceInfo(): { label: string; fingerprintSeed: string
     fingerprintSeed: `${browser}|${os}|${platform}|${lang}`,
   };
 }
+
+export type EffectiveCouponStatusCode = 'active' | 'inactive' | 'expired' | 'exhausted';
+
+export interface EffectiveCouponStatus {
+  code: EffectiveCouponStatusCode;
+  labelBn: string;
+  tone: 'emerald' | 'slate' | 'rose' | 'amber';
+}
+
+/**
+ * Derives a coupon's real status from expiry timestamp, active toggle, and usage limit.
+ * Expiry always takes precedence over the stored `active` flag so expired coupons show "মেয়াদ শেষ".
+ */
+export function getEffectiveCouponStatus(
+  coupon: Pick<PayCouponDoc, 'active' | 'expiresAtMs' | 'maxUses' | 'usedCount'>,
+  nowMs = Date.now()
+): EffectiveCouponStatus {
+  if (coupon.expiresAtMs !== null && nowMs > coupon.expiresAtMs) {
+    return { code: 'expired', labelBn: 'মেয়াদ শেষ', tone: 'rose' };
+  }
+  if (!coupon.active) {
+    return { code: 'inactive', labelBn: 'বন্ধ', tone: 'slate' };
+  }
+  if (coupon.maxUses > 0 && coupon.usedCount >= coupon.maxUses) {
+    return { code: 'exhausted', labelBn: 'ব্যবহার শেষ', tone: 'amber' };
+  }
+  return { code: 'active', labelBn: 'সক্রিয়', tone: 'emerald' };
+}
+
+export interface PlanSanityWarning {
+  code:
+    | 'yearly_gt_12x_monthly'
+    | 'yearly_lt_monthly'
+    | 'yearly_without_monthly'
+    | 'cheaper_plan_more_stores'
+    | 'cheaper_plan_more_devices'
+    | 'cheaper_plan_more_sessions';
+  messageBn: string;
+}
+
+function limitRankForComparison(limit: number): number {
+  return limit === 0 ? Number.POSITIVE_INFINITY : limit;
+}
+
+/**
+ * Non-blocking sanity checks for the Admin Plan Editor:
+ * (a) Flags when a cheaper active plan allows more stores, devices, or daily sessions than a pricier plan (0 = unlimited).
+ * (b) Flags when yearly price > monthly * 12, yearly < monthly, or yearly is set without monthly price.
+ */
+export function computePlanEditorWarnings(
+  candidate: Pick<
+    PayPlanDoc,
+    'id' | 'name' | 'priceMonthly' | 'priceYearly' | 'storeLimit' | 'deviceLimit' | 'dailySessionCap' | 'archived'
+  >,
+  allPlans: ReadonlyArray<
+    Pick<
+      PayPlanDoc,
+      'id' | 'name' | 'priceMonthly' | 'priceYearly' | 'storeLimit' | 'deviceLimit' | 'dailySessionCap' | 'archived'
+    >
+  >
+): PlanSanityWarning[] {
+  const warnings: PlanSanityWarning[] = [];
+  const monthly = Math.max(0, Math.trunc(candidate.priceMonthly ?? 0));
+  const yearly = Math.max(0, Math.trunc(candidate.priceYearly ?? 0));
+  const candidateName = candidate.name.trim() || 'এই প্ল্যান';
+
+  if (monthly > 0 && yearly > 0) {
+    if (yearly > monthly * 12) {
+      warnings.push({
+        code: 'yearly_gt_12x_monthly',
+        messageBn: `বাৎসরিক মূল্য (${formatPlanPriceBn(yearly)}) মাসিক মূল্যের ১২ গুণের (${formatPlanPriceBn(monthly * 12)}) চেয়ে বেশি — মাসিকের তুলনায় বাৎসরিক প্যাকেজে ক্রেতার খরচ বেশি পড়বে।`,
+      });
+    } else if (yearly < monthly) {
+      warnings.push({
+        code: 'yearly_lt_monthly',
+        messageBn: `বাৎসরিক মূল্য (${formatPlanPriceBn(yearly)}) ১ মাসের মূল্যের (${formatPlanPriceBn(monthly)}) চেয়েও কম।`,
+      });
+    }
+  } else if (yearly > 0 && monthly === 0) {
+    warnings.push({
+      code: 'yearly_without_monthly',
+      messageBn: `বাৎসরিক মূল্য (${formatPlanPriceBn(yearly)}) দেওয়া হয়েছে, কিন্তু মাসিক মূল্য সেট করা হয়নি (০)।`,
+    });
+  }
+
+  if (candidate.archived || monthly <= 0) {
+    return warnings;
+  }
+
+  for (const other of allPlans) {
+    if (other.id === candidate.id || other.archived) continue;
+    const otherMonthly = Math.max(0, Math.trunc(other.priceMonthly ?? 0));
+    if (otherMonthly <= 0 || otherMonthly === monthly) continue;
+
+    const cheaper = monthly < otherMonthly ? { ...candidate, name: candidateName, priceMonthly: monthly } : other;
+    const pricier = monthly < otherMonthly ? other : { ...candidate, name: candidateName, priceMonthly: monthly };
+
+    if (limitRankForComparison(cheaper.storeLimit) > limitRankForComparison(pricier.storeLimit)) {
+      warnings.push({
+        code: 'cheaper_plan_more_stores',
+        messageBn: `কম দামের “${cheaper.name}” (${formatPlanPriceBn(cheaper.priceMonthly)}) প্ল্যানে স্টোর সীমা (${formatLimitBn(cheaper.storeLimit)}) বেশি দামের “${pricier.name}” (${formatPlanPriceBn(pricier.priceMonthly)}) প্ল্যানের (${formatLimitBn(pricier.storeLimit)}) চেয়ে বেশি।`,
+      });
+    }
+
+    if (limitRankForComparison(cheaper.deviceLimit) > limitRankForComparison(pricier.deviceLimit)) {
+      warnings.push({
+        code: 'cheaper_plan_more_devices',
+        messageBn: `কম দামের “${cheaper.name}” (${formatPlanPriceBn(cheaper.priceMonthly)}) প্ল্যানে ডিভাইস সীমা (${formatLimitBn(cheaper.deviceLimit)}) বেশি দামের “${pricier.name}” (${formatPlanPriceBn(pricier.priceMonthly)}) প্ল্যানের (${formatLimitBn(pricier.deviceLimit)}) চেয়ে বেশি।`,
+      });
+    }
+
+    if (limitRankForComparison(cheaper.dailySessionCap) > limitRankForComparison(pricier.dailySessionCap)) {
+      warnings.push({
+        code: 'cheaper_plan_more_sessions',
+        messageBn: `কম দামের “${cheaper.name}” (${formatPlanPriceBn(cheaper.priceMonthly)}) প্ল্যানে দৈনিক সেশন সীমা (${formatLimitBn(cheaper.dailySessionCap)}) বেশি দামের “${pricier.name}” (${formatPlanPriceBn(pricier.priceMonthly)}) প্ল্যানের (${formatLimitBn(pricier.dailySessionCap)}) চেয়ে বেশি।`,
+      });
+    }
+  }
+
+  return warnings;
+}
+
+export type LimitOverrideMode = 'default' | 'custom' | 'unlimited';
+
+export interface LimitOverrideDraft {
+  mode: LimitOverrideMode;
+  customValue: string;
+}
+
+/**
+ * Converts a stored override (`null` = plan default, `0` = unlimited, `>0` = custom count)
+ * into an explicit 3-mode draft so numeric inputs NEVER pre-fill `0` for unlimited.
+ */
+export function parseStoredOverrideToDraft(stored: number | null | undefined): LimitOverrideDraft {
+  if (stored === null || stored === undefined) {
+    return { mode: 'default', customValue: '' };
+  }
+  if (stored === 0) {
+    return { mode: 'unlimited', customValue: '' };
+  }
+  return { mode: 'custom', customValue: String(Math.trunc(stored)) };
+}
+
+/**
+ * Validates and converts a 3-mode override draft back to stored value (`null`, `0`, or integer >= 1).
+ */
+export function resolveOverrideDraftToStored(
+  draft: LimitOverrideDraft,
+  fieldLabelBn: string
+): { ok: true; value: number | null } | { ok: false; errorBn: string } {
+  if (draft.mode === 'default') {
+    return { ok: true, value: null };
+  }
+  if (draft.mode === 'unlimited') {
+    return { ok: true, value: 0 };
+  }
+  const trimmed = draft.customValue.trim();
+  const parsed = Number(trimmed);
+  if (!trimmed || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    return {
+      ok: false,
+      errorBn: `${fieldLabelBn}-এ কাস্টম সংখ্যা কমপক্ষে ১ হতে হবে। আনলিমিটেড করতে চাইলে “আনলিমিটেড” বিকল্প বেছে নিন।`,
+    };
+  }
+  return { ok: true, value: parsed };
+}
+

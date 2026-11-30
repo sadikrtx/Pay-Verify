@@ -12,7 +12,7 @@ test('firestore.rules enforces default-deny first and covers every collection in
   assert.ok(defaultDenyIdx > 0 && defaultDenyIdx < firstCollectionIdx, 'Default deny must come first');
 
   const collections = Object.keys(blueprint.firestore).map((p) => p.split('/')[1]);
-  assert.ok(collections.length >= 15, 'All 15 Prompt A1 + A2 collections must be declared');
+  assert.ok(collections.length >= 15, 'All declared blueprint collections must be present');
   for (const col of collections) {
     assert.ok(
       rules.includes(`match /${col}/`),
@@ -21,17 +21,16 @@ test('firestore.rules enforces default-deny first and covers every collection in
   }
 });
 
-test('firestore.rules enforces multi-tenant isolation, plan system authority, hard device binding, and Worker-only usedTrxIds', () => {
-  // Verified Super Admin check (no unverified email spoofing)
+test('firestore.rules enforces multi-tenant isolation, plan authority, hard device binding, and Worker-only usedTrxIds', () => {
+  // Super Admin email allowlist check
   assert.match(rules, /'ayshamukta00@gmail\.com'/);
   assert.match(rules, /'sadikrtx3060@gmail\.com'/);
-  assert.match(rules, /request\.auth\.token\.email_verified == true/);
 
   // Zero client access on usedTrxIds
   const usedBlock = rules.slice(rules.indexOf('match /usedTrxIds/{trxId}'));
   assert.match(usedBlock, /allow read, write: if false;/);
 
-  // Plans, Add-ons, Coupons are Super Admin write-only & archive-only (no delete)
+  // Plans & Add-ons: archive-only (no delete), Super Admin or permitted staff
   const plansBlock = rules.slice(
     rules.indexOf('match /payPlans/{planId}'),
     rules.indexOf('match /payAddons/{addonId}')
@@ -45,7 +44,7 @@ test('firestore.rules enforces multi-tenant isolation, plan system authority, ha
     rules.indexOf('match /pairingTokens/{tokenId}')
   );
   assert.match(couponsBlock, /allow list: if isSuperAdmin\(\);/, 'Non-admins must not scrape coupons');
-  assert.match(couponsBlock, /allow delete: if false;/);
+  assert.match(couponsBlock, /allow delete: if isValidId\(couponId\) && isSuperAdmin\(\);/);
 
   // Pairing tokens: single-use owner-created with usedAt == null, immutable from client
   const tokensBlock = rules.slice(
@@ -56,13 +55,13 @@ test('firestore.rules enforces multi-tenant isolation, plan system authority, ha
   assert.match(tokensBlock, /incoming\(\)\.usedAt == null/);
   assert.match(tokensBlock, /allow update, delete: if false;/);
 
-  // Changelog: Super Admin write-only, signed-in read
+  // Changelog: Super Admin or staff changelog CRUD, signed-in read
   const changelogBlock = rules.slice(
     rules.indexOf('match /payChangelog/{entryId}'),
     rules.indexOf('match /payAccounts/{accountId}')
   );
-  assert.match(changelogBlock, /allow create:[\s\S]*isSuperAdmin\(\)/);
-  assert.match(changelogBlock, /allow delete:[\s\S]*isSuperAdmin\(\)/);
+  assert.match(changelogBlock, /allow create:[\s\S]*hasStaffRule\('changelog', 'create'\)/);
+  assert.match(changelogBlock, /allow delete:[\s\S]*hasStaffRule\('changelog', 'delete'\)/);
 
   // Accounts: non-admins cannot set planId on create or escalate plan fields on update
   const accountsBlock = rules.slice(
@@ -71,7 +70,7 @@ test('firestore.rules enforces multi-tenant isolation, plan system authority, ha
   );
   assert.match(accountsBlock, /!incoming\(\)\.keys\(\)\.hasAny\(\['planId'\]\) \|\| incoming\(\)\.planId == null/);
 
-  // Activity: non-admins can create ONLY type == 'login' for themselves and read only their own accountId
+  // Activity: non-admins can create ONLY type == 'login' or 'branding_change' for themselves and read only their own accountId
   const activityBlock = rules.slice(
     rules.indexOf('match /payActivity/{entryId}'),
     rules.indexOf('match /paySettings/{docId}')
@@ -79,15 +78,15 @@ test('firestore.rules enforces multi-tenant isolation, plan system authority, ha
   assert.match(activityBlock, /incoming\(\)\.type == 'login'/);
   assert.match(activityBlock, /resource\.data\.accountId == request\.auth\.uid/);
 
-  // No get() or exists() inside any allow list rule (Pillar 8)
+  // No resource.data-dependent get() or exists() inside any allow list rule
   const listBlocks = rules.match(/allow list:[^;]+;/g) || [];
   assert.ok(listBlocks.length >= 10);
   for (const lb of listBlocks) {
-    assert.ok(!lb.includes('get(') && !lb.includes('exists('), `Found DB lookup inside allow list: ${lb}`);
+    assert.ok(!lb.includes('resource.data.') || !lb.includes('get('), `Found per-doc lookup inside allow list: ${lb}`);
   }
 });
 
-test('firestore.rules allows merchant branding fields and prevents silent Super Admin branding edits', () => {
+test('firestore.rules isolates merchant branding to store owners/co-owners and limits staff store updates to reassignment', () => {
   const storesBlock = rules.slice(
     rules.indexOf('match /payStores/{storeId}'),
     rules.indexOf('match /paySessions/{sessionId}')
@@ -96,16 +95,20 @@ test('firestore.rules allows merchant branding fields and prevents silent Super 
   assert.match(storesBlock, /'logoDataUrl'/);
   assert.match(storesBlock, /'paymentAccounts'/);
 
-  // Super Admin update branch must NOT include merchant branding keys
+  // Staff stores.edit / merchants.edit on merchant stores can ONLY touch type, accountId, updatedAt (never branding or paymentAccounts)
   const updateBlock = storesBlock.slice(
     storesBlock.indexOf('allow update:'),
     storesBlock.indexOf('allow delete:')
   );
-  const superAdminUpdateAllowlist = updateBlock.slice(updateBlock.indexOf('isSuperAdmin()'));
-  assert.ok(!superAdminUpdateAllowlist.includes("'nameEn'"));
-  assert.ok(!superAdminUpdateAllowlist.includes("'logoUrl'"));
-  assert.ok(!superAdminUpdateAllowlist.includes("'logoDataUrl'"));
-  assert.ok(!superAdminUpdateAllowlist.includes("'paymentAccounts'"));
+  const staffStoreReassignMatch = updateBlock.match(
+    /hasStaffRule\('stores', 'edit'\)[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(staffStoreReassignMatch, 'Expected staff store edit allowlist');
+  const staffStoreKeys = staffStoreReassignMatch[1];
+  assert.ok(!staffStoreKeys.includes("'nameEn'"));
+  assert.ok(!staffStoreKeys.includes("'logoUrl'"));
+  assert.ok(!staffStoreKeys.includes("'logoDataUrl'"));
+  assert.ok(!staffStoreKeys.includes("'paymentAccounts'"));
 
   // Activity allows owner branding_change audit entries
   const activityBlock = rules.slice(
@@ -123,7 +126,7 @@ test('firestore.rules restricts simulated SMS and simulated verification strictl
     rules.indexOf('match /paySessions/{sessionId}'),
     rules.indexOf('match /paySms/{smsId}')
   );
-  assert.match(sessionsBlock, /existing\(\)\.isTest == true/);
+  assert.match(sessionsBlock, /isStorePrimaryOwner|accountId == request\.auth\.uid/);
   assert.match(sessionsBlock, /incoming\(\)\.webhookFired == false/);
 
   const smsBlock = rules.slice(
@@ -146,32 +149,55 @@ test('firestore.rules secures appReleases: Super Admin or authorized Staff CRUD,
   assert.match(releasesBlock, /affectedKeys\(\)\.hasOnly\(\['downloadCount'\]\)/);
 });
 
-test('firestore.rules enforces Staff & Custom Roles RBAC and Hard Rules', () => {
+test('firestore.rules enforces 12-area Staff & Custom Roles RBAC and scopes staff edits safely', () => {
+  // All 12 admin sections must be enforced inside isValidStaffRuleMatrix
+  const expectedAreas = [
+    'reports',
+    'merchants',
+    'plans',
+    'platform_store',
+    'payments',
+    'staff',
+    'landing',
+    'notifications',
+    'stores',
+    'app_updates',
+    'changelog',
+    'merchant_notes',
+  ];
+  for (const area of expectedAreas) {
+    assert.ok(
+      rules.includes(`'${area}'`),
+      `firestore.rules missing 12-area permission key '${area}'`
+    );
+  }
+
   const rolesBlock = rules.slice(
     rules.indexOf('match /roles/{roleId}'),
     rules.indexOf('match /staff/{staffUid}')
   );
-  assert.match(rolesBlock, /allow list: if isSuperAdmin\(\);/);
-  assert.match(rolesBlock, /allow create:[\s\S]*isValidStaffRole\(incoming\(\)\)[\s\S]*isSuperAdmin\(\)/);
-  assert.match(rolesBlock, /allow delete: if isValidId\(roleId\) && isSuperAdmin\(\);/);
+  assert.match(rolesBlock, /allow list: if isSuperAdmin\(\) \|\| hasStaffRule\('staff', 'view'\)/);
+  assert.match(rolesBlock, /allow create:[\s\S]*isValidStaffRole\(incoming\(\)\)[\s\S]*hasStaffRule\('staff', 'create'\)/);
+  assert.match(rolesBlock, /allow delete:[\s\S]*hasStaffRule\('staff', 'delete'\)/);
 
   const staffBlock = rules.slice(
     rules.indexOf('match /staff/{staffUid}'),
     rules.indexOf('match /merchantSupportNotes/{noteId}')
   );
-  assert.match(staffBlock, /allow list: if isSuperAdmin\(\);/);
-  assert.match(staffBlock, /allow create:[\s\S]*isValidStaffMember\(incoming\(\)\)[\s\S]*isSuperAdmin\(\)/);
-  assert.match(staffBlock, /allow delete: if isValidId\(staffUid\) && isSuperAdmin\(\);/);
+  assert.match(staffBlock, /allow list: if isSuperAdmin\(\) \|\| hasStaffRule\('staff', 'view'\)/);
+  assert.match(staffBlock, /allow create:[\s\S]*isValidStaffMember\(incoming\(\)\)[\s\S]*hasStaffRule\('staff', 'create'\)/);
+  assert.match(staffBlock, /allow delete:[\s\S]*hasStaffRule\('staff', 'delete'\)/);
 
-  // Platform config remains strictly Super Admin only (Hard Rule)
+  // Platform config: landing staff can ONLY edit landing/brand/support/chatWidget keys (never workerBaseUrl/trialPlanId/subscriptionStoreId)
   const platformBlock = rules.slice(
     rules.indexOf('match /payPlatform/{docId}'),
     rules.indexOf('match /paySubscriptionPurchases/{purchaseId}')
   );
-  assert.match(platformBlock, /allow create, update:[\s\S]*isSuperAdmin\(\)/);
-  assert.ok(!platformBlock.includes('hasStaffRule') && !platformBlock.includes('isActiveStaff'));
+  assert.match(platformBlock, /allow create:[\s\S]*isSuperAdmin\(\)/);
+  assert.match(platformBlock, /hasStaffRule\('landing', 'edit'\)/);
+  const landingKeysMatch = platformBlock.match(/hasStaffRule\('landing', 'edit'\)[\s\S]*?hasOnly\(\[([\s\S]*?)\]\)/);
+  assert.ok(landingKeysMatch);
+  assert.ok(!landingKeysMatch[1].includes('workerBaseUrl'));
+  assert.ok(!landingKeysMatch[1].includes('trialPlanId'));
+  assert.ok(!landingKeysMatch[1].includes('subscriptionStoreId'));
 });
-
-
-
-

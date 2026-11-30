@@ -537,7 +537,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
               type="file"
               accept=".apk,application/vnd.android.package-archive"
               onChange={handleFileChange}
-              className="sr-only"
+              className="hidden"
             />
 
             {!uploadedFileName ? (
@@ -690,7 +690,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
             rows={4}
             value={releaseNotes}
             onChange={(e) => setReleaseNotes(e.target.value)}
-            placeholder={'প্রতি লাইনে একটি করে পরিবর্তন লিখুন, যেমন:\n• ব্যাকগ্রাউন্ডে দ্রুত SMS সিঙ্ক\n• বিকাশ ও নগদ পার্সার উন্নতি\n• ব্যাটারি সাশ্রয় মোড'}
+            placeholder={'এই ভার্সনে যা যা বদলালো লিখুন… (প্রতি লাইনে একটি করে পরিবর্তন)'}
             className="w-full p-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
           />
         </div>

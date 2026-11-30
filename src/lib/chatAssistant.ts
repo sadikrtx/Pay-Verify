@@ -285,7 +285,6 @@ export function generateSupportChatReply(params: {
       'সার্ভার',
       'ওয়েবসাইট',
       'ইন্টিগ্রেশন',
-      'xadik',
     ])
   ) {
     if (mode === 'inside') {

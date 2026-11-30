@@ -11,6 +11,7 @@ import {
   type StoreMemberRole,
 } from '../types/payment';
 import { formatCopyAmount } from './money';
+import { isRealUnmatchedSms } from './merchantTruth';
 
 export type EffectivePlanCode =
   | 'active'
@@ -404,9 +405,9 @@ export function computeSetupChecklist(
     },
     {
       id: 'live',
-      labelBn: 'লাইভ',
+      labelBn: 'আসল পেমেন্ট গ্রহণ চালু (লাইভ)',
       descriptionBn: 'স্টোর লাইভ করুন ও আসল অর্ডার গ্রহণ শুরু করুন',
-      actionLabelBn: 'ইন্টিগ্রেশন দেখুন',
+      actionLabelBn: 'API গাইড দেখুন',
       done: hasLiveSession,
       targetTab: 'api_docs',
     },
@@ -542,9 +543,90 @@ export function computeSuperAdminNotifications(
   return notifications.sort((a, b) => b.timestampMs - a.timestampMs);
 }
 
+export type AdminNotification = SuperAdminNotification;
+export const buildAdminNotifications = computeSuperAdminNotifications;
+
+export interface NotificationReadEntry {
+  readAtMs?: number;
+  dismissedAtMs?: number;
+}
+
+export type NotificationReadStateMap = Record<string, NotificationReadEntry>;
+
+export interface NotificationWithStatus extends SuperAdminNotification {
+  isRead: boolean;
+  isDismissed: boolean;
+}
+
+export function applyNotificationReadState(
+  notifications: ReadonlyArray<SuperAdminNotification>,
+  stateMap: NotificationReadStateMap
+): NotificationWithStatus[] {
+  return notifications
+    .filter((n) => !stateMap[n.id]?.dismissedAtMs)
+    .map((n) => ({
+      ...n,
+      isRead: Boolean(stateMap[n.id]?.readAtMs),
+      isDismissed: false,
+    }));
+}
+
+export function countUnreadNotifications(
+  notifications: ReadonlyArray<SuperAdminNotification>,
+  stateMap: NotificationReadStateMap
+): number {
+  let unread = 0;
+  for (const n of notifications) {
+    const entry = stateMap[n.id];
+    if (entry?.dismissedAtMs) continue;
+    if (!entry?.readAtMs) unread += 1;
+  }
+  return unread;
+}
+
+export function markNotificationReadState(
+  stateMap: NotificationReadStateMap,
+  id: string,
+  nowMs = Date.now()
+): NotificationReadStateMap {
+  const existing = stateMap[id] || {};
+  if (existing.readAtMs) return stateMap;
+  return {
+    ...stateMap,
+    [id]: { ...existing, readAtMs: nowMs },
+  };
+}
+
+export function markAllNotificationsReadState(
+  stateMap: NotificationReadStateMap,
+  notifications: ReadonlyArray<SuperAdminNotification>,
+  nowMs = Date.now()
+): NotificationReadStateMap {
+  let changed = false;
+  const next: NotificationReadStateMap = { ...stateMap };
+  for (const n of notifications) {
+    const existing = next[n.id] || {};
+    if (existing.dismissedAtMs || existing.readAtMs) continue;
+    next[n.id] = { ...existing, readAtMs: nowMs };
+    changed = true;
+  }
+  return changed ? next : stateMap;
+}
+
+export function dismissNotificationState(
+  stateMap: NotificationReadStateMap,
+  id: string,
+  nowMs = Date.now()
+): NotificationReadStateMap {
+  const existing = stateMap[id] || {};
+  return {
+    ...stateMap,
+    [id]: { ...existing, readAtMs: existing.readAtMs ?? nowMs, dismissedAtMs: nowMs },
+  };
+}
+
 export function isSmsUnmatchedForInbox(sms: PaySmsDoc): boolean {
-  if (sms.dismissed || sms.simulated) return false;
-  return !sms.matched || sms.matchResult === 'unmatched';
+  return isRealUnmatchedSms(sms);
 }
 
 export function isValidHexColor(color: string): boolean {
