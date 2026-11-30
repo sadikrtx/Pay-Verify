@@ -39,7 +39,6 @@ import {
 } from '../types/payment';
 import { BanglaDateInput } from './BanglaDateInput';
 import { PublicLandingPage } from './PublicLandingPage';
-import { SuperAdminChatWidgetCard } from './SuperAdminChatWidgetCard';
 
 async function compressImageFileToDataUrl(
   file: File,
@@ -1297,9 +1296,6 @@ export const SuperAdminLandingTab: React.FC<SuperAdminLandingTabProps> = ({ onNa
           </div>
         )}
       </section>
-
-      {/* 10. চ্যাট উইজেট (লকড-প্রথম ও নিজস্ব সংরক্ষণ) */}
-      <SuperAdminChatWidgetCard />
 
       {/* Live Preview Panel with Desktop / Mobile Toggle */}
       {showPreview && (

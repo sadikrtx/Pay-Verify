@@ -13,7 +13,7 @@ import {
 import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatBanglaDateTime } from '../lib/money';
-import { formatMaskedStoreKeyHash } from '../lib/credentialFormat';
+import { formatStoreKeyCreatedAtLine, formatMaskedStoreKeyHash } from '../lib/credentialFormat';
 import type { PayStoreDoc } from '../types/payment';
 
 export interface StoreApiKeyCardProps {
@@ -47,10 +47,7 @@ export const StoreApiKeyCard: React.FC<StoreApiKeyCardProps> = ({
   }, [store.id]);
 
   const isActionable = canRotate && !isPaused;
-  const createdAtMs =
-    typeof store.storeKeyCreatedAtMs === 'number' && Number.isFinite(store.storeKeyCreatedAtMs)
-      ? store.storeKeyCreatedAtMs
-      : null;
+  const createdAtLine = formatStoreKeyCreatedAtLine(store.storeKeyCreatedAtMs, formatBanglaDateTime);
 
   const handleConfirmRotate = async () => {
     if (!isActionable || rotating) return;
@@ -201,12 +198,14 @@ export const StoreApiKeyCard: React.FC<StoreApiKeyCardProps> = ({
             </span>
           </div>
 
-          <div
-            data-testid="store-api-key-created-at"
-            className="text-sm text-slate-700"
-          >
-            তৈরি হয়েছে: {createdAtMs !== null ? formatBanglaDateTime(createdAtMs) : 'তারিখ পাওয়া যায়নি'}
-          </div>
+          {createdAtLine && (
+            <div
+              data-testid="store-api-key-created-at"
+              className="text-sm text-slate-700"
+            >
+              {createdAtLine}
+            </div>
+          )}
         </div>
       )}
 

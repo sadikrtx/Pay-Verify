@@ -523,15 +523,14 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
                 </div>
               </div>
 
-              <div
-                className="text-sm text-slate-700"
-                data-testid="saved-api-credential-created-at"
-              >
-                তৈরি হয়েছে:{' '}
-                {savedStatus.createdAtMs !== null
-                  ? formatBanglaDateTime(savedStatus.createdAtMs)
-                  : 'তারিখ পাওয়া যায়নি'}
-              </div>
+              {savedStatus.createdAtMs !== null && (
+                <div
+                  className="text-sm text-slate-700"
+                  data-testid="saved-api-credential-created-at"
+                >
+                  তৈরি হয়েছে: {formatBanglaDateTime(savedStatus.createdAtMs)}
+                </div>
+              )}
             </div>
           ) : (
             <div

@@ -15,9 +15,6 @@ import { buildPlatformSubscriptionStoreSeed } from '../lib/storeMappers';
 import { DEFAULT_STORE_ACCENT, PLATFORM_SUBSCRIPTION_STORE_ID } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { PlatformStoreActivitySection } from './PlatformStoreActivitySection';
-import { StoreApiCredentialCard } from './StoreApiCredentialCard';
-import { StoreApiKeyCard } from './StoreApiKeyCard';
-import { StoreWebhookCard } from './StoreWebhookCard';
 
 export const SuperAdminPlatformStoreTab: React.FC = () => {
   const { canAdmin, allStores, saveStorePaymentMethods, saveStoreSettings } = usePayVerify();
@@ -141,7 +138,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
               প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-              প্ল্যান বিক্রির টাকা যে স্টোরে জমা হবে, তার পেমেন্ট নম্বর, সাধারণ সেটিংস ও API সংযোগ এখান থেকেই সরাসরি পরিচালনা করুন।
+              প্ল্যান বিক্রির টাকা যে স্টোরে জমা হবে, তার পেমেন্ট নম্বর ও সাধারণ সেটিংস এখান থেকেই সরাসরি পরিচালনা করুন।
             </p>
           </div>
         </div>
@@ -220,7 +217,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                     ১
                   </span>
                   <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                    পেমেন্ট নম্বরসমূহ (বিকাশ / নগদ / রকেট / উপায়)
+                    রিসিভিং পেমেন্ট নম্বর ও মাধ্যম
                   </h2>
                 </div>
                 <p className="text-sm text-slate-600">
@@ -251,7 +248,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
             />
           </section>
 
-          {/* ২. সাধারণ স্টোর সেটিংস */}
+          {/* ২. সাধারণ সেটিংস */}
           <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -259,7 +256,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                   ২
                 </span>
                 <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                  সাধারণ স্টোর সেটিংস
+                  সাধারণ সেটিংস
                 </h2>
               </div>
               {generalSavedAt && (
@@ -350,27 +347,6 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
               )}
             </form>
           </section>
-
-          {/* ৩. Webhook, স্টোর API কী এবং API Credential (সবগুলো লকড কার্ড) */}
-          <div className="space-y-6">
-            <StoreWebhookCard
-              store={subStore}
-              canEdit={canEditPlatformStore}
-              isPlatformStore={true}
-            />
-
-            <StoreApiKeyCard
-              store={subStore}
-              canRotate={canEditPlatformStore}
-              isPlatformStore={true}
-            />
-
-            <StoreApiCredentialCard
-              storeId={subStore.id}
-              canEdit={canEditPlatformStore}
-              isPlatformStore={true}
-            />
-          </div>
       </div>
     </div>
   );

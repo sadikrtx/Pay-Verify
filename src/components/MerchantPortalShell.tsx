@@ -23,6 +23,10 @@ import {
   countActivePendingSessions,
   getMerchantPlanBadgeLabel,
 } from '../lib/merchantTruth';
+import {
+  buildMerchantSectionUrl,
+  readInitialMerchantSectionFromSearch,
+} from '../lib/storeSettingsTabs';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { MarketingPlansView } from './MarketingPlansView';
 import { OverviewView } from './OverviewView';
@@ -64,6 +68,8 @@ const MERCHANT_TAB_LABELS: Record<MerchantTab, string> = {
   account: 'অ্যাকাউন্ট',
 };
 
+const ALL_MERCHANT_TABS = Object.keys(MERCHANT_TAB_LABELS) as MerchantTab[];
+
 interface MerchantPortalShellProps {
   onNavigateDownload: () => void;
   onSignOut: () => void;
@@ -92,7 +98,16 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     publishedAppRelease,
   } = usePayVerify();
 
-  const [activeTab, setActiveTab] = useState<MerchantTab>('overview');
+  const [activeTab, setActiveTab] = useState<MerchantTab>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    return (
+      readInitialMerchantSectionFromSearch(
+        window.location.search,
+        ALL_MERCHANT_TABS,
+        'store_settings'
+      ) || 'overview'
+    );
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showInAppPlans, setShowInAppPlans] = useState(false);
   const [autoOpenTestModal, setAutoOpenTestModal] = useState(false);
@@ -115,6 +130,19 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [activeTab, showInAppPlans]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const fromUrl = readInitialMerchantSectionFromSearch(
+        window.location.search,
+        ALL_MERCHANT_TABS,
+        'store_settings'
+      );
+      setActiveTab(fromUrl || 'overview');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const waitingCount = useMemo(
     () => countActivePendingSessions(storeSessions, nowMs),
@@ -173,6 +201,18 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
   const selectTab = (tab: MerchantTab) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    if (typeof window !== 'undefined') {
+      const nextUrl = buildMerchantSectionUrl(
+        window.location.href,
+        tab,
+        'overview',
+        'store_settings'
+      );
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        window.history.pushState({}, '', nextUrl);
+      }
+    }
   };
 
   const showStoreSwitcher = accessibleStores.length > 1;

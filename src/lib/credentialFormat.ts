@@ -23,3 +23,21 @@ export function formatMaskedStoreKeyHash(
   }
   return 'স্টোর API কী সংরক্ষিত আছে';
 }
+
+export function resolveStoreKeyCreatedAtMs(
+  storeKeyCreatedAtMs?: number | null
+): number | null {
+  return typeof storeKeyCreatedAtMs === 'number' && Number.isFinite(storeKeyCreatedAtMs)
+    ? storeKeyCreatedAtMs
+    : null;
+}
+
+export function formatStoreKeyCreatedAtLine(
+  storeKeyCreatedAtMs: number | null | undefined,
+  formatFn: (ms: number) => string
+): string | null {
+  const resolved = resolveStoreKeyCreatedAtMs(storeKeyCreatedAtMs);
+  if (resolved === null) return null;
+  return `তৈরি হয়েছে: ${formatFn(resolved)}`;
+}
+

@@ -18,6 +18,12 @@ import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { compressLogoFileToDataUrl } from '../lib/checkoutFlow';
 import { getMerchantStoreRoleLabel } from '../lib/merchantTruth';
+import {
+  buildStoreSettingsTabUrl,
+  readStoreSettingsTabFromSearch,
+  STORE_SETTINGS_TABS,
+  type StoreSettingsTab,
+} from '../lib/storeSettingsTabs';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
@@ -68,6 +74,38 @@ export const StoreSettingsView: React.FC = () => {
 
   // Lightweight confirmation for destructive actions (NO re-login prompt)
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction>(null);
+
+  const [activeTab, setActiveTab] = useState<StoreSettingsTab>(() =>
+    typeof window !== 'undefined' ? readStoreSettingsTabFromSearch(window.location.search) : 'general'
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncedUrl = buildStoreSettingsTabUrl(window.location.href, activeTab);
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (syncedUrl !== currentUrl) {
+      window.history.replaceState({}, '', syncedUrl);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveTab(readStoreSettingsTabFromSearch(window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleSelectTab = (nextTab: StoreSettingsTab) => {
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined') {
+      const nextUrl = buildStoreSettingsTabUrl(window.location.href, nextTab);
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        window.history.pushState({}, '', nextUrl);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!selectedStore) return;
@@ -190,7 +228,7 @@ export const StoreSettingsView: React.FC = () => {
   >;
 
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="space-y-4 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">স্টোর সেটিংস</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -234,11 +272,43 @@ export const StoreSettingsView: React.FC = () => {
         </div>
       )}
 
-      {/* স্টোর পরিচিতি ও Store ID কপি কার্ড */}
+      {/* ৪-ট্যাব নেভিগেশন (URL ?tab= এর সাথে সিঙ্ক করা) */}
       <div
-        data-testid="store-settings-id-card"
-        className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        role="tablist"
+        aria-label="স্টোর সেটিংস ট্যাব"
+        data-testid="store-settings-tablist"
+        className="flex items-center gap-2 overflow-x-auto flex-nowrap pb-1"
       >
+        {STORE_SETTINGS_TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`store-settings-tab-${tab.id}`}
+              onClick={() => handleSelectTab(tab.id)}
+              className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-[15px] font-medium transition-colors border ${
+                isActive
+                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                  : 'bg-white text-[#0F766E] border-[#0F766E]/35 hover:bg-teal-50/50'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ট্যাব ১: সাধারণ */}
+      {activeTab === 'general' && (
+        <div className="space-y-4" data-testid="store-settings-panel-general">
+          {/* স্টোর পরিচিতি ও Store ID কপি কার্ড */}
+          <div
+            data-testid="store-settings-id-card"
+            className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
         <div className="flex items-start gap-3.5 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
             <Store className="w-5 h-5" />
@@ -304,24 +374,9 @@ export const StoreSettingsView: React.FC = () => {
         </button>
       </div>
 
-      {/* Unified Single-Source Payment Methods & Numbers (independent explicit save per number) */}
-      <section className="space-y-3.5">
-        <h2 className="text-lg font-bold text-slate-900">রিসিভিং পেমেন্ট নম্বর ও মাধ্যম</h2>
-        <PaymentMethodsManager
-          store={selectedStore}
-          canEdit={canEdit}
-          onSaveMethods={(nextAccounts, nextEnabled) =>
-            saveStorePaymentMethods(selectedStore.id, nextAccounts, nextEnabled)
-          }
-          showBulkRuleBar={false}
-          showHonestCustomerPreview
-          layout="grid"
-        />
-      </section>
-
-      <form onSubmit={handleSave} className="space-y-6">
-        {/* Store General + Payment Page Branding */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+          <form onSubmit={handleSave} className="space-y-4">
+            {/* Store General + Payment Page Branding */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
           <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
             <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
               <Palette className="w-4.5 h-4.5" />
@@ -493,32 +548,60 @@ export const StoreSettingsView: React.FC = () => {
               </button>
             </div>
           )}
+            </div>
+          </form>
         </div>
-      </form>
+      )}
 
-      {/* Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা (লকড কার্ড) */}
-      <StoreWebhookCard
-        store={selectedStore}
-        canEdit={selectedStorePermissions.canEditSettings}
-        isPaused={selectedStoreIsPaused}
-      />
+      {/* ট্যাব ২: পেমেন্ট নম্বর */}
+      {activeTab === 'numbers' && (
+        <section className="space-y-4" data-testid="store-settings-panel-numbers">
+          <h2 className="text-lg font-bold text-slate-900">রিসিভিং পেমেন্ট নম্বর ও মাধ্যম</h2>
+          <PaymentMethodsManager
+            store={selectedStore}
+            canEdit={canEdit}
+            onSaveMethods={(nextAccounts, nextEnabled) =>
+              saveStorePaymentMethods(selectedStore.id, nextAccounts, nextEnabled)
+            }
+            showBulkRuleBar={false}
+            showHonestCustomerPreview
+            layout="grid"
+          />
+        </section>
+      )}
 
-      {/* স্টোর API কী (x-store-key) (লকড কার্ড) */}
-      <StoreApiKeyCard
-        store={selectedStore}
-        canRotate={selectedStorePermissions.canRotateStoreKey}
-        isPaused={selectedStoreIsPaused}
-      />
+      {/* ট্যাব ৩: সংযোগ */}
+      {activeTab === 'connections' && (
+        <div className="space-y-4" data-testid="store-settings-panel-connections">
+          {/* Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা (লকড কার্ড) */}
+          <StoreWebhookCard
+            store={selectedStore}
+            canEdit={selectedStorePermissions.canEditSettings}
+            isPaused={selectedStoreIsPaused}
+          />
 
-      {/* API Credential (সংযুক্ত অ্যাপের জন্য) — Worker v5.1 backed (লকড কার্ড) */}
-      <StoreApiCredentialCard
-        storeId={selectedStore.id}
-        canEdit={selectedStorePermissions.canEditSettings}
-        isPaused={selectedStoreIsPaused}
-      />
+          {/* স্টোর API কী (x-store-key) (লকড কার্ড) */}
+          <StoreApiKeyCard
+            store={selectedStore}
+            canRotate={selectedStorePermissions.canRotateStoreKey}
+            isPaused={selectedStoreIsPaused}
+          />
 
-      {/* Shared Access / Store Members (Re-auth Gated) */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+          {/* API Credential (সংযুক্ত অ্যাপের জন্য) — Worker v5.1 backed (লকড কার্ড) */}
+          <StoreApiCredentialCard
+            storeId={selectedStore.id}
+            canEdit={selectedStorePermissions.canEditSettings}
+            isPaused={selectedStoreIsPaused}
+          />
+        </div>
+      )}
+
+      {/* ট্যাব ৪: টিম */}
+      {activeTab === 'team' && (
+        <div
+          data-testid="store-settings-panel-team"
+          className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4"
+        >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
@@ -606,7 +689,8 @@ export const StoreSettingsView: React.FC = () => {
             ))}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Simple Inline Confirmation Dialog for Member Removal */}
       {pendingConfirm && (

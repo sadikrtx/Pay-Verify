@@ -19,6 +19,7 @@ import {
   Lock,
   LogOut,
   Megaphone,
+  MessageSquare,
   MessageSquarePlus,
   Receipt,
   Save,
@@ -66,6 +67,7 @@ import type {
 import { SuperAdminPlansTab } from './SuperAdminPlansTab';
 import { SuperAdminChangelogTab } from './SuperAdminChangelogTab';
 import { SuperAdminLandingTab } from './SuperAdminLandingTab';
+import { SuperAdminChatWidgetCard } from './SuperAdminChatWidgetCard';
 import { SuperAdminAppUpdatesTab } from './SuperAdminAppUpdatesTab';
 import { SuperAdminPlatformStoreTab } from './SuperAdminPlatformStoreTab';
 import { SuperAdminStaffTab } from './SuperAdminStaffTab';
@@ -85,7 +87,7 @@ import { HostedPaymentPage } from './HostedPaymentPage';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { PaymentLogo } from './PaymentLogo';
 
-export type AdminTab = AdminSectionTabId;
+export type AdminTab = AdminSectionTabId | 'chat_widget';
 
 const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'summary',
@@ -96,6 +98,7 @@ const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
   'merchant_notes',
   'staff',
   'landing',
+  'chat_widget',
   'notifications',
   'stores',
   'changelog',
@@ -128,6 +131,7 @@ const ADMIN_TAB_ICONS: Record<AdminTab, React.ComponentType<{ className?: string
   payments: Receipt,
   staff: UserCog,
   landing: Megaphone,
+  chat_widget: MessageSquare,
   notifications: Bell,
   stores: Store,
   app_updates: Smartphone,
@@ -140,6 +144,9 @@ export function isAdminTabPermitted(
   isSuperAdmin: boolean,
   canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean
 ): boolean {
+  if (t === 'chat_widget') {
+    return checkAdminTabPermitted('landing', isSuperAdmin, canAdmin);
+  }
   return checkAdminTabPermitted(t, isSuperAdmin, canAdmin);
 }
 
@@ -171,12 +178,23 @@ export function buildAdminNavItems(params: {
     stores: counts.stores,
     changelog: counts.changelog,
   };
-  return getPermittedAdminSections(isSuperAdmin, canAdmin).map((sec) => ({
-    id: sec.tabId,
-    label: sec.labelBn,
-    icon: ADMIN_TAB_ICONS[sec.tabId],
-    badge: badgeMap[sec.tabId],
-  }));
+  const items: AdminNavItemMeta[] = [];
+  for (const sec of getPermittedAdminSections(isSuperAdmin, canAdmin)) {
+    items.push({
+      id: sec.tabId,
+      label: sec.labelBn,
+      icon: ADMIN_TAB_ICONS[sec.tabId],
+      badge: badgeMap[sec.tabId],
+    });
+    if (sec.tabId === 'landing') {
+      items.push({
+        id: 'chat_widget',
+        label: 'চ্যাট উইজেট',
+        icon: ADMIN_TAB_ICONS.chat_widget,
+      });
+    }
+  }
+  return items;
 }
 
 interface SuperAdminViewProps {
@@ -1256,6 +1274,13 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       {/* TAB: ল্যান্ডিং পেজ ও ব্র্যান্ড (Permission-gated) */}
       {currentTabPermitted && tab === 'landing' && (
         <SuperAdminLandingTab onNavigateTab={(nextTab) => selectAdminTab(nextTab)} />
+      )}
+
+      {/* TAB: চ্যাট উইজেট (Permission-gated — ল্যান্ডিং পেজ ও ব্র্যান্ড থেকে আলাদা) */}
+      {currentTabPermitted && tab === 'chat_widget' && (
+        <div className="space-y-6" data-testid="super-admin-chat-widget-tab">
+          <SuperAdminChatWidgetCard />
+        </div>
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════

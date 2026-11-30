@@ -560,6 +560,7 @@ export const SuperAdminChatWidgetCard: React.FC = () => {
             <button
               type="button"
               disabled={saving}
+              data-testid="chat-widget-cancel-btn"
               onClick={() => {
                 resetDraftToSaved();
                 setIsEditingSection(false);

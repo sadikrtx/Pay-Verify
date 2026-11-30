@@ -17,7 +17,7 @@ import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { generateWebhookSecret } from '../lib/crypto';
 import { formatBanglaDateTime, parseTimestampMs } from '../lib/money';
-import { formatMaskedWebhookSecret } from '../lib/credentialFormat';
+import { formatStoreKeyCreatedAtLine, formatMaskedWebhookSecret } from '../lib/credentialFormat';
 import type { PayStoreDoc } from '../types/payment';
 
 export interface StoreWebhookCardProps {
@@ -69,7 +69,10 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
   const hasSavedSecret = Boolean(store.webhookSecretSet);
   const hasSavedWebhook = hasSavedUrl || hasSavedSecret;
 
-  const createdAtMs = store.webhookSecretCreatedAtMs ?? store.webhookUpdatedAtMs ?? null;
+  const createdAtLine = formatStoreKeyCreatedAtLine(
+    store.webhookSecretCreatedAtMs ?? store.webhookUpdatedAtMs ?? null,
+    formatBanglaDateTime
+  );
   const lastWebhook = store.lastWebhook;
   const lastWebhookMs = lastWebhook ? parseTimestampMs(lastWebhook.at) : null;
 
@@ -342,12 +345,14 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
             </div>
           </div>
 
-          <div
-            data-testid="webhook-created-at"
-            className="text-sm text-slate-700 pt-1 border-t border-slate-200/70"
-          >
-            তৈরি হয়েছে: {createdAtMs !== null ? formatBanglaDateTime(createdAtMs) : 'তারিখ পাওয়া যায়নি'}
-          </div>
+          {createdAtLine && (
+            <div
+              data-testid="webhook-created-at"
+              className="text-sm text-slate-700 pt-1 border-t border-slate-200/70"
+            >
+              {createdAtLine}
+            </div>
+          )}
         </div>
       )}
 
