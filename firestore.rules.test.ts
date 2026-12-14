@@ -229,4 +229,52 @@ test('firestore.rules isolates payUserSessions strictly to accountId == request.
   assert.match(sessionsBlock, /affectedKeys\(\)\.hasOnly\(\['status', 'revokedAt', 'lastActiveAt'\]\)/);
 });
 
+test('firestore.rules uses update-safe affectedKeys validators so legacy and Worker-managed fields never break client updates', () => {
+  assert.match(rules, /function isValidPayPlatformUpdate\(data, oldData\)/);
+  assert.match(rules, /function isValidPayPlanUpdate\(data, oldData\)/);
+  assert.match(rules, /function isValidPayAccountUpdate\(data, oldData\)/);
+  assert.match(rules, /function isValidPayStoreUpdate\(data, oldData\)/);
+  assert.match(rules, /function isValidPaySessionUpdate\(data, oldData\)/);
+  assert.match(rules, /function isValidPaySmsUpdate\(data, oldData\)/);
+  assert.match(rules, /function isValidPayActivityScrubUpdate\(data, oldData\)/);
 
+  // Legacy store_b87236c9bb6d092a6b9c normalization & webhook metadata fields
+  const storesBlock = rules.slice(
+    rules.indexOf('match /payStores/{storeId}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  assert.match(storesBlock, /storeId == 'store_b87236c9bb6d092a6b9c'/);
+  assert.match(storesBlock, /isValidPayStoreUpdate\(incoming\(\), existing\(\)\)/);
+  assert.match(storesBlock, /'webhookSecretTail'/);
+
+  // Method-agnostic checkout sessions & Worker-ingested SMS attribution
+  assert.match(rules, /data\.method == null \|\| data\.method == '' \|\| isValidWalletMethod\(data\.method\)/);
+  assert.match(rules, /'buyerEmail'/);
+  assert.match(rules, /'attributionReason'/);
+  assert.match(rules, /existing\(\)\.matchResult in \['unmatched', 'late'\]/);
+
+  // payDevices backfill allows null/empty accountId/storeId & Super Admin revoke works even on unattributed devices
+  const devicesBlock = rules.slice(
+    rules.indexOf('match /payDevices/{deviceId}'),
+    rules.indexOf('match /payActivity/{entryId}')
+  );
+  assert.match(devicesBlock, /existing\(\)\.accountId == null \|\| existing\(\)\.accountId == ''/);
+  assert.match(devicesBlock, /existing\(\)\.storeId == null \|\| existing\(\)\.storeId == ''/);
+  assert.match(devicesBlock, /isSuperAdmin\(\)[\s\S]*incoming\(\)\.active == false/);
+
+  // payAccounts allows Super Admin / merchants.delete staff to delete non-SuperAdmin accounts
+  const accountsBlock = rules.slice(
+    rules.indexOf('match /payAccounts/{accountId}'),
+    rules.indexOf('match /payStores/{storeId}')
+  );
+  assert.match(accountsBlock, /allow delete:[\s\S]*existing\(\)\.isSuperAdmin != true/);
+  assert.match(rules, /'activationSource'/);
+
+  // payActivity allows optional null accountId and Super Admin detail/note scrubbing only
+  const activityBlock = rules.slice(
+    rules.indexOf('match /payActivity/{entryId}'),
+    rules.indexOf('match /paySettings/{docId}')
+  );
+  assert.match(activityBlock, /isValidPayActivityScrubUpdate\(incoming\(\), existing\(\)\)/);
+  assert.match(activityBlock, /affectedKeys\(\)\.hasOnly\(\['detail', 'note'\]\)/);
+});

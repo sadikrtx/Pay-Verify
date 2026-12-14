@@ -241,6 +241,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPayPlatformUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return changed.hasOnly([
+          'workerBaseUrl', 'migratedFromSettingsMain', 'migratedStoreId',
+          'trialPlanId', 'subscriptionStoreId', 'plansSeeded',
+          'brandLogoUrl', 'brandLogoDataUrl', 'supportWhatsApp', 'supportPhone',
+          'landing', 'chatWidget', 'updatedAt'
+        ])
+        && data.updatedAt is timestamp
+        && (!changed.hasAny(['workerBaseUrl']) || (data.workerBaseUrl is string && data.workerBaseUrl.size() <= 256))
+        && (!changed.hasAny(['migratedFromSettingsMain']) || data.migratedFromSettingsMain is bool)
+        && (!changed.hasAny(['migratedStoreId']) || data.migratedStoreId == null || (data.migratedStoreId is string && data.migratedStoreId.size() <= 128))
+        && (!changed.hasAny(['trialPlanId']) || data.trialPlanId == null || (data.trialPlanId is string && data.trialPlanId.size() <= 128))
+        && (!changed.hasAny(['subscriptionStoreId']) || data.subscriptionStoreId == null || (data.subscriptionStoreId is string && data.subscriptionStoreId.size() <= 128))
+        && (!changed.hasAny(['plansSeeded']) || data.plansSeeded is bool)
+        && (!changed.hasAny(['brandLogoUrl']) || data.brandLogoUrl == null || (data.brandLogoUrl is string && data.brandLogoUrl.size() <= 512))
+        && (!changed.hasAny(['brandLogoDataUrl']) || data.brandLogoDataUrl == null || (data.brandLogoDataUrl is string && data.brandLogoDataUrl.size() <= 65000))
+        && (!changed.hasAny(['supportWhatsApp']) || data.supportWhatsApp == null || (data.supportWhatsApp is string && data.supportWhatsApp.size() <= 32))
+        && (!changed.hasAny(['supportPhone']) || data.supportPhone == null || (data.supportPhone is string && data.supportPhone.size() <= 32))
+        && (!changed.hasAny(['landing']) || isValidLandingConfig(data.landing))
+        && (!changed.hasAny(['chatWidget']) || isValidChatWidgetConfig(data.chatWidget));
+    }
+
     function isValidPayDirectory(data) {
       return data.keys().hasAll(['accountId', 'displayName'])
         && data.keys().hasOnly(['accountId', 'displayName'])
@@ -271,8 +294,25 @@ service cloud.firestore {
         && data.highlight is bool
         && data.archived is bool
         && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
-        && data.createdAt is timestamp
-        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
+        && (data.createdAt is timestamp || data.createdAt is int)
+        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt == null || data.updatedAt is timestamp || data.updatedAt is int);
+    }
+
+    function isValidPayPlanUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return (!changed.hasAny(['name']) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 80))
+        && (!changed.hasAny(['priceMonthly']) || data.priceMonthly == null || (data.priceMonthly is int && data.priceMonthly >= 0 && data.priceMonthly <= 100000000))
+        && (!changed.hasAny(['priceYearly']) || data.priceYearly == null || (data.priceYearly is int && data.priceYearly >= 0 && data.priceYearly <= 1000000000))
+        && (!changed.hasAny(['storeLimit']) || (data.storeLimit is int && data.storeLimit >= 0 && data.storeLimit <= 10000))
+        && (!changed.hasAny(['dailySessionCap']) || (data.dailySessionCap is int && data.dailySessionCap >= 0 && data.dailySessionCap <= 1000000))
+        && (!changed.hasAny(['deviceLimit']) || (data.deviceLimit is int && data.deviceLimit >= 0 && data.deviceLimit <= 1000))
+        && (!changed.hasAny(['features']) || isValidPlanFeatures(data.features))
+        && (!changed.hasAny(['customPerks']) || isBoundedPerksList(data.customPerks))
+        && (!changed.hasAny(['visibleOnMarketing']) || data.visibleOnMarketing is bool)
+        && (!changed.hasAny(['highlight']) || data.highlight is bool)
+        && (!changed.hasAny(['archived']) || data.archived is bool)
+        && (!changed.hasAny(['sortOrder']) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000))
+        && (!changed.hasAny(['updatedAt']) || data.updatedAt is timestamp);
     }
 
     function isValidPayAddon(data) {
@@ -335,7 +375,8 @@ service cloud.firestore {
           'email', 'displayName', 'isSuperAdmin', 'planStatus',
           'planTier', 'planId', 'trialEndsAt', 'paidUntil',
           'dailySessionCap', 'dailySessionCapOverride', 'storeLimitOverride',
-          'ownedAddons', 'lastChangelogReadAt', 'tokensRevokedAt',
+          'ownedAddons', 'activationSource', 'purchaseId', 'createdByAdminUid',
+          'appDownloadedAt', 'lastChangelogReadAt', 'tokensRevokedAt',
           'createdAt', 'updatedAt'
         ])
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
@@ -350,10 +391,32 @@ service cloud.firestore {
         && (!data.keys().hasAny(['dailySessionCapOverride']) || data.dailySessionCapOverride == null || (data.dailySessionCapOverride is int && data.dailySessionCapOverride >= 1 && data.dailySessionCapOverride <= 1000000))
         && (!data.keys().hasAny(['storeLimitOverride']) || data.storeLimitOverride == null || (data.storeLimitOverride is int && data.storeLimitOverride >= 1 && data.storeLimitOverride <= 10000))
         && (!data.keys().hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(data.ownedAddons))
+        && (!data.keys().hasAny(['activationSource']) || data.activationSource == null || data.activationSource in ['purchase_claim', 'admin_created', 'self_registered'])
+        && (!data.keys().hasAny(['purchaseId']) || data.purchaseId == null || (data.purchaseId is string && data.purchaseId.size() <= 128))
+        && (!data.keys().hasAny(['createdByAdminUid']) || data.createdByAdminUid == null || (data.createdByAdminUid is string && data.createdByAdminUid.size() <= 128))
+        && (!data.keys().hasAny(['appDownloadedAt']) || data.appDownloadedAt == null || data.appDownloadedAt is timestamp || data.appDownloadedAt is int)
         && (!data.keys().hasAny(['lastChangelogReadAt']) || data.lastChangelogReadAt == null || data.lastChangelogReadAt is timestamp || data.lastChangelogReadAt is int)
         && (!data.keys().hasAny(['tokensRevokedAt']) || data.tokensRevokedAt == null || data.tokensRevokedAt is timestamp || data.tokensRevokedAt is int)
-        && data.createdAt is timestamp
-        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
+        && (data.createdAt is timestamp || data.createdAt is int)
+        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp || data.updatedAt is int);
+    }
+
+    // Worker-activated accounts may hold Worker-managed metadata fields or integer epoch timestamps.
+    // Client updates strictly enforce affectedKeys().hasOnly(...) per role branch.
+    function isValidPayAccountUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return (!changed.hasAny(['displayName']) || (data.displayName is string && data.displayName.size() <= 80))
+        && (!changed.hasAny(['planStatus']) || data.planStatus in ['trial', 'active', 'suspended'])
+        && (!changed.hasAny(['planTier']) || data.planTier in ['basic', 'pro'])
+        && (!changed.hasAny(['planId']) || data.planId == null || (data.planId is string && data.planId.size() <= 128))
+        && (!changed.hasAny(['paidUntil']) || data.paidUntil == null || data.paidUntil is timestamp || data.paidUntil is int)
+        && (!changed.hasAny(['dailySessionCap']) || (data.dailySessionCap is int && data.dailySessionCap >= 0 && data.dailySessionCap <= 1000000))
+        && (!changed.hasAny(['dailySessionCapOverride']) || data.dailySessionCapOverride == null || (data.dailySessionCapOverride is int && data.dailySessionCapOverride >= 1 && data.dailySessionCapOverride <= 1000000))
+        && (!changed.hasAny(['storeLimitOverride']) || data.storeLimitOverride == null || (data.storeLimitOverride is int && data.storeLimitOverride >= 1 && data.storeLimitOverride <= 10000))
+        && (!changed.hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(data.ownedAddons))
+        && (!changed.hasAny(['lastChangelogReadAt']) || data.lastChangelogReadAt == null || data.lastChangelogReadAt is timestamp || data.lastChangelogReadAt is int)
+        && (!changed.hasAny(['tokensRevokedAt']) || data.tokensRevokedAt == null || data.tokensRevokedAt is timestamp || data.tokensRevokedAt is int)
+        && (!changed.hasAny(['updatedAt']) || data.updatedAt is timestamp);
     }
 
     function isValidPayStore(data) {
@@ -388,13 +451,13 @@ service cloud.firestore {
         && data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120
         && isValidSha256(data.storeKeyHash)
         && (!data.keys().hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
-        && (!data.keys().hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp)
+        && (!data.keys().hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp || data.storeKeyCreatedAt is int)
         && data.webhookUrl is string && data.webhookUrl.size() <= 512
         && (!data.keys().hasAny(['webhookSecretHash']) || data.webhookSecretHash == '' || isValidSha256(data.webhookSecretHash))
         && data.webhookSecretSet is bool
         && (!data.keys().hasAny(['webhookSecretTail']) || data.webhookSecretTail == null || (data.webhookSecretTail is string && data.webhookSecretTail.size() <= 8))
-        && (!data.keys().hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp)
-        && (!data.keys().hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp)
+        && (!data.keys().hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp || data.webhookSecretCreatedAt is int)
+        && (!data.keys().hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp || data.webhookUpdatedAt is int)
         && (!data.keys().hasAny(['lastWebhook']) || data.lastWebhook == null || data.lastWebhook is map)
         && (!data.keys().hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!data.keys().hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
@@ -407,7 +470,44 @@ service cloud.firestore {
         && (!data.keys().hasAny(['status']) || data.status in ['active', 'inactive', 'suspended'])
         && (!data.keys().hasAny(['suspended']) || data.suspended is bool)
         && (!data.keys().hasAny(['suspended']) || data.suspended != true || (!data.keys().hasAny(['status']) || data.status == 'suspended'))
-        && data.createdAt is timestamp
+        && (data.createdAt is timestamp || data.createdAt is int)
+        && (data.updatedAt is timestamp || data.updatedAt is int);
+    }
+
+    // Validates every client-modified field on payStores without breaking on untouched legacy
+    // or Worker-written fields (e.g. legacy storeKeyHash format, omitted 'upay', null optionals,
+    // integer timestamps, or Worker apiCredential metadata).
+    function isValidPayStoreUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return (!changed.hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
+        && (!changed.hasAny(['name']) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 80))
+        && (!changed.hasAny(['nameEn']) || (data.nameEn is string && data.nameEn.size() <= 80))
+        && (!changed.hasAny(['type']) || data.type in ['own', 'customer', 'platform'])
+        && (!changed.hasAny(['numbers']) || isValidNumbersMap(data.numbers))
+        && (!changed.hasAny(['numberEnabled']) || isValidNumberEnabledMap(data.numberEnabled))
+        && (!changed.hasAny(['paymentAccounts']) || isValidPaymentAccountsMap(data.paymentAccounts))
+        && (!changed.hasAny(['uniquePaisa']) || data.uniquePaisa is bool)
+        && (!changed.hasAny(['sessionMinutes']) || (data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120))
+        && (!changed.hasAny(['storeKeyHash']) || isValidSha256(data.storeKeyHash))
+        && (!changed.hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
+        && (!changed.hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp)
+        && (!changed.hasAny(['webhookUrl']) || (data.webhookUrl is string && data.webhookUrl.size() <= 512))
+        && (!changed.hasAny(['webhookSecretHash']) || data.webhookSecretHash == '' || isValidSha256(data.webhookSecretHash))
+        && (!changed.hasAny(['webhookSecretSet']) || data.webhookSecretSet is bool)
+        && (!changed.hasAny(['webhookSecretTail']) || data.webhookSecretTail == null || (data.webhookSecretTail is string && data.webhookSecretTail.size() <= 8))
+        && (!changed.hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp)
+        && (!changed.hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp)
+        && (!changed.hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
+        && (!changed.hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
+        && (!changed.hasAny(['websiteUrl']) || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
+        && (!changed.hasAny(['accentColor']) || (data.accentColor is string && data.accentColor.size() <= 16))
+        && (!changed.hasAny(['memberRoles']) || (data.memberRoles is map && data.memberRoles.size() <= 25))
+        && (!changed.hasAny(['memberEmails']) || (data.memberEmails is map && data.memberEmails.size() <= 25))
+        && (!changed.hasAny(['memberUids']) || isBoundedUidList(data.memberUids))
+        && (!changed.hasAny(['liveConfirmedManually']) || data.liveConfirmedManually is bool)
+        && (!changed.hasAny(['status']) || data.status in ['active', 'inactive', 'suspended'])
+        && (!changed.hasAny(['suspended']) || data.suspended is bool)
+        && (!(changed.hasAny(['status', 'suspended']) && data.keys().hasAny(['suspended']) && data.suspended == true) || !data.keys().hasAny(['status']) || data.status == 'suspended')
         && data.updatedAt is timestamp;
     }
 
@@ -426,7 +526,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['actorName']) || data.actorName == null || (data.actorName is string && data.actorName.size() <= 80))
         && (!data.keys().hasAny(['actorRoleId']) || data.actorRoleId == null || (data.actorRoleId is string && data.actorRoleId.size() <= 128))
         && (!data.keys().hasAny(['actorRoleName']) || data.actorRoleName == null || (data.actorRoleName is string && data.actorRoleName.size() <= 80))
-        && (!data.keys().hasAny(['accountId']) || (data.accountId is string && data.accountId.size() <= 128))
+        && (!data.keys().hasAny(['accountId']) || data.accountId == null || (data.accountId is string && data.accountId.size() <= 128))
         && (!data.keys().hasAny(['type']) || (data.type is string && data.type.size() <= 48))
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 64
         && data.targetType in [
@@ -440,6 +540,13 @@ service cloud.firestore {
         && (!data.keys().hasAny(['deviceInfo']) || data.deviceInfo == null || (data.deviceInfo is string && data.deviceInfo.size() <= 200))
         && (!data.keys().hasAny(['deviceFingerprint']) || data.deviceFingerprint == null || (data.deviceFingerprint is string && data.deviceFingerprint.size() <= 64))
         && data.createdAt is timestamp;
+    }
+
+    function isValidPayActivityScrubUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return changed.hasOnly(['detail', 'note'])
+        && data.detail is string && data.detail.size() <= 400
+        && data.note is string && data.note.size() >= 1 && data.note.size() <= 300;
     }
 
     function isValidAreaCrudRule(r) {
@@ -504,7 +611,7 @@ service cloud.firestore {
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && data.phone is string && data.phone.size() <= 24
+        && data.phone is string && data.phone.size() <= 32
         && data.roleId is string && data.roleId.size() >= 1 && data.roleId.size() <= 128
         && data.roleName is string && data.roleName.size() >= 1 && data.roleName.size() <= 80
         && data.hasCustomOverride is bool
@@ -529,7 +636,7 @@ service cloud.firestore {
         ])
         && data.merchantAccountId is string && data.merchantAccountId.size() >= 1 && data.merchantAccountId.size() <= 128
         && (!data.keys().hasAny(['merchantEmail']) || data.merchantEmail == null || (data.merchantEmail is string && data.merchantEmail.size() <= 160))
-        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1200
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
         && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
         && (!data.keys().hasAny(['authorEmail']) || data.authorEmail == null || (data.authorEmail is string && data.authorEmail.size() <= 160))
@@ -551,26 +658,27 @@ service cloud.firestore {
         ])
         && data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40
         && data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 100000000
-        && data.apkUrl is string && data.apkUrl.size() >= 1 && data.apkUrl.size() <= 1024
+        && data.apkUrl is string && data.apkUrl.size() >= 1 && data.apkUrl.size() <= 2000
         && (!data.keys().hasAny(['storagePath']) || data.storagePath == null || (data.storagePath is string && data.storagePath.size() <= 512))
         && data.fileSize is int && data.fileSize >= 0 && data.fileSize <= 1000000000
-        && data.releaseNotes is string && data.releaseNotes.size() <= 2000
+        && data.releaseNotes is string && data.releaseNotes.size() <= 4000
         && data.mandatory is bool
         && data.published is bool
         && (!data.keys().hasAny(['publishedAt']) || data.publishedAt == null || data.publishedAt is timestamp || data.publishedAt is int)
         && data.downloadCount is int && data.downloadCount >= 0 && data.downloadCount <= 1000000000
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && (data.createdAt is timestamp || data.createdAt is int)
+        && (data.updatedAt is timestamp || data.updatedAt is int);
     }
 
     function isValidPaySession(data) {
       return data.keys().hasAll([
-          'orderId', 'method', 'number', 'amountPaisa', 'payablePaisa',
+          'orderId', 'amountPaisa', 'payablePaisa',
           'status', 'createdAt', 'expiresAt', 'source'
         ])
         && data.keys().hasOnly([
-          'accountId', 'storeId', 'orderId', 'method', 'number', 'amountPaisa', 'payablePaisa',
-          'status', 'trxId', 'sender', 'createdAt', 'expiresAt', 'paidAt',
+          'accountId', 'storeId', 'orderId', 'method', 'paymentMethod', 'number', 'receiverNumber',
+          'amountPaisa', 'payablePaisa', 'buyerEmail', 'status', 'trxId', 'sender',
+          'createdAt', 'expiresAt', 'paidAt', 'updatedAt', 'selectedMethodAt',
           'source', 'manual', 'manualNote', 'successUrl', 'failUrl', 'memberUids', 'ownerUid',
           'isTest', 'testType', 'testResult', 'failureReason', 'expectedAmountPaisa',
           'receivedAmountPaisa', 'simulated', 'webhookFired',
@@ -580,10 +688,11 @@ service cloud.firestore {
         && (!data.keys().hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
         && (!data.keys().hasAny(['storeId']) || (data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 128))
         && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 64
-        && isValidWalletMethod(data.method)
-        && data.number is string && data.number.size() <= 16
+        && (!data.keys().hasAny(['method']) || data.method == null || data.method == '' || isValidWalletMethod(data.method))
+        && (!data.keys().hasAny(['number']) || data.number == null || (data.number is string && data.number.size() <= 16))
         && data.amountPaisa is int && data.amountPaisa >= 100 && data.amountPaisa <= 100000000
         && data.payablePaisa is int && data.payablePaisa >= 100 && data.payablePaisa <= 100000099
+        && (!data.keys().hasAny(['buyerEmail']) || data.buyerEmail == null || (data.buyerEmail is string && data.buyerEmail.size() <= 160))
         && data.status in ['waiting', 'paid', 'expired', 'cancelled', 'failed']
         && (!data.keys().hasAny(['trxId']) || data.trxId == null || (data.trxId is string && data.trxId.size() <= 64))
         && (!data.keys().hasAny(['sender']) || data.sender == null || (data.sender is string && data.sender.size() <= 32))
@@ -614,6 +723,30 @@ service cloud.firestore {
         && (!data.keys().hasAny(['couponCode']) || data.couponCode == null || (data.couponCode is string && data.couponCode.size() <= 32));
     }
 
+    // Worker-created paySessions (including method-agnostic checkouts with buyerEmail / metadata)
+    // may hold extra Worker-managed keys. Client updates strictly allowlist affectedKeys().
+    function isValidPaySessionUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return (!changed.hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
+        && (!changed.hasAny(['storeId']) || (data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 128))
+        && (!changed.hasAny(['status']) || data.status in ['waiting', 'paid', 'expired', 'cancelled', 'failed'])
+        && (!changed.hasAny(['trxId']) || data.trxId == null || (data.trxId is string && data.trxId.size() <= 64))
+        && (!changed.hasAny(['sender']) || data.sender == null || (data.sender is string && data.sender.size() <= 32))
+        && (!changed.hasAny(['paidAt']) || data.paidAt == null || data.paidAt is timestamp || data.paidAt is int)
+        && (!changed.hasAny(['source']) || data.source in ['kenax', 'manual'])
+        && (!changed.hasAny(['manual']) || data.manual is bool)
+        && (!changed.hasAny(['manualNote']) || (data.manualNote is string && data.manualNote.size() <= 200))
+        && (!changed.hasAny(['memberUids']) || isBoundedUidList(data.memberUids))
+        && (!changed.hasAny(['testResult']) || data.testResult in ['pending', 'verified', 'verified_simulated', 'failed'])
+        && (!changed.hasAny(['failureReason']) || data.failureReason == null || (data.failureReason is string && data.failureReason.size() <= 300))
+        && (!changed.hasAny(['expectedAmountPaisa']) || data.expectedAmountPaisa == null || (data.expectedAmountPaisa is int && data.expectedAmountPaisa >= 0 && data.expectedAmountPaisa <= 100000099))
+        && (!changed.hasAny(['receivedAmountPaisa']) || data.receivedAmountPaisa == null || (data.receivedAmountPaisa is int && data.receivedAmountPaisa >= 0 && data.receivedAmountPaisa <= 100000099))
+        && (!changed.hasAny(['simulated']) || data.simulated is bool)
+        && (!changed.hasAny(['webhookFired']) || data.webhookFired is bool)
+        && (!changed.hasAny(['simulated']) || data.simulated == false || (data.keys().hasAny(['isTest']) && data.isTest == true))
+        && (!changed.hasAny(['testResult']) || data.testResult != 'verified_simulated' || (data.keys().hasAny(['isTest']) && data.isTest == true));
+    }
+
     function isValidPaySms(data) {
       return data.keys().hasAll([
           'method', 'amountPaisa', 'sender', 'trxId', 'smsTime',
@@ -621,8 +754,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'accountId', 'storeId', 'receiverNumber', 'receivingNumber', 'simNumber', 'toNumber',
+          'recipientNumber', 'receiver', 'walletNumber', 'simPhone', 'deviceNumber', 'to',
           'deviceId', 'simSlot', 'method', 'amountPaisa', 'sender', 'trxId', 'smsTime',
-          'receivedAt', 'raw', 'matchResult', 'matched', 'dismissed', 'sessionId', 'ownerUid', 'simulated'
+          'receivedAt', 'raw', 'matchResult', 'matched', 'dismissed', 'sessionId',
+          'ownerUid', 'simulated', 'attributionReason'
         ])
         && (!data.keys().hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
         && (!data.keys().hasAny(['storeId']) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
@@ -630,6 +765,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['receivingNumber']) || data.receivingNumber == null || (data.receivingNumber is string && data.receivingNumber.size() <= 32))
         && (!data.keys().hasAny(['simNumber']) || data.simNumber == null || (data.simNumber is string && data.simNumber.size() <= 32))
         && (!data.keys().hasAny(['toNumber']) || data.toNumber == null || (data.toNumber is string && data.toNumber.size() <= 32))
+        && (!data.keys().hasAny(['attributionReason']) || data.attributionReason == null || (data.attributionReason is string && data.attributionReason.size() <= 64))
         && (!data.keys().hasAny(['deviceId']) || data.deviceId == null || (data.deviceId is string && data.deviceId.size() <= 128))
         && (!data.keys().hasAny(['simSlot']) || data.simSlot == null || (data.simSlot is int && data.simSlot >= 0 && data.simSlot <= 8))
         && isValidWalletMethod(data.method)
@@ -645,6 +781,18 @@ service cloud.firestore {
         && (!data.keys().hasAny(['sessionId']) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 128))
         && (!data.keys().hasAny(['ownerUid']) || (data.ownerUid is string && data.ownerUid.size() <= 128))
         && (!data.keys().hasAny(['simulated']) || data.simulated is bool);
+    }
+
+    // Worker-ingested paySms documents carry attributionReason and receiver aliases.
+    // Client updates strictly allowlist affectedKeys() per match/dismiss/attribute branch.
+    function isValidPaySmsUpdate(data, oldData) {
+      let changed = data.diff(oldData).affectedKeys();
+      return (!changed.hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
+        && (!changed.hasAny(['storeId']) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!changed.hasAny(['matchResult']) || data.matchResult in ['matched', 'unmatched', 'duplicate_trxid', 'late'])
+        && (!changed.hasAny(['matched']) || data.matched is bool)
+        && (!changed.hasAny(['dismissed']) || data.dismissed is bool)
+        && (!changed.hasAny(['sessionId']) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 128));
     }
 
     function isValidPayDevice(data) {
@@ -674,7 +822,7 @@ service cloud.firestore {
       return data.keys().hasAll(['active'])
         && data.active is bool
         && (!data.keys().hasAny(['keyHash']) || isValidSha256(data.keyHash))
-        && (!data.keys().hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
+        && (!data.keys().hasAny(['accountId']) || data.accountId == null || (data.accountId is string && data.accountId.size() <= 128))
         && (!data.keys().hasAny(['storeId']) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128));
     }
 
@@ -710,7 +858,7 @@ service cloud.firestore {
         && isSuperAdmin()
         && incoming().updatedAt == request.time;
       allow update: if docId == 'config'
-        && isValidPayPlatform(incoming())
+        && isValidPayPlatformUpdate(incoming(), existing())
         && incoming().updatedAt == request.time
         && (
           isSuperAdmin() ||
@@ -759,9 +907,9 @@ service cloud.firestore {
         && (isSuperAdmin() || hasStaffRule('plans', 'create'))
         && incoming().createdAt == request.time;
       allow update: if isValidId(planId)
-        && isValidPayPlan(incoming())
+        && isValidPayPlanUpdate(incoming(), existing())
         && (isSuperAdmin() || hasStaffRule('plans', 'edit') || hasStaffRule('plans', 'delete'))
-        && incoming().createdAt == existing().createdAt
+        && (!existing().keys().hasAny(['createdAt']) || incoming().createdAt == existing().createdAt)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'priceMonthly', 'priceYearly', 'storeLimit', 'dailySessionCap',
           'deviceLimit', 'features', 'customPerks', 'visibleOnMarketing',
@@ -864,16 +1012,16 @@ service cloud.firestore {
             && incoming().isSuperAdmin == false
             && incoming().planStatus == 'trial'
             && incoming().planTier == 'basic'
-            && (!incoming().keys().hasAny(['planId']) || incoming().planId == null || (exists(/databases/$(database)/documents/payPlatform/config) && incoming().planId == get(/databases/$(database)/documents/payPlatform/config).data.trialPlanId))
+            && (!incoming().keys().hasAny(['planId']) || incoming().planId == null || (exists(/databases/$(database)/documents/payPlatform/config) ? incoming().planId == get(/databases/$(database)/documents/payPlatform/config).data.trialPlanId : incoming().planId == 'plan_standard'))
             && incoming().paidUntil == null
             && (!incoming().keys().hasAny(['storeLimitOverride']) || incoming().storeLimitOverride == null)
             && (!incoming().keys().hasAny(['dailySessionCapOverride']) || incoming().dailySessionCapOverride == null)
             && (!incoming().keys().hasAny(['ownedAddons']) || incoming().ownedAddons.size() == 0))
         );
       allow update: if isValidId(accountId)
-        && isValidPayAccount(incoming())
+        && isValidPayAccountUpdate(incoming(), existing())
         && isSignedIn()
-        && incoming().createdAt == existing().createdAt
+        && (!existing().keys().hasAny(['createdAt']) || incoming().createdAt == existing().createdAt)
         && incoming().email == existing().email
         && incoming().isSuperAdmin == existing().isSuperAdmin
         && (
@@ -888,14 +1036,18 @@ service cloud.firestore {
               'displayName', 'lastChangelogReadAt', 'tokensRevokedAt', 'updatedAt'
             ])) ||
           // Super Admin or Staff with merchants.edit can manage planId, planStatus, planTier, paidUntil, overrides, ownedAddons (NEVER on a Super Admin account by staff)
-          ((isSuperAdmin() || (hasStaffRule('merchants', 'edit') && existing().isSuperAdmin == false))
+          ((isSuperAdmin() || (hasStaffRule('merchants', 'edit') && existing().isSuperAdmin != true))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'planId', 'planStatus', 'planTier', 'paidUntil',
               'dailySessionCap', 'dailySessionCapOverride', 'storeLimitOverride',
               'ownedAddons', 'updatedAt'
             ]))
         );
-      allow delete: if false;
+      allow delete: if isValidId(accountId)
+        && isSignedIn()
+        && (isSuperAdmin() || hasStaffRule('merchants', 'delete'))
+        && existing().isSuperAdmin != true
+        && accountId != request.auth.uid;
     }
 
     match /payStores/{storeId} {
@@ -930,9 +1082,9 @@ service cloud.firestore {
             && incoming().type == 'platform')
         );
       allow update: if isValidId(storeId)
-        && isValidPayStore(incoming())
+        && isValidPayStoreUpdate(incoming(), existing())
         && isSignedIn()
-        && incoming().createdAt == existing().createdAt
+        && (!existing().keys().hasAny(['createdAt']) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
           storeId == 'store_platform_subscription'
@@ -944,6 +1096,19 @@ service cloud.firestore {
         )
         && (
           (storeId == 'store_platform_subscription' && isSuperAdmin()) ||
+          // Legacy subscription store normalization by Super Admin (allows migrating type/accountId from 'platform' -> 'customer')
+          (storeId == 'store_b87236c9bb6d092a6b9c'
+            && isSuperAdmin()
+            && incoming().type in ['customer', 'own']
+            && (!incoming().keys().hasAny(['accountId']) || incoming().accountId == existing().accountId || existing().accountId == 'platform')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'accountId', 'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
+              'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+              'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+              'liveConfirmedManually', 'updatedAt'
+            ])) ||
           (storeId != 'store_platform_subscription'
             && (isSuperAdmin() || hasStaffRule('stores', 'edit') || hasStaffRule('merchants', 'edit'))
             && incoming().accountId == existing().accountId
@@ -957,7 +1122,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
-              'webhookSecretSet', 'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor',
+              'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
           (storeId != 'store_platform_subscription'
@@ -965,11 +1131,11 @@ service cloud.firestore {
             && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
             && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
             && incoming().accountId == existing().accountId
-            && incoming().type == existing().type
+            && (incoming().type == existing().type || (storeId == 'store_b87236c9bb6d092a6b9c' && existing().type == 'platform' && incoming().type == 'customer'))
             && (!incoming().keys().hasAny(['suspended']) || incoming().suspended == false)
             && (!incoming().keys().hasAny(['status']) || incoming().status in ['active', 'inactive'])
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'name', 'nameEn', 'type', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
@@ -982,7 +1148,7 @@ service cloud.firestore {
             && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
             && incoming().accountId == existing().accountId
             && incoming().type == existing().type
-            && incoming().storeKeyHash == existing().storeKeyHash
+            && (!existing().keys().hasAny(['storeKeyHash']) || incoming().storeKeyHash == existing().storeKeyHash)
             && (!incoming().keys().hasAny(['suspended']) || incoming().suspended == existing().suspended)
             && (!incoming().keys().hasAny(['status']) || (existing().keys().hasAny(['status']) && incoming().status == existing().status))
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1037,20 +1203,37 @@ service cloud.firestore {
         )
         && incoming().accountId == get(/databases/$(database)/documents/payStores/$(incoming().storeId)).data.accountId;
       allow update: if isValidId(sessionId)
-        && isValidPaySession(incoming())
+        && isValidPaySessionUpdate(incoming(), existing())
         && isSignedIn()
         && (
-          isSuperAdmin() ||
-          hasStaffRule('payments', 'edit') ||
-          (
-            existing().keys().hasAny(['storeId'])
-            && isValidId(existing().storeId)
-            && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
-            && (
-              existing().accountId == request.auth.uid
-              || storeMemberRole(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data) in ['co-owner', 'manager']
+          ((isSuperAdmin() || hasStaffRule('payments', 'edit'))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'source', 'manual', 'manualNote', 'trxId', 'sender',
+              'paidAt', 'accountId', 'storeId', 'memberUids',
+              'testResult', 'failureReason', 'expectedAmountPaisa', 'receivedAmountPaisa',
+              'simulated', 'webhookFired'
+            ])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['simulated'])
+              || incoming().simulated == false
+              || (existing().keys().hasAny(['isTest']) && existing().isTest == true && incoming().webhookFired == false))) ||
+          ((
+              (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
+              (existing().keys().hasAny(['storeId'])
+                && isValidId(existing().storeId)
+                && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
+                && (
+                  get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.accountId == request.auth.uid
+                  || storeMemberRole(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data) in ['co-owner', 'manager']
+                ))
             )
-          )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'source', 'manual', 'manualNote', 'trxId', 'sender',
+              'paidAt', 'memberUids', 'testResult', 'failureReason',
+              'expectedAmountPaisa', 'receivedAmountPaisa', 'simulated', 'webhookFired'
+            ])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['simulated'])
+              || incoming().simulated == false
+              || (existing().keys().hasAny(['isTest']) && existing().isTest == true && incoming().webhookFired == false)))
         );
       allow delete: if isValidId(sessionId) && (isSuperAdmin() || hasStaffRule('payments', 'delete'));
     }
@@ -1084,11 +1267,11 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/paySessions/$(incoming().sessionId)).data.isTest == true
         && get(/databases/$(database)/documents/paySessions/$(incoming().sessionId)).data.accountId == request.auth.uid;
       allow update: if isValidId(smsId)
-        && isValidPaySms(incoming())
+        && isValidPaySmsUpdate(incoming(), existing())
         && isSignedIn()
         && (
           (isSuperAdmin()
-            && !existing().keys().hasAny(['accountId'])
+            && (!existing().keys().hasAny(['accountId']) || existing().accountId == null || existing().accountId == '')
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountId'])) ||
           ((existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid)
             && incoming().accountId == existing().accountId
@@ -1100,7 +1283,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['storeId'])) ||
           ((existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid)
             && incoming().accountId == existing().accountId
-            && (existing().matchResult == 'unmatched' || existing().matched == false)
+            && (existing().matchResult in ['unmatched', 'late'] || !existing().keys().hasAny(['matched']) || existing().matched == false)
             && incoming().matchResult == 'matched'
             && incoming().matched == true
             && incoming().sessionId is string && incoming().sessionId.size() >= 1
@@ -1119,7 +1302,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed'])) ||
           ((isSuperAdmin() || hasStaffRule('payments', 'edit'))
             && isPlatformOwnedSmsData(existing())
-            && (existing().matchResult == 'unmatched' || existing().matched == false)
+            && (existing().matchResult in ['unmatched', 'late'] || !existing().keys().hasAny(['matched']) || existing().matched == false)
             && incoming().matchResult == 'matched'
             && incoming().matched == true
             && incoming().sessionId is string && incoming().sessionId.size() >= 1
@@ -1160,9 +1343,19 @@ service cloud.firestore {
         && isValidPayDeviceUpdate(incoming())
         && (
           (isSuperAdmin()
-            && (!existing().keys().hasAny(['accountId']) || !existing().keys().hasAny(['storeId']))
+            && (
+              !existing().keys().hasAny(['accountId']) || existing().accountId == null || existing().accountId == '' ||
+              !existing().keys().hasAny(['storeId']) || existing().storeId == null || existing().storeId == ''
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'storeId'])
-            && (!existing().keys().hasAny(['accountId']) || incoming().accountId == existing().accountId)) ||
+            && incoming().accountId is string && incoming().accountId.size() >= 1 && incoming().accountId.size() <= 128
+            && (!existing().keys().hasAny(['accountId']) || existing().accountId == null || existing().accountId == '' || incoming().accountId == existing().accountId)) ||
+          (isSuperAdmin()
+            && incoming().active == false
+            && (
+              (incoming().diff(existing()).affectedKeys().hasOnly(['active', 'keyHash']) && incoming().keys().hasAll(['keyHash'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['active'])
+            )) ||
           (existing().keys().hasAny(['accountId'])
             && existing().accountId == request.auth.uid
             && incoming().accountId == existing().accountId
@@ -1227,7 +1420,7 @@ service cloud.firestore {
       // Prompt 63: Allow Super Admin to scrub pre-existing raw secrets / bare internal IDs
       // ONLY in `detail` and `note`, keeping all audit identity & timestamp fields immutable.
       allow update: if isValidId(entryId)
-        && isValidPayActivity(incoming())
+        && isValidPayActivityScrubUpdate(incoming(), existing())
         && isSignedIn()
         && isSuperAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly(['detail', 'note'])

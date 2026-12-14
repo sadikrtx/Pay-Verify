@@ -2135,11 +2135,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             }
 
-            if (legacyMerchantSubSnap.exists() && legacyRaw && legacyRaw.type !== 'customer') {
-              await updateDoc(doc(activeDb, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID), {
+            if (
+              legacyMerchantSubSnap.exists() &&
+              legacyRaw &&
+              (legacyRaw.type !== 'customer' ||
+                legacyRaw.accountId === PLATFORM_STORE_ACCOUNT_ID ||
+                !legacyRaw.accountId)
+            ) {
+              const legacyPatch: Record<string, unknown> = {
                 type: 'customer',
                 updatedAt: serverTimestamp(),
-              });
+              };
+              if (legacyRaw.accountId === PLATFORM_STORE_ACCOUNT_ID || !legacyRaw.accountId) {
+                legacyPatch.accountId = uid;
+              }
+              await updateDoc(
+                doc(activeDb, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID),
+                legacyPatch
+              );
             }
 
             const rawSubId = platformCfgSnap.exists()
@@ -3525,7 +3538,22 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           lastActiveAt: serverTimestamp(),
         });
       } catch (err) {
-        reportFirestoreError(err, OperationType.UPDATE, `payUserSessions/${sessionId}`);
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        let alreadyRevokedOrMissing = false;
+        if (code === 'permission-denied' || code === 'not-found') {
+          try {
+            const snap = await getDoc(doc(targetDb, 'payUserSessions', sessionId));
+            alreadyRevokedOrMissing = !snap.exists() || snap.data()?.status === 'revoked';
+          } catch {
+            alreadyRevokedOrMissing = code === 'not-found';
+          }
+        }
+        if (!alreadyRevokedOrMissing) {
+          reportFirestoreError(err, OperationType.UPDATE, `payUserSessions/${sessionId}`);
+        }
       }
       if (isSelf) {
         const targetPortal = routePortalRef.current;
@@ -3558,8 +3586,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return others.length;
     }
     const targetDb = getDb();
+    const targets = others.slice(0, 100);
     const batch = writeBatch(targetDb);
-    for (const target of others.slice(0, 100)) {
+    for (const target of targets) {
       batch.update(doc(targetDb, 'payUserSessions', target.id), {
         status: 'revoked',
         revokedAt: serverTimestamp(),
@@ -3568,10 +3597,45 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     try {
       await batch.commit();
+      return targets.length;
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'permission-denied' || code === 'not-found') {
+        let revokedCount = 0;
+        for (const target of targets) {
+          try {
+            await updateDoc(doc(targetDb, 'payUserSessions', target.id), {
+              status: 'revoked',
+              revokedAt: serverTimestamp(),
+              lastActiveAt: serverTimestamp(),
+            });
+            revokedCount += 1;
+          } catch (singleErr) {
+            const singleCode =
+              typeof singleErr === 'object' && singleErr !== null && 'code' in singleErr
+                ? String((singleErr as { code?: unknown }).code || '')
+                : '';
+            if (singleCode === 'permission-denied' || singleCode === 'not-found') {
+              try {
+                const snap = await getDoc(doc(targetDb, 'payUserSessions', target.id));
+                if (!snap.exists() || snap.data()?.status === 'revoked') {
+                  continue;
+                }
+              } catch {
+                // Fall through to report if genuinely unreadable
+              }
+            }
+            reportFirestoreError(singleErr, OperationType.UPDATE, `payUserSessions/${target.id}`);
+          }
+        }
+        return revokedCount;
+      }
       reportFirestoreError(err, OperationType.UPDATE, 'payUserSessions(revoke_others)');
+      return 0;
     }
-    return others.length;
   }, [userSessions, currentBrowserSessionId, getDb, isAutoTest, reportFirestoreError]);
 
   const signOutAllSessions = useCallback(async () => {
@@ -3808,6 +3872,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           paymentAccounts: cleanedAccounts,
           numbers: syncedNumbers,
           numberEnabled: nextEnabled,
+          ...(storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
+          (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
+            ? {
+                type: 'customer',
+                ...(target.accountId === PLATFORM_STORE_ACCOUNT_ID
+                  ? { accountId: activeUser.uid }
+                  : {}),
+              }
+            : {}),
           ...(isPlatformSubStoreAdmin
             ? {
                 uniquePaisa: Boolean(target.uniquePaisa),
@@ -3981,6 +4054,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         await updateDoc(doc(getDb(), 'payStores', storeId), {
           ...patch,
+          ...(storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
+          (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
+            ? {
+                type: 'customer',
+                ...(target.accountId === PLATFORM_STORE_ACCOUNT_ID
+                  ? { accountId: activeUser.uid }
+                  : {}),
+              }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -4182,9 +4264,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         webhookSecret?: string;
       }
     ) => {
-      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      if (!activeUser) throw new Error('সাইন ইন করুন।');
       const isPlatformSubStoreAdmin = Boolean(
-        account.isSuperAdmin &&
+        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
           (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
             platformConfig.subscriptionStoreId === storeId)
       );
@@ -4194,7 +4276,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
         (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
-      const perms = getStorePermissions(target || null, account);
+      const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
       if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের Webhook পরিবর্তন করার অনুমতি আপনার নেই।');
       }
@@ -4222,6 +4304,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         patch.webhookSecretSet = true;
         patch.webhookSecretTail = newSecretTrimmed.slice(-4);
         patch.webhookSecretCreatedAt = serverTimestamp();
+      }
+      if (
+        storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
+        (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
+      ) {
+        patch.type = 'customer';
+        if (target.accountId === PLATFORM_STORE_ACCOUNT_ID) {
+          patch.accountId = activeUser.uid;
+        }
       }
 
       if (isAutoTest) {
@@ -4258,6 +4349,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       activeUser,
       account,
+      canAdmin,
       platformConfig.subscriptionStoreId,
       accessibleStores,
       allStores,
@@ -4596,7 +4688,25 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const markStoreLiveManually = useCallback(
     async (storeId: string) => {
-      if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isPlatformSubStoreAdmin = Boolean(
+        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
+      );
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+        throw new Error('এই স্টোরটি লাইভ হিসেবে চিহ্নিত করার অনুমতি আপনার নেই।');
+      }
+      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+        throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
+      }
+      if (target.liveConfirmedManually === true) {
+        return;
+      }
       if (isAutoTest) {
         const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
           s.id === storeId ? { ...s, liveConfirmedManually: true } : s;
@@ -4608,13 +4718,30 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         await updateDoc(doc(getDb(), 'payStores', storeId), {
           liveConfirmedManually: true,
+          ...(storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
+          (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
+            ? {
+                type: 'customer',
+                ...(target.accountId === PLATFORM_STORE_ACCOUNT_ID
+                  ? { accountId: activeUser.uid }
+                  : {}),
+              }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
-    [activeUser, account, isAutoTest]
+    [
+      activeUser,
+      account,
+      canAdmin,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      isAutoTest,
+    ]
   );
 
   const addStoreMember = useCallback(
@@ -6494,23 +6621,37 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const adminDeletePlan = useCallback(
     async (planId: string, note?: string) => {
       if (!canAdmin('plans', 'delete')) {
-        throw new Error('প্ল্যান মুছে ফেলার অনুমতি আপনার নেই।');
+        throw new Error('প্ল্যান আর্কাইভ বা সরানোর অনুমতি আপনার নেই।');
       }
       const actor = getAdminActorMeta();
       const target = plans.find((p) => p.id === planId);
       if (!target) throw new Error('প্ল্যানটি পাওয়া যায়নি।');
+      if (platformConfig.trialPlanId === planId) {
+        throw new Error('বর্তমানে এটি ডিফল্ট ট্রায়াল প্ল্যান হিসেবে সেট আছে — আগে অন্য ট্রায়াল প্ল্যান নির্বাচন করুন।');
+      }
       const actId = generateDocId('act');
-      const cleanNote = (note || `প্ল্যান মুছে ফেলা হয়েছে: ${target.name}`).trim().slice(0, 300);
-      const detail = `প্ল্যান মুছে ফেলা হয়েছে: ${target.name}`;
+      const cleanNote = (note || `প্ল্যান আর্কাইভ ও তালিকা থেকে সরানো হয়েছে: ${target.name}`)
+        .trim()
+        .slice(0, 300);
+      const detail = `প্ল্যান আর্কাইভ ও তালিকা থেকে সরানো হয়েছে: ${target.name}`;
+
+      const applyLocalArchive = () =>
+        setPlans((prev) =>
+          prev.map((p) =>
+            p.id === planId
+              ? { ...p, archived: true, visibleOnMarketing: false, highlight: false }
+              : p
+          )
+        );
 
       if (isAutoTest) {
-        setPlans((prev) => prev.filter((p) => p.id !== planId));
+        applyLocalArchive();
         setActivityLog((prev) => [
           {
             id: actId,
             ...actor,
             type: 'plan_change',
-            action: 'delete_plan',
+            action: 'archive_plan',
             targetType: 'plan',
             targetId: planId,
             detail,
@@ -6524,11 +6665,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         const batch = writeBatch(getDb());
-        batch.delete(doc(getDb(), 'payPlans', planId));
+        batch.update(doc(getDb(), 'payPlans', planId), {
+          archived: true,
+          visibleOnMarketing: false,
+          highlight: false,
+          updatedAt: serverTimestamp(),
+        });
         batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'plan_change',
-          action: 'delete_plan',
+          action: 'archive_plan',
           targetType: 'plan',
           targetId: planId,
           detail: detail.slice(0, 400),
@@ -6536,12 +6682,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: serverTimestamp(),
         });
         await batch.commit();
-        setPlans((prev) => prev.filter((p) => p.id !== planId));
+        applyLocalArchive();
       } catch (err) {
-        reportFirestoreError(err, OperationType.DELETE, `payPlans/${planId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payPlans/${planId}`);
       }
     },
-    [canAdmin, getAdminActorMeta, plans, isAutoTest]
+    [canAdmin, getAdminActorMeta, plans, platformConfig.trialPlanId, isAutoTest]
   );
 
   const adminSaveAddon = useCallback(
@@ -7555,21 +7701,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         const batch = writeBatch(getDb());
-        const payload = {
-          merchantAccountId: savedNote.merchantAccountId,
-          merchantEmail: savedNote.merchantEmail,
-          body: savedNote.body,
-          authorUid: savedNote.authorUid,
-          authorName: savedNote.authorName,
-          authorEmail: savedNote.authorEmail,
-          authorRoleName: savedNote.authorRoleName,
-          updatedAt: serverTimestamp(),
-        };
         if (isEdit) {
-          batch.update(doc(getDb(), 'merchantSupportNotes', id), payload);
+          batch.update(doc(getDb(), 'merchantSupportNotes', id), {
+            body: savedNote.body,
+            updatedAt: serverTimestamp(),
+          });
         } else {
           batch.set(doc(getDb(), 'merchantSupportNotes', id), {
-            ...payload,
+            merchantAccountId: savedNote.merchantAccountId,
+            merchantEmail: savedNote.merchantEmail,
+            body: savedNote.body,
+            authorUid: savedNote.authorUid,
+            authorName: savedNote.authorName,
+            authorEmail: savedNote.authorEmail,
+            authorRoleName: savedNote.authorRoleName,
+            updatedAt: serverTimestamp(),
             createdAt: serverTimestamp(),
           });
         }
@@ -7629,7 +7775,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         batch.delete(doc(getDb(), 'merchantSupportNotes', noteId));
         batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
-          accountId: target?.merchantAccountId || null,
+          ...(target?.merchantAccountId ? { accountId: target.merchantAccountId } : {}),
           type: 'admin_action',
           action: 'delete_merchant_note',
           targetType: 'merchant_note',
@@ -7769,8 +7915,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           action: 'staff_password_changed',
           targetType: 'staff',
           targetId: currentStaff.id,
-          detail,
-          note: detail,
+          detail: detail.slice(0, 400),
+          note: detail.slice(0, 300),
           createdAt: serverTimestamp(),
         });
         await batch.commit();

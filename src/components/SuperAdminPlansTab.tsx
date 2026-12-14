@@ -287,9 +287,9 @@ export const SuperAdminPlansTab: React.FC = () => {
     setError(null);
     try {
       await adminDeletePlan(plan.id);
-      flashNotice(`"${plan.name}" প্ল্যানটি মুছে ফেলা হয়েছে।`);
+      flashNotice(`"${plan.name}" প্ল্যানটি আর্কাইভ ও পাবলিক তালিকা থেকে সরানো হয়েছে।`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'প্ল্যান মুছে ফেলা যায়নি।');
+      setError(err instanceof Error ? err.message : 'প্ল্যান আর্কাইভ করা যায়নি।');
     }
   };
 
