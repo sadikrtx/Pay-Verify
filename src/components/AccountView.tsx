@@ -40,6 +40,7 @@ import {
 } from '../types/payment';
 import { PaymentLogo } from './PaymentLogo';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
+import { AccountAuthSecurityCard } from './AccountAuthSecurityCard';
 import { UserSessionsSecurityCard } from './UserSessionsSecurityCard';
 
 function todayIsoDate(): string {
@@ -519,6 +520,9 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Google Linking, Password & Email Transfer Security */}
+      <AccountAuthSecurityCard />
 
       {/* Login & Session Security */}
       <UserSessionsSecurityCard

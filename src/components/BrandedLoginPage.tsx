@@ -24,14 +24,18 @@ import {
 } from '../lib/workerClient';
 import { ADMIN_NO_PERMISSION_ERROR_BN } from '../lib/portalSession';
 import type { PayPlatformConfig } from '../types/payment';
+import type { PendingGoogleLinkChallenge } from '../lib/store';
 
 interface BrandedLoginPageProps {
   portal: 'buyer' | 'admin';
   platformConfig: PayPlatformConfig;
   prefilledEmail?: string;
   justCreatedAccount?: boolean;
+  pendingGoogleLink?: PendingGoogleLinkChallenge | null;
   onEmailSignIn: (email: string, password: string, portal: 'buyer' | 'admin') => Promise<void>;
   onGoogleSignIn: (portal: 'buyer' | 'admin') => Promise<void>;
+  onCompletePendingGoogleLink?: (password: string) => Promise<void>;
+  onCancelPendingGoogleLink?: () => void;
   onRecoveredPurchase?: (recovered: {
     purchaseId: string;
     claimToken: string;
@@ -78,17 +82,23 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
   platformConfig,
   prefilledEmail = '',
   justCreatedAccount = false,
+  pendingGoogleLink = null,
   onEmailSignIn,
   onGoogleSignIn,
+  onCompletePendingGoogleLink,
+  onCancelPendingGoogleLink,
   onRecoveredPurchase,
 }) => {
   const isAdminPortal = portal === 'admin';
   const [email, setEmail] = useState(prefilledEmail);
   const [password, setPassword] = useState('');
+  const [linkPassword, setLinkPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const activeGoogleLink =
+    pendingGoogleLink && pendingGoogleLink.portal === portal ? pendingGoogleLink : null;
 
   // Abandoned paid-purchase recovery state (buyer /login ONLY)
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -155,6 +165,21 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
     setBusy(true);
     try {
       await onGoogleSignIn(portal);
+    } catch (err) {
+      setError(mapLoginErrorBn(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCompleteGoogleLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCompletePendingGoogleLink) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await onCompletePendingGoogleLink(linkPassword);
+      setLinkPassword('');
     } catch (err) {
       setError(mapLoginErrorBn(err));
     } finally {
@@ -289,7 +314,84 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleEmailSubmit} className="space-y-4">
+          {activeGoogleLink && onCompletePendingGoogleLink ? (
+            <form
+              onSubmit={handleCompleteGoogleLink}
+              className="space-y-4 rounded-2xl border border-teal-200 bg-teal-50/50 p-4"
+              data-testid="google-link-password-form"
+            >
+              <div className="space-y-1">
+                <h2 className="text-sm font-bold text-[#0B3B36]">
+                  একই অ্যাকাউন্টে Google যুক্ত করুন
+                </h2>
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  <span className="font-mono font-semibold">{activeGoogleLink.email}</span> ইমেইলে আগে থেকে পাসওয়ার্ড অ্যাকাউন্ট রয়েছে। আপনার সব স্টোর, প্ল্যান ও API কী অক্ষুণ্ণ রেখে Google যুক্ত করতে একবার পাসওয়ার্ড নিশ্চিত করুন।
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="google-link-password"
+                  className="block text-xs font-bold text-[#0B3B36] mb-1.5"
+                >
+                  বর্তমান পাসওয়ার্ড
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="google-link-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={linkPassword}
+                    onChange={(e) => setLinkPassword(e.target.value)}
+                    placeholder="আপনার বর্তমান পাসওয়ার্ড দিন"
+                    className="w-full min-h-[46px] pl-10 pr-11 py-2.5 rounded-xl border border-[#DDD2BC] bg-white text-sm text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#4F6360] hover:bg-slate-100"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white font-bold text-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  {busy ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      লিংক হচ্ছে...
+                    </>
+                  ) : (
+                    'পাসওয়ার্ড দিয়ে Google যুক্ত করুন'
+                  )}
+                </button>
+                {onCancelPendingGoogleLink && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLinkPassword('');
+                      setError(null);
+                      onCancelPendingGoogleLink();
+                    }}
+                    className="min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm transition-colors"
+                  >
+                    বাতিল
+                  </button>
+                )}
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
             <div>
               <label
                 htmlFor="portal-login-email"
@@ -360,39 +462,44 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
               )}
             </button>
           </form>
+          )}
 
-          <div className="relative flex items-center justify-center py-1">
-            <span className="h-px bg-[#EFE7D6] flex-1" />
-            <span className="px-3 text-xs font-semibold text-[#647875]">অথবা</span>
-            <span className="h-px bg-[#EFE7D6] flex-1" />
-          </div>
+          {!activeGoogleLink && (
+            <>
+              <div className="relative flex items-center justify-center py-1">
+                <span className="h-px bg-[#EFE7D6] flex-1" />
+                <span className="px-3 text-xs font-semibold text-[#647875]">অথবা</span>
+                <span className="h-px bg-[#EFE7D6] flex-1" />
+              </div>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleGoogleClick()}
-            className="w-full min-h-[48px] px-4 py-3 rounded-2xl border border-[#DDD2BC] bg-white hover:bg-[#FFF9EC] text-[#142523] font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
-          >
-            <svg className="w-4.5 h-4.5" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-              />
-              <path
-                fill="#34A853"
-                d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-              />
-            </svg>
-            Google দিয়ে লগইন করুন
-          </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleGoogleClick()}
+                className="w-full min-h-[48px] px-4 py-3 rounded-2xl border border-[#DDD2BC] bg-white hover:bg-[#FFF9EC] text-[#142523] font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+              >
+                <svg className="w-4.5 h-4.5" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                  />
+                </svg>
+                Google দিয়ে লগইন করুন
+              </button>
+            </>
+          )}
         </div>
 
         {/* Abandoned Paid Purchase Recovery Entry Point — /login (buyer portal) ONLY */}

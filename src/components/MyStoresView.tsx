@@ -26,10 +26,11 @@ import {
   resolveMerchantStoreMenuControl,
   type StoreDeleteEligibilityResult,
 } from '../lib/storeSuspension';
+import { resolveStoreConnectionStatus } from '../lib/webhookConnection';
 import type { PayStoreDoc } from '../types/payment';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { StoreLogoUploader } from './StoreLogoUploader';
-import { StoreStatusPill } from './WalletBadge';
+import { StoreConnectionBadge, StoreStatusPill } from './WalletBadge';
 
 interface MyStoresViewProps {
   onOpenStoreSettings: (storeId: string) => void;
@@ -333,6 +334,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
             const isCopied = copiedStoreId === store.id;
             const isMenuOpen = openMenuStoreId === store.id;
             const isBusy = lifecycleBusyId === store.id;
+            const connectionStatus = resolveStoreConnectionStatus(store);
 
             return (
               <div
@@ -392,6 +394,13 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                               প্ল্যান লিমিটের বাইরে — পজ
                             </span>
                           )}
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+                          <StoreConnectionBadge
+                            status={connectionStatus}
+                            testId={`my-store-connection-badge-${store.id}`}
+                            compact
+                          />
                         </div>
                       </div>
                     </div>
@@ -630,16 +639,31 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                     </div>
                   </div>
 
-                  <div
-                    className="flex items-center justify-between gap-2 text-[11px] text-slate-600 pt-0.5"
-                    data-testid={`store-last-activity-${store.id}`}
-                  >
-                    <span className="text-slate-500">সর্বশেষ কার্যক্রম</span>
-                    <span className="font-medium text-slate-700 text-right">
-                      {cardMetrics.lastActivityMs
-                        ? formatBanglaDateTime(cardMetrics.lastActivityMs)
-                        : 'এখনো কোনো কার্যক্রম নেই'}
-                    </span>
+                  <div className="space-y-1 pt-0.5">
+                    <div
+                      className="flex items-center justify-between gap-2 text-[11px] text-slate-600"
+                      data-testid={`store-last-activity-${store.id}`}
+                    >
+                      <span className="text-slate-500">সর্বশেষ কার্যক্রম</span>
+                      <span className="font-medium text-slate-700 text-right">
+                        {cardMetrics.lastActivityMs
+                          ? formatBanglaDateTime(cardMetrics.lastActivityMs)
+                          : 'এখনো কোনো কার্যক্রম নেই'}
+                      </span>
+                    </div>
+                    {(connectionStatus.lastSuccessAtMs !== null || connectionStatus.failureCount > 0) && (
+                      <div
+                        className="flex items-center justify-between gap-2 text-[11px] text-slate-600"
+                        data-testid={`store-last-webhook-row-${store.id}`}
+                      >
+                        <span className="text-slate-500">সর্বশেষ সফল Webhook</span>
+                        <span className="font-medium text-slate-700 text-right">
+                          {connectionStatus.lastSuccessAtMs
+                            ? formatBanglaDateTime(connectionStatus.lastSuccessAtMs)
+                            : `ব্যর্থ: ${connectionStatus.failureCount.toLocaleString('bn-BD')} বার`}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 

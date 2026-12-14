@@ -318,6 +318,28 @@ export function mapAccount(id: string, d: DocumentData): PayAccountDoc {
     appDownloadedAtMs: parseTimestampMs(d.appDownloadedAt),
     lastChangelogReadAtMs: parseTimestampMs(d.lastChangelogReadAt),
     tokensRevokedAtMs: parseTimestampMs(d.tokensRevokedAt),
+    pendingEmailChange:
+      d.pendingEmailChange &&
+      typeof d.pendingEmailChange === 'object' &&
+      typeof (d.pendingEmailChange as Record<string, unknown>).newEmail === 'string'
+        ? {
+            newEmail: String((d.pendingEmailChange as Record<string, unknown>).newEmail || '')
+              .trim()
+              .toLowerCase(),
+            previousEmail: String(
+              (d.pendingEmailChange as Record<string, unknown>).previousEmail || d.email || ''
+            )
+              .trim()
+              .toLowerCase(),
+            requestedAtMs:
+              parseTimestampMs((d.pendingEmailChange as Record<string, unknown>).requestedAtMs) ??
+              parseTimestampMs((d.pendingEmailChange as Record<string, unknown>).requestedAt) ??
+              Date.now(),
+          }
+        : null,
+    mergedFromUids: Array.isArray(d.mergedFromUids)
+      ? d.mergedFromUids.map((x) => String(x || '').trim()).filter(Boolean)
+      : [],
     createdAtMs: createdMs,
   };
 }
@@ -407,6 +429,21 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
             };
           })()
         : null,
+    connectedWebsiteName:
+      typeof d.connectedWebsiteName === 'string' ? d.connectedWebsiteName.trim().slice(0, 80) : '',
+    lastWebhookSuccessAtMs:
+      parseTimestampMs(d.lastWebhookSuccessAt) ??
+      (d.lastWebhook && typeof d.lastWebhook === 'object' && (d.lastWebhook as LastWebhookInfo).ok
+        ? parseTimestampMs((d.lastWebhook as LastWebhookInfo).at)
+        : null),
+    webhookFailureCount:
+      typeof d.webhookFailureCount === 'number' && Number.isFinite(d.webhookFailureCount)
+        ? Math.max(0, Math.trunc(d.webhookFailureCount))
+        : d.lastWebhook &&
+            typeof d.lastWebhook === 'object' &&
+            (d.lastWebhook as LastWebhookInfo).ok === false
+          ? 1
+          : 0,
     logoUrl: String(d.logoUrl || ''),
     logoDataUrl: isValidLogoDataUrl(rawLogoDataUrl) ? rawLogoDataUrl : '',
     websiteUrl: validateStoreWebsiteUrl(typeof d.websiteUrl === 'string' ? d.websiteUrl : '').normalized,
@@ -526,6 +563,9 @@ export function buildPlatformSubscriptionStoreSeed(
     webhookSecretCreatedAtMs: mappedLegacy?.webhookSecretCreatedAtMs ?? null,
     webhookUpdatedAtMs: mappedLegacy?.webhookUpdatedAtMs ?? null,
     lastWebhook: mappedLegacy?.lastWebhook || null,
+    connectedWebsiteName: mappedLegacy?.connectedWebsiteName || '',
+    lastWebhookSuccessAtMs: mappedLegacy?.lastWebhookSuccessAtMs ?? null,
+    webhookFailureCount: mappedLegacy?.webhookFailureCount ?? 0,
     logoUrl: mappedLegacy?.logoUrl || '',
     logoDataUrl: mappedLegacy?.logoDataUrl || '',
     websiteUrl: mappedLegacy?.websiteUrl || '',

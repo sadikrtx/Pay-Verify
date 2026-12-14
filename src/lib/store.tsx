@@ -2,17 +2,25 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { deleteApp, initializeApp } from 'firebase/app';
 import {
   EmailAuthProvider,
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  fetchSignInMethodsForEmail,
   getAuth,
+  linkWithCredential,
+  linkWithPopup,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  reload,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  unlink,
   updatePassword,
   updateProfile,
+  verifyBeforeUpdateEmail,
+  type AuthCredential,
   type User,
 } from 'firebase/auth';
 import {
@@ -53,6 +61,17 @@ import {
   sha256Hex,
 } from './crypto';
 import { normalizeBdPhone } from './money';
+import {
+  mapFirebaseAuthLinkingErrorBn,
+  normalizeAuthEmail,
+  planDuplicateMerchantMerge,
+  resolveAuthProvidersSummary,
+  shouldAutoSyncVerifiedEmail,
+  validateEmailChangeInput,
+  validateGoogleLinkSameEmail,
+  validatePasswordUpdateInput,
+  validateUnlinkGoogle,
+} from './authLinking';
 import {
   applyNotificationReadState,
   buildAdminNotifications,
@@ -98,6 +117,7 @@ import {
   planCollectionBackfill,
   planLegacySettingsMigration,
 } from './migration';
+import { formatWebhookDestinationHostPath } from './credentialFormat';
 import {
   cacheWorkerConfigLocally,
   createStoreApiCredentialViaWorker,
@@ -109,6 +129,7 @@ import {
   resolvePublicWorkerBaseUrl,
   revokeStoreApiCredentialViaWorker,
   submitSmsIngestWithSimulation,
+  testStoreWebhookViaWorker,
   type StoreApiCredentialCreated,
   type StoreApiCredentialStatus,
 } from './workerClient';
@@ -200,6 +221,7 @@ import {
   type ChatWidgetConfig,
   type ChatWidgetProvider,
   type LandingPageConfig,
+  type LastWebhookInfo,
   type MerchantSupportNoteDoc,
   type PairingTokenDoc,
   type PayAccountDoc,
@@ -260,6 +282,16 @@ export interface AuthSecurityMetadata {
   lastSignInTime: string | null;
   providerIds: string[];
   hasPasswordProvider: boolean;
+  hasGoogleProvider: boolean;
+  googleEmail: string | null;
+  googleEmailMatchesAccount: boolean;
+  canUnlinkGoogle: boolean;
+  emailVerified: boolean;
+}
+
+export interface PendingGoogleLinkChallenge {
+  email: string;
+  portal: 'buyer' | 'admin';
 }
 
 export interface PlanDraftInput {
@@ -366,7 +398,10 @@ interface PayVerifyContextValue {
   publishedAppRelease: AppReleaseDoc | null;
   appReleasesLoaded: boolean;
   // Auth & Security
+  pendingGoogleLink: PendingGoogleLinkChallenge | null;
   signInWithGoogle: (portal?: 'buyer' | 'admin') => Promise<void>;
+  completePendingGoogleLink: (password: string) => Promise<void>;
+  cancelPendingGoogleLink: () => void;
   signInWithEmail: (
     email: string,
     password: string,
@@ -382,6 +417,18 @@ interface PayVerifyContextValue {
     claimToken?: string;
   }) => Promise<{ email: string; planName: string }>;
   reauthenticateUser: (password?: string) => Promise<void>;
+  linkGoogleAccount: () => Promise<{ linkedEmail: string }>;
+  unlinkGoogleAccount: () => Promise<void>;
+  changeOrSetAccountPassword: (input: {
+    currentPassword?: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<{ mode: 'set' | 'changed' }>;
+  requestAccountEmailChange: (input: {
+    newEmail: string;
+    currentPassword?: string;
+  }) => Promise<{ newEmail: string; previousEmail: string; hadGoogleLinked: boolean }>;
+  refreshAuthUserStatus: () => Promise<{ emailSynced: boolean; currentEmail: string }>;
   signOutUser: () => Promise<void>;
   revokeUserSession: (sessionId: string) => Promise<void>;
   revokeOtherUserSessions: () => Promise<number>;
@@ -422,8 +469,13 @@ interface PayVerifyContextValue {
     input: {
       webhookUrl?: string;
       webhookSecret?: string;
+      connectedWebsiteName?: string;
+      clearWebhookUrl?: boolean;
     }
   ) => Promise<void>;
+  testStoreWebhookConnection: (
+    storeId: string
+  ) => Promise<{ ok: boolean; status?: number | string; error?: string | null; atMs: number }>;
   savePaymentPageSettings: (
     storeId: string,
     input: {
@@ -652,6 +704,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(isAutoTest);
+  const [authRefreshTick, setAuthRefreshTick] = useState(0);
+  const [pendingGoogleLink, setPendingGoogleLink] = useState<PendingGoogleLinkChallenge | null>(
+    null
+  );
+  const pendingGoogleCredentialRef = useRef<AuthCredential | null>(null);
   const [dataLoading, setDataLoading] = useState(!isAutoTest);
   const [portalContext, setPortalContext] = useState<PortalContext | null>(() => {
     if (!isAutoTest) return null;
@@ -1797,6 +1854,220 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
         } else {
           isSuperAdminFlag = Boolean(accSnap.data().isSuperAdmin) || isBootstrappedSuperAdmin;
+          // 1b. Sync verified email transfer (after user clicked verification link in new inbox)
+          const existingAccountDoc = mapAccount(accSnap.id, accSnap.data());
+          if (
+            shouldAutoSyncVerifiedEmail({
+              authEmail: fbUser.email,
+              authEmailVerified: fbUser.emailVerified,
+              accountEmail: existingAccountDoc.email,
+            })
+          ) {
+            const oldEmail = normalizeAuthEmail(existingAccountDoc.email);
+            const verifiedNewEmail = normalizeAuthEmail(fbUser.email);
+            try {
+              await fbUser.getIdToken(true).catch(() => {});
+              await updateDoc(accountRef, {
+                email: verifiedNewEmail,
+                pendingEmailChange: null,
+                updatedAt: serverTimestamp(),
+              });
+              if (oldEmail && oldEmail !== verifiedNewEmail) {
+                const oldDirHash = await hashEmailForDirectory(oldEmail);
+                await deleteDoc(doc(activeDb, 'payDirectory', oldDirHash)).catch(() => {});
+              }
+              const providerSummary = resolveAuthProvidersSummary({
+                accountEmail: verifiedNewEmail,
+                providerData: fbUser.providerData,
+              });
+              // Keep Google link aligned with new email: auto-unlink stale old Gmail when password is set
+              if (
+                providerSummary.hasGoogleProvider &&
+                !providerSummary.googleEmailMatchesAccount &&
+                providerSummary.hasPasswordProvider
+              ) {
+                await unlink(fbUser, 'google.com').catch(() => {});
+                await reload(fbUser).catch(() => {});
+                if (!cancelled) setAuthRefreshTick((t) => t + 1);
+              }
+              await setDoc(doc(activeDb, 'payActivity', generateDocId('sec')), {
+                actorAccountId: uid,
+                actorEmail: verifiedNewEmail,
+                actorName: displayName,
+                actorRoleId: isSuperAdminFlag ? 'super_admin' : null,
+                actorRoleName: isSuperAdminFlag ? 'সুপার অ্যাডমিন' : null,
+                accountId: uid,
+                type: 'account_security',
+                action: 'email_changed',
+                targetType: 'account',
+                targetId: uid,
+                detail: sanitizeActivityText(
+                  `ইমেইল পরিবর্তন সম্পন্ন: ${oldEmail} → ${verifiedNewEmail} (সকল স্টোর, প্ল্যান ও API কী অক্ষুণ্ণ রয়েছে)`
+                ),
+                note: sanitizeActivityNote('ভেরিফাইড ইমেইল পরিবর্তন সম্পন্ন', {
+                  action: 'email_changed',
+                  targetType: 'account',
+                }),
+                ip: null,
+                deviceInfo: null,
+                deviceFingerprint: null,
+                createdAt: serverTimestamp(),
+              }).catch(() => {});
+            } catch {
+              // Non-fatal; user can also trigger manual refresh from Settings
+            }
+          }
+        }
+
+        // 1c. Duplicate merchant doc prevention & audited consolidation (same verified email only)
+        if (!isSuperAdminFlag && emailLower && fbUser.emailVerified && !cancelled) {
+          try {
+            const currentAccSnap = await getDoc(accountRef);
+            if (currentAccSnap.exists()) {
+              const primaryAccount = mapAccount(currentAccSnap.id, currentAccSnap.data());
+              const duplicateMap = new Map<string, PayAccountDoc>();
+
+              // Lookup via payDirectory exact get first
+              try {
+                const dirHash = await hashEmailForDirectory(emailLower);
+                const dirSnap = await getDoc(doc(activeDb, 'payDirectory', dirHash));
+                if (dirSnap.exists()) {
+                  const dirUid = String(dirSnap.data().accountId || '').trim();
+                  if (dirUid && dirUid !== uid) {
+                    const dupSnap = await getDoc(doc(activeDb, 'payAccounts', dirUid));
+                    if (dupSnap.exists()) {
+                      duplicateMap.set(dupSnap.id, mapAccount(dupSnap.id, dupSnap.data()));
+                    }
+                  }
+                }
+              } catch {
+                // Continue to query check
+              }
+
+              // Also query payAccounts by exact normalized email
+              try {
+                const sameEmailSnap = await getDocs(
+                  query(collection(activeDb, 'payAccounts'), where('email', '==', emailLower))
+                );
+                for (const d of sameEmailSnap.docs) {
+                  if (d.id !== uid) {
+                    duplicateMap.set(d.id, mapAccount(d.id, d.data()));
+                  }
+                }
+              } catch {
+                // Non-fatal
+              }
+
+              const mergePlan = planDuplicateMerchantMerge({
+                primaryAccount,
+                duplicateAccounts: Array.from(duplicateMap.values()),
+              });
+
+              if (mergePlan && !cancelled) {
+                let runningMergedFrom = Array.isArray(primaryAccount.mergedFromUids)
+                  ? [...primaryAccount.mergedFromUids]
+                  : [];
+                let migratedStoresCount = 0;
+
+                for (const dupUid of mergePlan.duplicateUids) {
+                  const dupDoc = duplicateMap.get(dupUid);
+                  if (!dupDoc) continue;
+
+                  // 1) Migrate all merchant stores from duplicate UID to canonical UID
+                  try {
+                    const dupStoresSnap = await getDocs(
+                      query(collection(activeDb, 'payStores'), where('accountId', '==', dupUid))
+                    );
+                    for (const sDoc of dupStoresSnap.docs) {
+                      if (sDoc.id === PLATFORM_SUBSCRIPTION_STORE_ID) continue;
+                      await updateDoc(doc(activeDb, 'payStores', sDoc.id), {
+                        accountId: uid,
+                        updatedAt: serverTimestamp(),
+                      });
+                      migratedStoresCount += 1;
+                    }
+                  } catch {
+                    // Best effort
+                  }
+
+                  // 2) Best-effort migrate sessions, devices, and SMS from duplicate UID
+                  try {
+                    const dupSessionsSnap = await getDocs(
+                      query(
+                        collection(activeDb, 'paySessions'),
+                        where('accountId', '==', dupUid),
+                        where('orderId', '!=', '')
+                      )
+                    );
+                    for (const sessDoc of dupSessionsSnap.docs) {
+                      await updateDoc(doc(activeDb, 'paySessions', sessDoc.id), {
+                        accountId: uid,
+                      }).catch(() => {});
+                    }
+                  } catch {
+                    // Non-fatal
+                  }
+
+                  // 3) Consolidate plan/overrides/addons into canonical payAccounts/{uid}
+                  const stepMergedFrom = Array.from(
+                    new Set([...runningMergedFrom, dupUid])
+                  ).slice(0, 10);
+                  const singleStepPlan = planDuplicateMerchantMerge({
+                    primaryAccount,
+                    duplicateAccounts: [dupDoc],
+                  });
+                  if (singleStepPlan) {
+                    const p = singleStepPlan.mergedAccountPatch;
+                    await updateDoc(accountRef, {
+                      displayName: p.displayName,
+                      planId: p.planId,
+                      planStatus: p.planStatus,
+                      planTier: p.planTier,
+                      paidUntil: p.paidUntilMs ? Timestamp.fromMillis(p.paidUntilMs) : null,
+                      trialEndsAt: Timestamp.fromMillis(p.trialEndsAtMs),
+                      dailySessionCap: p.dailySessionCap,
+                      dailySessionCapOverride: p.dailySessionCapOverride,
+                      storeLimitOverride: p.storeLimitOverride,
+                      ownedAddons: p.ownedAddons,
+                      mergedFromUids: stepMergedFrom,
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => {});
+                    runningMergedFrom = stepMergedFrom;
+                  }
+
+                  // 4) Remove duplicate payAccounts/{dupUid}
+                  await deleteDoc(doc(activeDb, 'payAccounts', dupUid)).catch(() => {});
+                }
+
+                // 5) Write audited account_merge entry
+                await setDoc(doc(activeDb, 'payActivity', generateDocId('merge')), {
+                  actorAccountId: uid,
+                  actorEmail: emailLower,
+                  actorName: mergePlan.mergedAccountPatch.displayName,
+                  actorRoleId: null,
+                  actorRoleName: null,
+                  accountId: uid,
+                  type: 'account_merge',
+                  action: 'merge_duplicate_account',
+                  targetType: 'account',
+                  targetId: uid,
+                  detail: sanitizeActivityText(
+                    `${mergePlan.auditDetail} স্থানান্তরিত স্টোর: ${migratedStoresCount}টি।`
+                  ),
+                  note: sanitizeActivityNote(mergePlan.auditNote, {
+                    action: 'merge_duplicate_account',
+                    targetType: 'account',
+                  }),
+                  ip: null,
+                  deviceInfo: null,
+                  deviceFingerprint: null,
+                  createdAt: serverTimestamp(),
+                }).catch(() => {});
+              }
+            }
+          } catch {
+            // Non-fatal; never block portal boot
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -3074,12 +3345,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [isAutoTest, currentStaff, account, fbUser]);
 
   const authMetadata = useMemo<AuthSecurityMetadata>(() => {
+    void authRefreshTick;
     if (isAutoTest) {
       return {
         creationTime: account ? new Date(account.createdAtMs).toUTCString() : null,
         lastSignInTime: new Date().toUTCString(),
         providerIds: ['password'],
         hasPasswordProvider: true,
+        hasGoogleProvider: false,
+        googleEmail: null,
+        googleEmailMatchesAccount: true,
+        canUnlinkGoogle: false,
+        emailVerified: true,
       };
     }
     if (!fbUser) {
@@ -3088,16 +3365,29 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         lastSignInTime: null,
         providerIds: [],
         hasPasswordProvider: false,
+        hasGoogleProvider: false,
+        googleEmail: null,
+        googleEmailMatchesAccount: true,
+        canUnlinkGoogle: false,
+        emailVerified: false,
       };
     }
-    const providerIds = fbUser.providerData.map((p) => p.providerId).filter(Boolean);
+    const summary = resolveAuthProvidersSummary({
+      accountEmail: fbUser.email || account?.email || '',
+      providerData: fbUser.providerData,
+    });
     return {
       creationTime: fbUser.metadata.creationTime || null,
       lastSignInTime: fbUser.metadata.lastSignInTime || null,
-      providerIds,
-      hasPasswordProvider: providerIds.includes('password'),
+      providerIds: summary.providerIds,
+      hasPasswordProvider: summary.hasPasswordProvider,
+      hasGoogleProvider: summary.hasGoogleProvider,
+      googleEmail: summary.googleEmail,
+      googleEmailMatchesAccount: summary.googleEmailMatchesAccount,
+      canUnlinkGoogle: summary.canUnlinkGoogle,
+      emailVerified: Boolean(fbUser.emailVerified),
     };
-  }, [isAutoTest, account, fbUser]);
+  }, [isAutoTest, account, fbUser, authRefreshTick]);
 
   const planEvaluation = useMemo(
     () => (account ? evaluateAccountPlan(account, Date.now()) : null),
@@ -3204,9 +3494,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
+  const cancelPendingGoogleLink = useCallback(() => {
+    pendingGoogleCredentialRef.current = null;
+    setPendingGoogleLink(null);
+  }, []);
+
   const signInWithGoogle = useCallback(
     async (portal: 'buyer' | 'admin' = 'buyer') => {
       if (isAutoTest) return;
+      pendingGoogleCredentialRef.current = null;
+      setPendingGoogleLink(null);
+
       if (portal === 'admin') {
         adminPortalCheckingRef.current = true;
         try {
@@ -3221,9 +3519,25 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             setPortalContext('admin');
             setFbUser(cred.user);
             setAuthReady(true);
+            setAuthRefreshTick((t) => t + 1);
           }
         } catch (err) {
           adminPortalCheckingRef.current = false;
+          const code =
+            err && typeof err === 'object' && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : '';
+          if (code === 'auth/account-exists-with-different-credential') {
+            const pendingCred = GoogleAuthProvider.credentialFromError(err as never);
+            const pendingEmail = normalizeAuthEmail(
+              (err as { customData?: { email?: string } })?.customData?.email
+            );
+            if (pendingCred && pendingEmail) {
+              pendingGoogleCredentialRef.current = pendingCred;
+              setPendingGoogleLink({ email: pendingEmail, portal: 'admin' });
+              return;
+            }
+          }
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes('INTERNAL ASSERTION FAILED') || msg.includes('popup') || msg.includes('cancelled')) {
             throw new Error('ব্রাউজার পপআপ ব্লক করা হয়েছে বা আইফ্রেম পরিবেশে পপআপ সম্ভব নয়। অনুগ্রহ করে ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন।');
@@ -3245,9 +3559,25 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setPortalContext('merchant');
           setFbUser(cred.user);
           setAuthReady(true);
+          setAuthRefreshTick((t) => t + 1);
         }
       } catch (err) {
         buyerPortalCheckingRef.current = false;
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/account-exists-with-different-credential') {
+          const pendingCred = GoogleAuthProvider.credentialFromError(err as never);
+          const pendingEmail = normalizeAuthEmail(
+            (err as { customData?: { email?: string } })?.customData?.email
+          );
+          if (pendingCred && pendingEmail) {
+            pendingGoogleCredentialRef.current = pendingCred;
+            setPendingGoogleLink({ email: pendingEmail, portal: 'buyer' });
+            return;
+          }
+        }
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('INTERNAL ASSERTION FAILED') || msg.includes('popup') || msg.includes('cancelled')) {
           throw new Error('ব্রাউজার পপআপ ব্লক করা হয়েছে বা আইফ্রেম পরিবেশে পপআপ সম্ভব নয়। অনুগ্রহ করে ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন।');
@@ -3258,15 +3588,122 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization]
   );
 
+  const completePendingGoogleLink = useCallback(
+    async (password: string) => {
+      if (isAutoTest) return;
+      const challenge = pendingGoogleLink;
+      const pendingCred = pendingGoogleCredentialRef.current;
+      if (!challenge || !pendingCred) {
+        throw new Error('Google লিংকিং সেশন শেষ হয়ে গেছে। আবার Google দিয়ে চেষ্টা করুন।');
+      }
+      const cleanedPassword = password;
+      if (!cleanedPassword) {
+        throw new Error('অ্যাকাউন্ট লিংক করতে আপনার বর্তমান পাসওয়ার্ড দিন।');
+      }
+
+      const isAdmin = challenge.portal === 'admin';
+      const runtime = isAdmin ? adminFirebaseRuntime : merchantFirebaseRuntime;
+      if (isAdmin) {
+        adminPortalCheckingRef.current = true;
+      } else {
+        buyerPortalCheckingRef.current = true;
+      }
+
+      try {
+        const emailCred = await signInWithEmailAndPassword(
+          runtime.auth,
+          challenge.email,
+          cleanedPassword
+        );
+        try {
+          await linkWithCredential(emailCred.user, pendingCred);
+        } catch (linkErr) {
+          const linkCode =
+            linkErr && typeof linkErr === 'object' && 'code' in linkErr
+              ? String((linkErr as { code?: unknown }).code || '')
+              : '';
+          if (linkCode !== 'auth/provider-already-linked') {
+            throw linkErr;
+          }
+        }
+        await reload(emailCred.user).catch(() => {});
+
+        if (isAdmin) {
+          await verifyAdminPortalAuthorization(emailCred.user);
+          writeStoredPortalContext(emailCred.user.uid, 'admin');
+          adminPortalCheckingRef.current = false;
+          if (routePortalRef.current === 'admin') {
+            setPortalContext('admin');
+            setFbUser(emailCred.user);
+            setAuthReady(true);
+            setAuthRefreshTick((t) => t + 1);
+          }
+        } else {
+          await verifyMerchantPortalAuthorization(emailCred.user);
+          writeStoredPortalContext(emailCred.user.uid, 'merchant');
+          buyerPortalCheckingRef.current = false;
+          if (routePortalRef.current === 'merchant') {
+            setPortalContext('merchant');
+            setFbUser(emailCred.user);
+            setAuthReady(true);
+            setAuthRefreshTick((t) => t + 1);
+          }
+        }
+
+        // Write account_security audit record
+        await setDoc(doc(runtime.db, 'payActivity', generateDocId('sec')), {
+          actorAccountId: emailCred.user.uid,
+          actorEmail: challenge.email,
+          actorName: emailCred.user.displayName || challenge.email,
+          actorRoleId: null,
+          actorRoleName: null,
+          accountId: emailCred.user.uid,
+          type: 'account_security',
+          action: 'google_linked_on_login',
+          targetType: 'account',
+          targetId: emailCred.user.uid,
+          detail: sanitizeActivityText(
+            `পাসওয়ার্ড নিশ্চিতকরণের মাধ্যমে Google (${challenge.email}) একই অ্যাকাউন্টে যুক্ত হয়েছে।`
+          ),
+          note: sanitizeActivityNote('লগইনে Google অ্যাকাউন্ট লিংক সম্পন্ন', {
+            action: 'google_linked_on_login',
+            targetType: 'account',
+          }),
+          ip: null,
+          deviceInfo: null,
+          deviceFingerprint: null,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+
+        pendingGoogleCredentialRef.current = null;
+        setPendingGoogleLink(null);
+      } catch (err) {
+        if (isAdmin) {
+          adminPortalCheckingRef.current = false;
+        } else {
+          buyerPortalCheckingRef.current = false;
+        }
+        throw new Error(mapFirebaseAuthLinkingErrorBn(err));
+      }
+    },
+    [
+      isAutoTest,
+      pendingGoogleLink,
+      verifyAdminPortalAuthorization,
+      verifyMerchantPortalAuthorization,
+    ]
+  );
+
   const signInWithEmail = useCallback(
     async (email: string, password: string, portal: 'buyer' | 'admin' = 'buyer') => {
       if (isAutoTest) return;
+      const cleanEmail = email.trim().toLowerCase();
       if (portal === 'admin') {
         adminPortalCheckingRef.current = true;
         try {
           const cred = await signInWithEmailAndPassword(
             adminFirebaseRuntime.auth,
-            email.trim(),
+            cleanEmail,
             password
           );
           await verifyAdminPortalAuthorization(cred.user);
@@ -3276,6 +3713,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             setPortalContext('admin');
             setFbUser(cred.user);
             setAuthReady(true);
+            setAuthRefreshTick((t) => t + 1);
           }
         } catch (err) {
           adminPortalCheckingRef.current = false;
@@ -3287,7 +3725,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         const cred = await signInWithEmailAndPassword(
           merchantFirebaseRuntime.auth,
-          email.trim(),
+          cleanEmail,
           password
         );
         await verifyMerchantPortalAuthorization(cred.user);
@@ -3297,9 +3735,34 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setPortalContext('merchant');
           setFbUser(cred.user);
           setAuthReady(true);
+          setAuthRefreshTick((t) => t + 1);
         }
       } catch (err) {
         buyerPortalCheckingRef.current = false;
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+          try {
+            const methods = await fetchSignInMethodsForEmail(
+              merchantFirebaseRuntime.auth,
+              cleanEmail
+            );
+            if (methods.includes('google.com') && !methods.includes('password')) {
+              throw new Error(
+                'এই ইমেইলটি Google দিয়ে যুক্ত আছে এবং এখনো পাসওয়ার্ড সেট করা হয়নি। Google দিয়ে লগইন করে সেটিংস থেকে পাসওয়ার্ড সেট করুন।'
+              );
+            }
+          } catch (lookupErr) {
+            if (
+              lookupErr instanceof Error &&
+              lookupErr.message.includes('Google দিয়ে যুক্ত আছে')
+            ) {
+              throw lookupErr;
+            }
+          }
+        }
         throw err;
       }
     },
@@ -3467,11 +3930,351 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const cred = EmailAuthProvider.credential(fbUser.email, password);
         await reauthenticateWithCredential(fbUser, cred);
       } else {
-        await reauthenticateWithPopup(fbUser, createGoogleAuthProvider());
+        await reauthenticateWithPopup(fbUser, createGoogleAuthProvider(fbUser.email));
       }
     },
     [isAutoTest, fbUser]
   );
+
+  const writeAccountSecurityActivity = useCallback(
+    async (action: string, detail: string, note: string) => {
+      if (isAutoTest || !fbUser) return;
+      const targetDb = getDb();
+      const emailLower = normalizeAuthEmail(fbUser.email || account?.email);
+      await setDoc(doc(targetDb, 'payActivity', generateDocId('sec')), {
+        actorAccountId: fbUser.uid,
+        actorEmail: emailLower,
+        actorName: account?.displayName || fbUser.displayName || emailLower,
+        actorRoleId: account?.isSuperAdmin ? 'super_admin' : null,
+        actorRoleName: account?.isSuperAdmin ? 'সুপার অ্যাডমিন' : null,
+        accountId: fbUser.uid,
+        type: 'account_security',
+        action,
+        targetType: 'account',
+        targetId: fbUser.uid,
+        detail: sanitizeActivityText(detail),
+        note: sanitizeActivityNote(note, { action, targetType: 'account' }),
+        ip: null,
+        deviceInfo: null,
+        deviceFingerprint: null,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+    },
+    [account, fbUser, getDb, isAutoTest]
+  );
+
+  const linkGoogleAccount = useCallback(async (): Promise<{ linkedEmail: string }> => {
+    if (isAutoTest) {
+      return { linkedEmail: account?.email || 'merchant@example.com' };
+    }
+    if (!fbUser || !fbUser.email) {
+      throw new Error('Google যুক্ত করতে সাইন ইন থাকতে হবে।');
+    }
+    const currentEmail = normalizeAuthEmail(fbUser.email);
+    const currentSummary = resolveAuthProvidersSummary({
+      accountEmail: currentEmail,
+      providerData: fbUser.providerData,
+    });
+
+    // If an old Gmail was still linked after an email transfer, remove stale link first (only if password is set)
+    if (
+      currentSummary.hasGoogleProvider &&
+      !currentSummary.googleEmailMatchesAccount &&
+      currentSummary.hasPasswordProvider
+    ) {
+      await unlink(fbUser, 'google.com');
+      await reload(fbUser).catch(() => {});
+    }
+
+    try {
+      const result = await linkWithPopup(fbUser, createGoogleAuthProvider(currentEmail));
+      await reload(result.user).catch(() => {});
+      const googleProviderInfo = result.user.providerData.find(
+        (p) => p.providerId === 'google.com'
+      );
+      const linkedEmail = normalizeAuthEmail(googleProviderInfo?.email);
+      const check = validateGoogleLinkSameEmail(currentEmail, linkedEmail);
+      if (!check.ok) {
+        // Strictly reject mismatched Gmail and immediately undo the provider link
+        await unlink(result.user, 'google.com').catch(() => {});
+        await reload(result.user).catch(() => {});
+        setAuthRefreshTick((t) => t + 1);
+        throw new Error(check.error || 'ভিন্ন ইমেইল অনুমোদিত নয়।');
+      }
+      setAuthRefreshTick((t) => t + 1);
+      await writeAccountSecurityActivity(
+        'google_linked',
+        `একই ইমেইলের Google অ্যাকাউন্ট (${linkedEmail}) যুক্ত করা হয়েছে।`,
+        'Google অ্যাকাউন্ট যুক্ত হয়েছে'
+      );
+      return { linkedEmail };
+    } catch (err) {
+      setAuthRefreshTick((t) => t + 1);
+      throw new Error(mapFirebaseAuthLinkingErrorBn(err));
+    }
+  }, [account?.email, fbUser, isAutoTest, writeAccountSecurityActivity]);
+
+  const unlinkGoogleAccount = useCallback(async (): Promise<void> => {
+    if (isAutoTest) return;
+    if (!fbUser) {
+      throw new Error('অ্যাকাউন্ট সাইন ইন অবস্থায় নেই।');
+    }
+    const summary = resolveAuthProvidersSummary({
+      accountEmail: fbUser.email,
+      providerData: fbUser.providerData,
+    });
+    const guard = validateUnlinkGoogle(summary.hasPasswordProvider);
+    if (!guard.ok) {
+      throw new Error(guard.error || 'Google বিচ্ছিন্ন করা যাবে না।');
+    }
+    try {
+      await unlink(fbUser, 'google.com');
+      await reload(fbUser).catch(() => {});
+      setAuthRefreshTick((t) => t + 1);
+      await writeAccountSecurityActivity(
+        'google_unlinked',
+        `Google লগইন (${summary.googleEmail || normalizeAuthEmail(fbUser.email)}) বিচ্ছিন্ন করা হয়েছে।`,
+        'Google অ্যাকাউন্ট বিচ্ছিন্ন হয়েছে'
+      );
+    } catch (err) {
+      throw new Error(mapFirebaseAuthLinkingErrorBn(err));
+    }
+  }, [fbUser, isAutoTest, writeAccountSecurityActivity]);
+
+  const changeOrSetAccountPassword = useCallback(
+    async (input: {
+      currentPassword?: string;
+      newPassword: string;
+      confirmPassword: string;
+    }): Promise<{ mode: 'set' | 'changed' }> => {
+      if (isAutoTest) {
+        return { mode: authMetadata.hasPasswordProvider ? 'changed' : 'set' };
+      }
+      if (!fbUser || !fbUser.email) {
+        throw new Error('পাসওয়ার্ড আপডেট করতে সাইন ইন থাকতে হবে।');
+      }
+      const summary = resolveAuthProvidersSummary({
+        accountEmail: fbUser.email,
+        providerData: fbUser.providerData,
+      });
+      const validation = validatePasswordUpdateInput({
+        hasPasswordProvider: summary.hasPasswordProvider,
+        currentPassword: input.currentPassword,
+        newPassword: input.newPassword,
+        confirmPassword: input.confirmPassword,
+      });
+      if (!validation.ok) {
+        throw new Error(validation.error || 'পাসওয়ার্ড তথ্য সঠিক নয়।');
+      }
+
+      try {
+        if (summary.hasPasswordProvider) {
+          const cred = EmailAuthProvider.credential(
+            fbUser.email,
+            String(input.currentPassword || '')
+          );
+          await reauthenticateWithCredential(fbUser, cred);
+          await updatePassword(fbUser, input.newPassword);
+          await writeAccountSecurityActivity(
+            'password_changed',
+            'মার্চেন্ট অ্যাকাউন্টের পাসওয়ার্ড পরিবর্তন করা হয়েছে।',
+            'পাসওয়ার্ড পরিবর্তন সম্পন্ন'
+          );
+          return { mode: 'changed' };
+        }
+
+        // Google-only account: re-authenticate via Google, then link Email/Password provider on the SAME UID
+        await reauthenticateWithPopup(fbUser, createGoogleAuthProvider(fbUser.email));
+        const newPasswordCred = EmailAuthProvider.credential(fbUser.email, input.newPassword);
+        await linkWithCredential(fbUser, newPasswordCred);
+        await reload(fbUser).catch(() => {});
+        setAuthRefreshTick((t) => t + 1);
+        await writeAccountSecurityActivity(
+          'password_set',
+          'Google অ্যাকাউন্টে ইমেইল/পাসওয়ার্ড লগইন যুক্ত করা হয়েছে।',
+          'নতুন পাসওয়ার্ড সেট সম্পন্ন'
+        );
+        return { mode: 'set' };
+      } catch (err) {
+        throw new Error(mapFirebaseAuthLinkingErrorBn(err));
+      }
+    },
+    [authMetadata.hasPasswordProvider, fbUser, isAutoTest, writeAccountSecurityActivity]
+  );
+
+  const requestAccountEmailChange = useCallback(
+    async (input: {
+      newEmail: string;
+      currentPassword?: string;
+    }): Promise<{ newEmail: string; previousEmail: string; hadGoogleLinked: boolean }> => {
+      const normalizedNext = normalizeAuthEmail(input.newEmail);
+      const currentEmail = normalizeAuthEmail(fbUser?.email || account?.email);
+
+      if (isAutoTest) {
+        return {
+          newEmail: normalizedNext,
+          previousEmail: currentEmail,
+          hadGoogleLinked: false,
+        };
+      }
+      if (!fbUser || !currentEmail) {
+        throw new Error('ইমেইল পরিবর্তন করতে সাইন ইন থাকতে হবে।');
+      }
+
+      const targetDb = getDb();
+      const summary = resolveAuthProvidersSummary({
+        accountEmail: currentEmail,
+        providerData: fbUser.providerData,
+      });
+
+      // Check whether the new email already belongs to another account
+      let existingOwnerUid: string | null = null;
+      if (normalizedNext && normalizedNext !== currentEmail) {
+        try {
+          const nextDirHash = await hashEmailForDirectory(normalizedNext);
+          const nextDirSnap = await getDoc(doc(targetDb, 'payDirectory', nextDirHash));
+          if (nextDirSnap.exists()) {
+            const ownerUid = String(nextDirSnap.data().accountId || '').trim();
+            if (ownerUid) existingOwnerUid = ownerUid;
+          }
+        } catch {
+          // Continue to query check
+        }
+        if (!existingOwnerUid) {
+          try {
+            const existingAccountsSnap = await getDocs(
+              query(collection(targetDb, 'payAccounts'), where('email', '==', normalizedNext))
+            );
+            const otherDoc = existingAccountsSnap.docs.find((d) => d.id !== fbUser.uid);
+            if (otherDoc) {
+              existingOwnerUid = otherDoc.id;
+            }
+          } catch {
+            // Non-fatal; Firebase Auth will also enforce uniqueness
+          }
+        }
+      }
+
+      const validation = validateEmailChangeInput({
+        currentEmail,
+        newEmail: normalizedNext,
+        hasPasswordProvider: summary.hasPasswordProvider,
+        currentPassword: input.currentPassword,
+        existingOwnerUid,
+        currentUid: fbUser.uid,
+      });
+      if (!validation.ok) {
+        throw new Error(validation.error || 'ইমেইল পরিবর্তনের তথ্য সঠিক নয়।');
+      }
+
+      try {
+        if (summary.hasPasswordProvider) {
+          const cred = EmailAuthProvider.credential(
+            currentEmail,
+            String(input.currentPassword || '')
+          );
+          await reauthenticateWithCredential(fbUser, cred);
+        } else {
+          await reauthenticateWithPopup(fbUser, createGoogleAuthProvider(currentEmail));
+        }
+
+        // Sends verification link to NEW email; Firebase only updates fbUser.email after user clicks it
+        // and sends a security notification to the old email.
+        await verifyBeforeUpdateEmail(fbUser, normalizedNext);
+
+        const nowMs = Date.now();
+        await updateDoc(doc(targetDb, 'payAccounts', fbUser.uid), {
+          pendingEmailChange: {
+            newEmail: normalizedNext,
+            previousEmail: currentEmail,
+            requestedAtMs: nowMs,
+          },
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+
+        await writeAccountSecurityActivity(
+          'email_change_requested',
+          `নতুন ইমেইল (${normalizedNext})-এ ভেরিফিকেশন লিংক পাঠানো হয়েছে এবং পুরনো ইমেইল (${currentEmail})-এ নিরাপত্তা নোটিশ দেওয়া হয়েছে। যাচাই সম্পন্ন না হওয়া পর্যন্ত পুরনো ইমেইলই সক্রিয় থাকবে।`,
+          'ইমেইল পরিবর্তনের ভেরিফিকেশন লিংক পাঠানো হয়েছে'
+        );
+
+        return {
+          newEmail: normalizedNext,
+          previousEmail: currentEmail,
+          hadGoogleLinked: summary.hasGoogleProvider,
+        };
+      } catch (err) {
+        throw new Error(mapFirebaseAuthLinkingErrorBn(err));
+      }
+    },
+    [account?.email, fbUser, getDb, isAutoTest, writeAccountSecurityActivity]
+  );
+
+  const refreshAuthUserStatus = useCallback(async (): Promise<{
+    emailSynced: boolean;
+    currentEmail: string;
+  }> => {
+    if (isAutoTest) {
+      return { emailSynced: false, currentEmail: account?.email || '' };
+    }
+    if (!fbUser) {
+      throw new Error('অ্যাকাউন্ট সাইন ইন অবস্থায় নেই।');
+    }
+    const targetDb = getDb();
+    await reload(fbUser);
+    await fbUser.getIdToken(true).catch(() => {});
+
+    const verifiedEmail = normalizeAuthEmail(fbUser.email);
+    const oldAccountEmail = normalizeAuthEmail(account?.email);
+    let emailSynced = false;
+
+    if (
+      shouldAutoSyncVerifiedEmail({
+        authEmail: fbUser.email,
+        authEmailVerified: fbUser.emailVerified,
+        accountEmail: oldAccountEmail,
+      })
+    ) {
+      await updateDoc(doc(targetDb, 'payAccounts', fbUser.uid), {
+        email: verifiedEmail,
+        pendingEmailChange: null,
+        updatedAt: serverTimestamp(),
+      });
+      const newDirHash = await hashEmailForDirectory(verifiedEmail);
+      await setDoc(doc(targetDb, 'payDirectory', newDirHash), {
+        accountId: fbUser.uid,
+        displayName: account?.displayName || fbUser.displayName || verifiedEmail,
+      }).catch(() => {});
+      if (oldAccountEmail && oldAccountEmail !== verifiedEmail) {
+        const oldDirHash = await hashEmailForDirectory(oldAccountEmail);
+        await deleteDoc(doc(targetDb, 'payDirectory', oldDirHash)).catch(() => {});
+      }
+
+      // Keep Google link aligned with the new email
+      const postSummary = resolveAuthProvidersSummary({
+        accountEmail: verifiedEmail,
+        providerData: fbUser.providerData,
+      });
+      if (
+        postSummary.hasGoogleProvider &&
+        !postSummary.googleEmailMatchesAccount &&
+        postSummary.hasPasswordProvider
+      ) {
+        await unlink(fbUser, 'google.com').catch(() => {});
+        await reload(fbUser).catch(() => {});
+      }
+
+      await writeAccountSecurityActivity(
+        'email_changed',
+        `ইমেইল পরিবর্তন সম্পন্ন: ${oldAccountEmail} → ${verifiedEmail} (সকল স্টোর, প্ল্যান ও API কী অক্ষুণ্ণ রয়েছে)।`,
+        'ভেরিফাইড ইমেইল পরিবর্তন সম্পন্ন'
+      );
+      emailSynced = true;
+    }
+
+    setAuthRefreshTick((t) => t + 1);
+    return { emailSynced, currentEmail: verifiedEmail };
+  }, [account?.displayName, account?.email, fbUser, getDb, isAutoTest, writeAccountSecurityActivity]);
 
   const signOutUser = useCallback(async () => {
     const targetPortal = routePortalRef.current;
@@ -3764,6 +4567,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         webhookSecretCreatedAtMs: null,
         webhookUpdatedAtMs: null,
         lastWebhook: null,
+        connectedWebsiteName: '',
+        lastWebhookSuccessAtMs: null,
+        webhookFailureCount: 0,
         logoUrl: '',
         logoDataUrl,
         websiteUrl,
@@ -3801,6 +4607,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           webhookUrl: '',
           webhookSecretSet: false,
           lastWebhook: null,
+          connectedWebsiteName: '',
+          lastWebhookSuccessAt: null,
+          webhookFailureCount: 0,
           logoUrl: '',
           logoDataUrl,
           websiteUrl,
@@ -4262,6 +5071,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       input: {
         webhookUrl?: string;
         webhookSecret?: string;
+        connectedWebsiteName?: string;
+        clearWebhookUrl?: boolean;
       }
     ) => {
       if (!activeUser) throw new Error('সাইন ইন করুন।');
@@ -4284,13 +5095,26 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
-      const nextUrl =
-        input.webhookUrl !== undefined ? input.webhookUrl.trim().slice(0, 512) : target.webhookUrl;
+      const nextUrl = input.clearWebhookUrl
+        ? ''
+        : input.webhookUrl !== undefined
+          ? input.webhookUrl.trim().slice(0, 512)
+          : target.webhookUrl;
       if (nextUrl && !isSafeHttpUrl(nextUrl)) {
         throw new Error('Webhook URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
       }
       const newSecretTrimmed = (input.webhookSecret || '').trim();
-      if (input.webhookUrl === undefined && !newSecretTrimmed) {
+      const hasWebsiteNameUpdate = input.connectedWebsiteName !== undefined;
+      const nextConnectedWebsiteName = hasWebsiteNameUpdate
+        ? input.connectedWebsiteName!.trim().slice(0, 80)
+        : target.connectedWebsiteName || '';
+
+      if (
+        !input.clearWebhookUrl &&
+        input.webhookUrl === undefined &&
+        !newSecretTrimmed &&
+        !hasWebsiteNameUpdate
+      ) {
         throw new Error('নতুন Webhook URL অথবা নতুন Webhook Secret দিন।');
       }
 
@@ -4299,6 +5123,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         webhookUrl: nextUrl,
         webhookUpdatedAt: serverTimestamp(),
       };
+      if (hasWebsiteNameUpdate) {
+        patch.connectedWebsiteName = nextConnectedWebsiteName;
+      }
       if (newSecretTrimmed) {
         patch.webhookSecretHash = await sha256Hex(newSecretTrimmed);
         patch.webhookSecretSet = true;
@@ -4321,6 +5148,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ? {
                 ...s,
                 webhookUrl: nextUrl,
+                ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
                 webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
                 webhookSecretTail: newSecretTrimmed
                   ? newSecretTrimmed.slice(-4)
@@ -4351,6 +5179,155 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       account,
       canAdmin,
       platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      pausedStoreIds,
+      isAutoTest,
+    ]
+  );
+
+  const testStoreWebhookConnection = useCallback(
+    async (
+      storeId: string
+    ): Promise<{ ok: boolean; status?: number | string; error?: string | null; atMs: number }> => {
+      if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isPlatformSubStoreAdmin = Boolean(
+        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
+      );
+      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
+        throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরীক্ষা করা যাবে না।');
+      }
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
+      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+        throw new Error('এই স্টোরের Webhook সংযোগ পরীক্ষা করার অনুমতি আপনার নেই।');
+      }
+      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+        throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
+      }
+
+      const targetUrl = (target.webhookUrl || '').trim();
+      if (!targetUrl || !isSafeHttpUrl(targetUrl)) {
+        throw new Error('প্রথমে একটি সঠিক Webhook URL সংরক্ষণ করুন।');
+      }
+
+      let ok = false;
+      let status: number | string = 'ERR';
+      let errorMsg: string | null = null;
+      let atMs = Date.now();
+      let handledByWorker = false;
+
+      const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+      if (!isAutoTest && workerBase && fbUser) {
+        const workerRes = await testStoreWebhookViaWorker(
+          workerBase,
+          storeId,
+          (force) => fbUser.getIdToken(Boolean(force)),
+          { webhookUrl: targetUrl, storeName: target.name }
+        );
+        if (workerRes.supported) {
+          handledByWorker = true;
+          ok = workerRes.ok;
+          status = workerRes.status ?? (ok ? 200 : 'ERR');
+          errorMsg = workerRes.error ?? null;
+          atMs = workerRes.atMs;
+        }
+      }
+
+      if (!handledByWorker) {
+        try {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 8000);
+          const res = await fetch(targetUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/plain, */*',
+              'X-PayVerify-Event': 'payverify.webhook_test',
+            },
+            body: JSON.stringify({
+              event: 'payverify.webhook_test',
+              test: true,
+              storeId: target.id,
+              storeName: target.name,
+              orderId: 'TEST_PING',
+              status: 'paid',
+              timestamp: new Date(atMs).toISOString(),
+            }),
+            signal: controller.signal,
+          });
+          window.clearTimeout(timer);
+          ok = res.ok;
+          status = res.status;
+          errorMsg = res.ok ? null : `HTTP ${res.status}`;
+        } catch (err) {
+          ok = false;
+          status = 'ERR';
+          const rawMsg = err instanceof Error && err.message ? err.message : '';
+          errorMsg =
+            workerBase
+              ? 'Worker সার্ভার টেস্ট পিং সাপোর্ট করছে না অথবা CORS/নেটওয়ার্কে সংযোগ ব্যর্থ হয়েছে।'
+              : rawMsg || 'Webhook সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।';
+        }
+      }
+
+      const cleanUrl = formatWebhookDestinationHostPath(targetUrl);
+      const nextLastWebhook: LastWebhookInfo = {
+        ok,
+        status,
+        orderId: 'TEST_PING',
+        at: atMs,
+        isTestPing: true,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(ok
+          ? { error: null, lastSuccessAt: atMs }
+          : { error: errorMsg || `HTTP ${String(status)}` }),
+      };
+
+      const nextFailureCount = ok
+        ? 0
+        : Math.max(0, Math.trunc(Number(target.webhookFailureCount ?? 0))) + 1;
+
+      if (isAutoTest) {
+        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+          s.id === storeId
+            ? {
+                ...s,
+                lastWebhook: nextLastWebhook,
+                webhookFailureCount: nextFailureCount,
+                lastWebhookSuccessAtMs: ok ? atMs : s.lastWebhookSuccessAtMs ?? null,
+              }
+            : s;
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
+        return { ok, status, error: errorMsg, atMs };
+      }
+
+      try {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
+          lastWebhook: nextLastWebhook,
+          webhookFailureCount: nextFailureCount,
+          ...(ok ? { lastWebhookSuccessAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+      }
+
+      return { ok, status, error: errorMsg, atMs };
+    },
+    [
+      activeUser,
+      account,
+      fbUser,
+      canAdmin,
+      platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
@@ -8701,11 +9678,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       appReleases,
       publishedAppRelease,
       appReleasesLoaded,
+      pendingGoogleLink,
       signInWithGoogle,
+      completePendingGoogleLink,
+      cancelPendingGoogleLink,
       signInWithEmail,
       signUpWithEmail,
       signUpFunnelAccount,
       reauthenticateUser,
+      linkGoogleAccount,
+      unlinkGoogleAccount,
+      changeOrSetAccountPassword,
+      requestAccountEmailChange,
+      refreshAuthUserStatus,
       signOutUser,
       revokeUserSession,
       revokeOtherUserSessions,
@@ -8716,6 +9701,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       saveStorePaymentMethods,
       saveStoreSettings,
       saveStoreWebhook,
+      testStoreWebhookConnection,
       savePaymentPageSettings,
       rotateStoreKey,
       getCachedStoreApiCredentialStatus,
@@ -8844,11 +9830,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       appReleases,
       publishedAppRelease,
       appReleasesLoaded,
+      pendingGoogleLink,
       signInWithGoogle,
+      completePendingGoogleLink,
+      cancelPendingGoogleLink,
       signInWithEmail,
       signUpWithEmail,
       signUpFunnelAccount,
       reauthenticateUser,
+      linkGoogleAccount,
+      unlinkGoogleAccount,
+      changeOrSetAccountPassword,
+      requestAccountEmailChange,
+      refreshAuthUserStatus,
       signOutUser,
       revokeUserSession,
       revokeOtherUserSessions,
@@ -8859,6 +9853,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       saveStorePaymentMethods,
       saveStoreSettings,
       saveStoreWebhook,
+      testStoreWebhookConnection,
       savePaymentPageSettings,
       rotateStoreKey,
       getCachedStoreApiCredentialStatus,

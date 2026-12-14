@@ -55,7 +55,10 @@ const PortalRouterShell: React.FC = () => {
     staffBlockedReason,
     clearStaffBlockedReason,
     effectivePlan,
+    pendingGoogleLink,
     signInWithGoogle,
+    completePendingGoogleLink,
+    cancelPendingGoogleLink,
     signInWithEmail,
     signUpFunnelAccount,
     signOutUser,
@@ -257,8 +260,11 @@ const PortalRouterShell: React.FC = () => {
           <BrandedLoginPage
             portal="admin"
             platformConfig={platformConfig}
+            pendingGoogleLink={pendingGoogleLink}
             onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
             onGoogleSignIn={(portal) => signInWithGoogle(portal)}
+            onCompletePendingGoogleLink={completePendingGoogleLink}
+            onCancelPendingGoogleLink={cancelPendingGoogleLink}
           />
         </div>
       );
@@ -271,8 +277,11 @@ const PortalRouterShell: React.FC = () => {
           platformConfig={platformConfig}
           prefilledEmail={postSignupLoginState.email}
           justCreatedAccount={postSignupLoginState.justCreated}
+          pendingGoogleLink={pendingGoogleLink}
           onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
           onGoogleSignIn={(portal) => signInWithGoogle(portal)}
+          onCompletePendingGoogleLink={completePendingGoogleLink}
+          onCancelPendingGoogleLink={cancelPendingGoogleLink}
           onRecoveredPurchase={(recovered) => {
             setPostSignupLoginState({ email: '', justCreated: false });
             setVerifiedSetupContext({
@@ -389,8 +398,11 @@ const PortalRouterShell: React.FC = () => {
         <BrandedLoginPage
           portal="admin"
           platformConfig={platformConfig}
+          pendingGoogleLink={pendingGoogleLink}
           onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
           onGoogleSignIn={(portal) => signInWithGoogle(portal)}
+          onCompletePendingGoogleLink={completePendingGoogleLink}
+          onCancelPendingGoogleLink={cancelPendingGoogleLink}
         />
       </div>
     );
@@ -403,8 +415,11 @@ const PortalRouterShell: React.FC = () => {
         platformConfig={platformConfig}
         prefilledEmail={postSignupLoginState.email}
         justCreatedAccount={postSignupLoginState.justCreated}
+        pendingGoogleLink={pendingGoogleLink}
         onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
         onGoogleSignIn={(portal) => signInWithGoogle(portal)}
+        onCompletePendingGoogleLink={completePendingGoogleLink}
+        onCancelPendingGoogleLink={cancelPendingGoogleLink}
         onRecoveredPurchase={(recovered) => {
           setPostSignupLoginState({ email: '', justCreated: false });
           setVerifiedSetupContext({

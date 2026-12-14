@@ -70,12 +70,12 @@ test('firestore.rules enforces multi-tenant isolation, plan authority, hard devi
   );
   assert.match(accountsBlock, /!incoming\(\)\.keys\(\)\.hasAny\(\['planId'\]\) \|\| incoming\(\)\.planId == null/);
 
-  // Activity: non-admins can create ONLY type == 'login' or 'branding_change' for themselves and read only their own accountId
+  // Activity: non-admins can create ONLY login / account_security / account_merge / branding_change / store_lifecycle for themselves and read only their own accountId
   const activityBlock = rules.slice(
     rules.indexOf('match /payActivity/{entryId}'),
     rules.indexOf('match /paySettings/{docId}')
   );
-  assert.match(activityBlock, /incoming\(\)\.type == 'login'/);
+  assert.match(activityBlock, /incoming\(\)\.type in \['login', 'account_security', 'account_merge'\]/);
   assert.match(activityBlock, /resource\.data\.accountId == request\.auth\.uid/);
 
   // No resource.data-dependent get() or exists() inside any allow list rule
@@ -277,4 +277,45 @@ test('firestore.rules uses update-safe affectedKeys validators so legacy and Wor
   );
   assert.match(activityBlock, /isValidPayActivityScrubUpdate\(incoming\(\), existing\(\)\)/);
   assert.match(activityBlock, /affectedKeys\(\)\.hasOnly\(\['detail', 'note'\]\)/);
+});
+
+test('firestore.rules validates connectedWebsiteName, lastWebhook map, lastWebhookSuccessAt, and webhookFailureCount on payStores', () => {
+  assert.match(rules, /function isValidLastWebhookMap\(val\)/);
+  const storesBlock = rules.slice(
+    rules.indexOf('match /payStores/{storeId}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  assert.match(storesBlock, /'connectedWebsiteName'/);
+  assert.match(storesBlock, /'lastWebhookSuccessAt'/);
+  assert.match(storesBlock, /'webhookFailureCount'/);
+  assert.match(storesBlock, /'lastWebhook'/);
+});
+
+test('firestore.rules enforces verified email transfer sync, payDirectory owner protection, and verified same-email duplicate merge', () => {
+  assert.match(rules, /function hasVerifiedTokenEmail\(\)/);
+  assert.match(rules, /function isSameVerifiedEmailAccount\(targetAccountId\)/);
+  assert.match(rules, /function isMergedPlanFromDuplicate\(inc, ex, dupId\)/);
+
+  const dirBlock = rules.slice(
+    rules.indexOf('match /payDirectory/{emailHash}'),
+    rules.indexOf('match /payPlans/{planId}')
+  );
+  assert.match(dirBlock, /allow update:[\s\S]*existing\(\)\.accountId == request\.auth\.uid \|\| isSameVerifiedEmailAccount\(existing\(\)\.accountId\)/);
+  assert.match(dirBlock, /allow delete:[\s\S]*existing\(\)\.accountId == request\.auth\.uid/);
+
+  const accountsBlock = rules.slice(
+    rules.indexOf('match /payAccounts/{accountId}'),
+    rules.indexOf('match /payStores/{storeId}')
+  );
+  assert.match(accountsBlock, /hasVerifiedTokenEmail\(\) && incoming\(\)\.email\.lower\(\) == request\.auth\.token\.email\.lower\(\)/);
+  assert.match(accountsBlock, /isMergedPlanFromDuplicate\(/);
+  assert.match(accountsBlock, /'pendingEmailChange'/);
+  assert.match(accountsBlock, /'mergedFromUids'/);
+
+  const activityBlock = rules.slice(
+    rules.indexOf('match /payActivity/{entryId}'),
+    rules.indexOf('match /paySettings/{docId}')
+  );
+  assert.match(activityBlock, /'account_security'/);
+  assert.match(activityBlock, /'account_merge'/);
 });

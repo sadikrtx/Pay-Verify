@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   Check,
@@ -7,9 +8,13 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Globe,
+  Loader2,
   Lock,
+  Pencil,
   RefreshCw,
   Save,
+  Trash2,
   Webhook,
   X,
 } from 'lucide-react';
@@ -22,7 +27,12 @@ import {
   formatMaskedWebhookSecret,
   resolveWebhookCardSummaryState,
 } from '../lib/credentialFormat';
+import {
+  deriveWebsiteNameFromWebhookUrl,
+  resolveStoreConnectionStatus,
+} from '../lib/webhookConnection';
 import type { PayStoreDoc } from '../types/payment';
+import { StoreConnectionBadge } from './WalletBadge';
 
 export interface StoreWebhookCardProps {
   store: PayStoreDoc;
@@ -37,12 +47,26 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
   isPaused = false,
   isPlatformStore = false,
 }) => {
-  const { saveStoreWebhook } = usePayVerify();
+  const { saveStoreWebhook, testStoreWebhookConnection } = usePayVerify();
 
   const [isChanging, setIsChanging] = useState(false);
   const [urlDraft, setUrlDraft] = useState('');
   const [secretDraft, setSecretDraft] = useState('');
+  const [websiteNameDraft, setWebsiteNameDraft] = useState('');
   const [showSecretDraft, setShowSecretDraft] = useState(false);
+
+  const [editingWebsiteName, setEditingWebsiteName] = useState(false);
+  const [inlineWebsiteName, setInlineWebsiteName] = useState('');
+  const [savingWebsiteName, setSavingWebsiteName] = useState(false);
+
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
+
+  const [testing, setTesting] = useState(false);
+  const [testResultBanner, setTestResultBanner] = useState<{
+    ok: boolean;
+    messageBn: string;
+  } | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,17 +85,28 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
     setIsChanging(false);
     setUrlDraft('');
     setSecretDraft('');
+    setWebsiteNameDraft('');
     setShowSecretDraft(false);
+    setEditingWebsiteName(false);
+    setInlineWebsiteName(store.connectedWebsiteName || '');
+    setConfirmRemove(false);
+    setTestResultBanner(null);
     setError(null);
     setSavedNotice(null);
     setFreshlySavedSecret(null);
     setCopiedTarget(null);
-  }, [store.id]);
+  }, [store.id, store.connectedWebsiteName]);
 
   const isActionable = canEdit && !isPaused;
   const webhookSummary = resolveWebhookCardSummaryState(store);
   const { hasSavedUrl, hasSavedSecret, hasSavedWebhook, attemptedDestination, unsetStatusLineBn } =
     webhookSummary;
+
+  const connectionStatus = useMemo(() => resolveStoreConnectionStatus(store), [store]);
+  const draftDerivedName = useMemo(
+    () => deriveWebsiteNameFromWebhookUrl(urlDraft).websiteName,
+    [urlDraft]
+  );
 
   const createdAtLine = formatStoreKeyCreatedAtLine(
     store.webhookSecretCreatedAtMs ?? store.webhookUpdatedAtMs ?? null,
@@ -96,12 +131,16 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
 
   const openFreshChangeForm = () => {
     if (!isActionable) return;
-    // Always open a completely fresh empty entry — never pre-fill old values
+    // Always open a completely fresh empty URL/secret entry — never pre-fill old values
     setUrlDraft('');
     setSecretDraft('');
+    setWebsiteNameDraft(store.connectedWebsiteName || '');
     setShowSecretDraft(false);
+    setEditingWebsiteName(false);
+    setConfirmRemove(false);
     setError(null);
     setSavedNotice(null);
+    setTestResultBanner(null);
     setFreshlySavedSecret(null);
     setIsChanging(true);
   };
@@ -110,6 +149,7 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
     setIsChanging(false);
     setUrlDraft('');
     setSecretDraft('');
+    setWebsiteNameDraft('');
     setShowSecretDraft(false);
     setError(null);
   };
@@ -128,9 +168,11 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
 
     const trimmedUrl = urlDraft.trim();
     const trimmedSecret = secretDraft.trim();
+    const trimmedWebsiteName = websiteNameDraft.trim();
+    const websiteNameChanged = trimmedWebsiteName !== (store.connectedWebsiteName || '').trim();
 
-    if (!trimmedUrl && !trimmedSecret) {
-      setError('সংরক্ষণ করতে নতুন Webhook URL অথবা নতুন Webhook Secret দিন।');
+    if (!trimmedUrl && !trimmedSecret && !websiteNameChanged) {
+      setError('সংরক্ষণ করতে নতুন Webhook URL, Webhook Secret অথবা ওয়েবসাইটের নাম দিন।');
       return;
     }
 
@@ -141,29 +183,102 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
 
     setError(null);
     setSavedNotice(null);
+    setTestResultBanner(null);
     setSaving(true);
 
     try {
       await saveStoreWebhook(store.id, {
         ...(trimmedUrl ? { webhookUrl: trimmedUrl } : {}),
         ...(trimmedSecret ? { webhookSecret: trimmedSecret } : {}),
+        ...(websiteNameChanged ? { connectedWebsiteName: trimmedWebsiteName } : {}),
       });
 
       setIsChanging(false);
       setUrlDraft('');
       setSecretDraft('');
+      setWebsiteNameDraft('');
       setShowSecretDraft(false);
 
       if (trimmedSecret) {
         setFreshlySavedSecret(trimmedSecret);
       } else {
-        setSavedNotice('নতুন Webhook URL সংরক্ষিত হয়েছে এবং পুরনোটি বদলে গেছে।');
+        setSavedNotice('Webhook তথ্য সংরক্ষিত হয়েছে।');
         window.setTimeout(() => setSavedNotice(null), 3500);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Webhook সংরক্ষণ করা যায়নি।');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveInlineWebsiteName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isActionable || savingWebsiteName) return;
+    setError(null);
+    setSavedNotice(null);
+    setSavingWebsiteName(true);
+    try {
+      await saveStoreWebhook(store.id, {
+        connectedWebsiteName: inlineWebsiteName.trim().slice(0, 80),
+      });
+      setEditingWebsiteName(false);
+      setSavedNotice('সংযুক্ত ওয়েবসাইটের নাম সংরক্ষিত হয়েছে।');
+      window.setTimeout(() => setSavedNotice(null), 3000);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'ওয়েবসাইটের নাম সংরক্ষণ করা যায়নি।');
+    } finally {
+      setSavingWebsiteName(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    if (!isActionable || testing || !hasSavedUrl) return;
+    setError(null);
+    setSavedNotice(null);
+    setTestResultBanner(null);
+    setConfirmRemove(false);
+    setTesting(true);
+    try {
+      const res = await testStoreWebhookConnection(store.id);
+      if (res.ok) {
+        setTestResultBanner({
+          ok: true,
+          messageBn: `সংযোগ পরীক্ষা সফল হয়েছে (HTTP ${String(res.status ?? 200)}) — এখন স্টোরটি সংযুক্ত দেখাচ্ছে।`,
+        });
+      } else {
+        setTestResultBanner({
+          ok: false,
+          messageBn: res.error
+            ? `সংযোগ পরীক্ষা ব্যর্থ হয়েছে: ${res.error}`
+            : `সংযোগ পরীক্ষা ব্যর্থ হয়েছে (HTTP ${String(res.status ?? 'ERR')})।`,
+        });
+      }
+    } catch (err: unknown) {
+      setTestResultBanner({
+        ok: false,
+        messageBn: err instanceof Error ? err.message : 'সংযোগ পরীক্ষা করা যায়নি।',
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleConfirmRemoveWebhook = async () => {
+    if (!isActionable || removing) return;
+    setError(null);
+    setSavedNotice(null);
+    setTestResultBanner(null);
+    setRemoving(true);
+    try {
+      await saveStoreWebhook(store.id, { clearWebhookUrl: true });
+      setConfirmRemove(false);
+      setSavedNotice('Webhook URL সরানো হয়েছে — স্টোর এখন সংযোগ বিচ্ছিন্ন।');
+      window.setTimeout(() => setSavedNotice(null), 3500);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Webhook মুছে ফেলা যায়নি।');
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -179,25 +294,99 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
           <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
             <Webhook className="w-5 h-5" />
           </div>
-          <h2
-            className={`${isPlatformStore ? 'text-lg sm:text-xl' : 'text-lg'} font-bold text-slate-900 leading-snug break-words`}
-          >
-            Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা
-          </h2>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                className={`${isPlatformStore ? 'text-lg sm:text-xl' : 'text-lg'} font-bold text-slate-900 leading-snug break-words`}
+              >
+                Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা
+              </h2>
+              <StoreConnectionBadge
+                status={connectionStatus}
+                testId="webhook-connection-badge"
+              />
+            </div>
+            <p className="text-xs text-slate-600">{connectionStatus.statusDescriptionBn}</p>
+          </div>
         </div>
 
-        {isActionable && hasSavedWebhook && !isChanging && !freshlySavedSecret && (
-          <button
-            type="button"
-            onClick={openFreshChangeForm}
-            data-testid="change-webhook-btn"
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors shrink-0"
-          >
-            <RefreshCw className="w-4 h-4 text-[#0F766E]" />
-            পরিবর্তন করুন
-          </button>
+        {isActionable && !isChanging && !freshlySavedSecret && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {hasSavedUrl && (
+              <button
+                type="button"
+                disabled={testing || saving || removing}
+                onClick={() => void handleTestConnection()}
+                data-testid="test-webhook-connection-btn"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0B3B36] disabled:opacity-50 transition-colors shadow-xs"
+              >
+                {testing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Activity className="w-4 h-4" />
+                )}
+                {testing ? 'পরীক্ষা হচ্ছে...' : 'সংযোগ পরীক্ষা করুন'}
+              </button>
+            )}
+            {hasSavedWebhook && (
+              <button
+                type="button"
+                disabled={testing || removing}
+                onClick={openFreshChangeForm}
+                data-testid="change-webhook-btn"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className="w-4 h-4 text-[#0F766E]" />
+                পরিবর্তন করুন
+              </button>
+            )}
+            {hasSavedUrl && (
+              <button
+                type="button"
+                disabled={testing || removing}
+                onClick={() => setConfirmRemove((v) => !v)}
+                data-testid="remove-webhook-btn"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-sm font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                মুছুন
+              </button>
+            )}
+          </div>
         )}
       </div>
+
+      {/* Inline Remove Confirmation */}
+      {confirmRemove && !isChanging && !freshlySavedSecret && (
+        <div
+          data-testid="confirm-remove-webhook-box"
+          className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-950 space-y-2.5"
+        >
+          <div className="font-bold">Webhook URL মুছে সংযোগ বিচ্ছিন্ন করবেন?</div>
+          <p className="text-xs text-rose-900 leading-relaxed">
+            Webhook URL সরালে এই স্টোরে আর স্বয়ংক্রিয় পেমেন্টের খবর পাঠানো হবে না এবং স্ট্যাটাস “সংযোগ বিচ্ছিন্ন” দেখাবে।
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={removing}
+              onClick={() => setConfirmRemove(false)}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-rose-300 bg-white text-xs font-semibold text-rose-900 hover:bg-rose-100"
+            >
+              বাতিল
+            </button>
+            <button
+              type="button"
+              disabled={removing}
+              onClick={() => void handleConfirmRemoveWebhook()}
+              data-testid="confirm-remove-webhook-btn"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800 disabled:opacity-50"
+            >
+              {removing ? 'মুছে ফেলা হচ্ছে...' : 'হ্যাঁ, সংযোগ বিচ্ছিন্ন করুন'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div
@@ -217,6 +406,24 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
         >
           <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0 mt-0.5" />
           <span className="leading-relaxed">{savedNotice}</span>
+        </div>
+      )}
+
+      {testResultBanner && (
+        <div
+          data-testid="webhook-test-result-banner"
+          className={`flex items-start gap-2.5 p-3.5 rounded-xl border text-sm font-medium ${
+            testResultBanner.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          {testResultBanner.ok ? (
+            <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4.5 h-4.5 text-rose-600 shrink-0 mt-0.5" />
+          )}
+          <span className="leading-relaxed">{testResultBanner.messageBn}</span>
         </div>
       )}
 
@@ -273,7 +480,7 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
         </div>
       )}
 
-      {/* SAVED (LOCKED) SUMMARY — ZERO EDITABLE INPUT FIELDS */}
+      {/* SAVED (LOCKED) SUMMARY — ZERO UNSOLICITED EDITABLE URL INPUTS */}
       {!freshlySavedSecret && !isChanging && hasSavedWebhook && (
         <div
           data-testid="webhook-locked-summary"
@@ -290,16 +497,128 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
             </span>
           </div>
 
+          {/* Connected Website Display Name (Derived + Editable) */}
+          <div
+            data-testid="connected-website-name-row"
+            className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                <Globe className="w-4 h-4 text-[#0F766E] shrink-0" />
+                <span>সংযুক্ত ওয়েবসাইটের নাম</span>
+              </div>
+              {isActionable && !editingWebsiteName && (
+                <button
+                  type="button"
+                  data-testid="edit-connected-website-name-btn"
+                  onClick={() => {
+                    setInlineWebsiteName(store.connectedWebsiteName || '');
+                    setEditingWebsiteName(true);
+                    setError(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <Pencil className="w-3 h-3" />
+                  নাম পরিবর্তন
+                </button>
+              )}
+            </div>
+
+            {editingWebsiteName ? (
+              <form onSubmit={handleSaveInlineWebsiteName} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={inlineWebsiteName}
+                  onChange={(e) => setInlineWebsiteName(e.target.value)}
+                  data-testid="connected-website-name-input"
+                  placeholder={connectionStatus.derivedWebsiteName || 'যেমন: SendX BD'}
+                  className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingWebsiteName}
+                  data-testid="save-connected-website-name-btn"
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#0B3B36] disabled:opacity-50"
+                >
+                  {savingWebsiteName ? 'সংরক্ষণ...' : 'সংরক্ষণ'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingWebsiteName}
+                  onClick={() => setEditingWebsiteName(false)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  বাতিল
+                </button>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  data-testid="connected-website-name-value"
+                  className="text-sm font-bold text-slate-900"
+                >
+                  {connectionStatus.websiteDisplayName || 'নির্ধারিত হয়নি'}
+                </span>
+                {connectionStatus.websiteDomain && (
+                  <span className="text-xs font-mono text-slate-500">
+                    ডোমেইন: {connectionStatus.websiteDomain}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Connection Telemetry Grid: Last Success Time + Failure Count + Domain */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="text-[11px] font-semibold text-slate-500">সর্বশেষ সফল Webhook</div>
+              <div
+                data-testid="webhook-last-success-time"
+                className="text-xs font-bold text-slate-900 mt-1"
+              >
+                {connectionStatus.lastSuccessAtMs
+                  ? formatBanglaDateTime(connectionStatus.lastSuccessAtMs)
+                  : 'এখনো সফল হয়নি'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="text-[11px] font-semibold text-slate-500">ব্যর্থতার সংখ্যা</div>
+              <div
+                data-testid="webhook-failure-count"
+                className={`text-xs font-bold tabular-nums mt-1 ${
+                  connectionStatus.failureCount > 0 ? 'text-rose-700' : 'text-slate-900'
+                }`}
+              >
+                {`${connectionStatus.failureCount.toLocaleString('bn-BD')} বার`}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="text-[11px] font-semibold text-slate-500">সংযুক্ত ডোমেইন</div>
+              <div
+                data-testid="webhook-connected-domain"
+                className="text-xs font-mono font-bold text-slate-900 mt-1 truncate"
+                title={connectionStatus.websiteDomain || ''}
+              >
+                {connectionStatus.websiteDomain || '—'}
+              </div>
+            </div>
+          </div>
+
           <div className="space-y-3.5">
-            {/* Saved Webhook URL (read-only + Copy) */}
+            {/* Saved Webhook URL (masked + Copy) */}
             <div>
-              <div className="text-sm font-semibold text-slate-700 mb-1.5">Webhook URL</div>
+              <div className="text-sm font-semibold text-slate-700 mb-1.5">
+                Webhook URL (মাস্ক করা)
+              </div>
               <div className="flex items-start gap-2">
                 <div
                   data-testid="saved-webhook-url-value"
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-sm text-slate-900 break-all select-all leading-relaxed"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-sm text-slate-900 break-all select-none leading-relaxed"
                 >
-                  {hasSavedUrl ? store.webhookUrl : 'সেট করা হয়নি'}
+                  {hasSavedUrl
+                    ? connectionStatus.maskedWebhookUrl || store.webhookUrl
+                    : 'সেট করা হয়নি'}
                 </div>
                 {hasSavedUrl && (
                   <button
@@ -364,29 +683,58 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
       {!freshlySavedSecret && !isChanging && !hasSavedWebhook && (
         <div
           data-testid="webhook-empty-box"
-          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200"
+          className="space-y-3 p-4 rounded-xl bg-slate-50 border border-slate-200"
         >
-          <span
-            data-testid="webhook-unset-status-text"
-            className="text-[15px] leading-relaxed text-slate-700"
-          >
-            {unsetStatusLineBn}
-          </span>
-          {isActionable && (
-            <button
-              type="button"
-              onClick={openFreshChangeForm}
-              data-testid="setup-webhook-btn"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0B3B36] shadow-xs shrink-0 transition-colors"
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span
+              data-testid="webhook-unset-status-text"
+              className="text-[15px] leading-relaxed text-slate-700"
             >
-              <Webhook className="w-4 h-4" />
-              Webhook সেট করুন
-            </button>
+              {unsetStatusLineBn}
+            </span>
+            {isActionable && (
+              <button
+                type="button"
+                onClick={openFreshChangeForm}
+                data-testid="setup-webhook-btn"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0B3B36] shadow-xs shrink-0 transition-colors"
+              >
+                <Webhook className="w-4 h-4" />
+                Webhook সেট করুন
+              </button>
+            )}
+          </div>
+
+          {(connectionStatus.lastSuccessAtMs !== null || connectionStatus.failureCount > 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/80">
+              <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">সর্বশেষ সফল Webhook</div>
+                <div
+                  data-testid="webhook-last-success-time"
+                  className="text-xs font-bold text-slate-900 mt-0.5"
+                >
+                  {connectionStatus.lastSuccessAtMs
+                    ? formatBanglaDateTime(connectionStatus.lastSuccessAtMs)
+                    : 'এখনো সফল হয়নি'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">ব্যর্থতার সংখ্যা</div>
+                <div
+                  data-testid="webhook-failure-count"
+                  className={`text-xs font-bold tabular-nums mt-0.5 ${
+                    connectionStatus.failureCount > 0 ? 'text-rose-700' : 'text-slate-900'
+                  }`}
+                >
+                  {`${connectionStatus.failureCount.toLocaleString('bn-BD')} বার`}
+                </div>
+              </div>
+            </div>
           )}
         </div>
       )}
 
-      {/* FRESH EMPTY ENTRY FORM (FOR SETUP OR REPLACEMENT — NEVER PRE-FILLED WITH OLD VALUES) */}
+      {/* FRESH EMPTY ENTRY FORM (FOR SETUP OR REPLACEMENT — NEVER PRE-FILLED WITH OLD URL/SECRET) */}
       {!freshlySavedSecret && isChanging && (
         <form
           onSubmit={handleSaveWebhook}
@@ -419,11 +767,39 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
               placeholder="https://your-app.com/api/payverify-webhook"
               className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
             />
+            {draftDerivedName && (
+              <p className="text-xs font-medium text-[#0F766E]">
+                শনাক্ত করা ওয়েবসাইট নাম: {draftDerivedName}
+              </p>
+            )}
             {hasSavedUrl && (
               <p className="text-xs text-slate-600">
                 নতুন URL লিখলে পুরনো URL বদলে যাবে; ফাঁকা রাখলে আগের URL অপরিবর্তিত থাকবে।
               </p>
             )}
+          </div>
+
+          <div className="space-y-2">
+            <label
+              htmlFor={`webhook-website-name-${store.id}`}
+              className="block text-[15px] font-semibold text-slate-800"
+            >
+              সংযুক্ত ওয়েবসাইটের নাম (ঐচ্ছিক)
+            </label>
+            <input
+              id={`webhook-website-name-${store.id}`}
+              data-testid="webhook-website-name-input"
+              type="text"
+              maxLength={80}
+              value={websiteNameDraft}
+              onChange={(e) => setWebsiteNameDraft(e.target.value)}
+              placeholder={
+                draftDerivedName ||
+                connectionStatus.derivedWebsiteName ||
+                'ফাঁকা রাখলে ডোমেইন থেকে স্বয়ংক্রিয়ভাবে নেওয়া হবে (যেমন: sendxbd)'
+              }
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+            />
           </div>
 
           <div className="space-y-2 pt-3 border-t border-slate-200/80">
@@ -542,6 +918,11 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
               >
                 {lastWebhook.ok ? 'সফল' : 'ব্যর্থ'}
               </span>
+              {lastWebhook.isTestPing && (
+                <span className="px-2 py-0.5 rounded-md border border-teal-200 bg-teal-50 text-teal-800 text-xs font-semibold">
+                  টেস্ট পিং
+                </span>
+              )}
               <span className="font-mono text-sm text-slate-800 break-all">
                 অর্ডার: {lastWebhook.orderId || '—'}
               </span>

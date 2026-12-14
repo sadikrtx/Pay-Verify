@@ -175,6 +175,8 @@
         "appDownloadedAt": { "type": "string", "format": "date-time" },
         "lastChangelogReadAt": { "type": "string", "format": "date-time" },
         "tokensRevokedAt": { "type": "string", "format": "date-time" },
+        "pendingEmailChange": { "type": "object" },
+        "mergedFromUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -204,6 +206,9 @@
         "webhookSecretCreatedAt": { "type": "string", "format": "date-time" },
         "webhookUpdatedAt": { "type": "string", "format": "date-time" },
         "lastWebhook": { "type": "object" },
+        "connectedWebsiteName": { "type": "string", "maxLength": 80 },
+        "lastWebhookSuccessAt": { "type": "string", "format": "date-time" },
+        "webhookFailureCount": { "type": "integer" },
         "logoUrl": { "type": "string", "maxLength": 512 },
         "logoDataUrl": { "type": "string", "maxLength": 65000 },
         "websiteUrl": { "type": "string", "maxLength": 512 },

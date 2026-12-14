@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link2Off } from 'lucide-react';
 import {
   WALLET_META,
   type SessionStatus,
@@ -6,6 +7,7 @@ import {
   type StoreLifecycleStatus,
   type WalletMethod,
 } from '../types/payment';
+import type { StoreConnectionStatus } from '../lib/webhookConnection';
 import { PaymentLogo } from './PaymentLogo';
 
 export const WalletMethodChip: React.FC<{ method: WalletMethod | null | undefined }> = ({
@@ -193,4 +195,52 @@ export const StoreStatusPill: React.FC<{
     </span>
   );
 };
+
+export const StoreConnectionBadge: React.FC<{
+  status: StoreConnectionStatus;
+  testId?: string;
+  compact?: boolean;
+}> = ({ status, testId, compact = false }) => {
+  if (status.connected) {
+    return (
+      <span
+        data-testid={testId}
+        data-connection-state="connected"
+        title={status.badgeLabelBn}
+        className={`inline-flex items-center gap-1.5 rounded-full border bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold max-w-full ${
+          compact ? 'px-2.5 py-0.5 text-[11px]' : 'px-3 py-1 text-xs'
+        }`}
+      >
+        <span
+          className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+          aria-hidden="true"
+        />
+        <span className="truncate">{status.badgeLabelBn}</span>
+      </span>
+    );
+  }
+
+  const isFailed = status.tone === 'failed';
+  return (
+    <span
+      data-testid={testId}
+      data-connection-state={isFailed ? 'failed' : 'disconnected'}
+      title={status.statusDescriptionBn}
+      className={`inline-flex items-center gap-1.5 rounded-full border font-semibold whitespace-nowrap ${
+        compact ? 'px-2.5 py-0.5 text-[11px]' : 'px-3 py-1 text-xs'
+      } ${
+        isFailed
+          ? 'bg-rose-50 border-rose-200 text-rose-800'
+          : 'bg-slate-100 border-slate-200 text-slate-600'
+      }`}
+    >
+      <Link2Off
+        className={`w-3.5 h-3.5 shrink-0 ${isFailed ? 'text-rose-600' : 'text-slate-500'}`}
+        aria-hidden="true"
+      />
+      <span>{status.badgeLabelBn}</span>
+    </span>
+  );
+};
+
 

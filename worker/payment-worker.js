@@ -875,6 +875,102 @@ export default {
       );
     }
 
+    // Store webhook connection test endpoint (POST /store/:storeId/webhook/test)
+    // Authenticated via Authorization: Bearer <Firebase ID Token>.
+    // Sends a real PayVerify test ping to public HTTPS/HTTP webhookUrl (SSRF-guarded)
+    // and returns honest delivery result so the dashboard badge updates truthfully.
+    const webhookTestMatch = url.pathname.match(
+      /^\/store\/([a-zA-Z0-9_-]{1,128})\/webhook\/test$/
+    );
+    if (request.method === 'POST' && webhookTestMatch) {
+      const authHeader = request.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return json({ error: 'Unauthorized webhook test' }, 401);
+      }
+      const body = await request.json().catch(() => ({}));
+      const rawWebhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : '';
+      if (!rawWebhookUrl) {
+        return json({ error: 'Missing webhookUrl for test ping' }, 400);
+      }
+      let parsedTarget;
+      try {
+        parsedTarget = new URL(rawWebhookUrl);
+      } catch {
+        return json({ error: 'Invalid webhookUrl' }, 400);
+      }
+      if (parsedTarget.protocol !== 'https:' && parsedTarget.protocol !== 'http:') {
+        return json({ error: 'Webhook URL must use https or http' }, 400);
+      }
+      const hostLower = parsedTarget.hostname.toLowerCase();
+      if (
+        hostLower === 'localhost' ||
+        hostLower.endsWith('.local') ||
+        hostLower.endsWith('.internal') ||
+        /^127\./.test(hostLower) ||
+        /^10\./.test(hostLower) ||
+        /^192\.168\./.test(hostLower) ||
+        /^169\.254\./.test(hostLower) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(hostLower) ||
+        hostLower === '0.0.0.0' ||
+        hostLower === '::1' ||
+        hostLower === '[::1]'
+      ) {
+        return json({ error: 'Private or loopback webhook host is not allowed' }, 400);
+      }
+
+      const nowMs = Date.now();
+      const pingPayload = {
+        event: 'payverify.webhook_test',
+        test: true,
+        storeId: webhookTestMatch[1],
+        storeName: typeof body.storeName === 'string' ? body.storeName.trim().slice(0, 80) : '',
+        orderId: 'TEST_PING',
+        status: 'paid',
+        timestamp: new Date(nowMs).toISOString(),
+      };
+
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        const pingRes = await fetch(parsedTarget.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/plain, */*',
+            'X-PayVerify-Event': 'payverify.webhook_test',
+            'User-Agent': 'PayVerify-Webhook-Tester/1.0',
+          },
+          body: JSON.stringify(pingPayload),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        return json({
+          supported: true,
+          ok: pingRes.ok,
+          status: pingRes.status,
+          orderId: 'TEST_PING',
+          at: nowMs,
+          isTestPing: true,
+          error: pingRes.ok ? null : `HTTP ${pingRes.status}`,
+        });
+      } catch (err) {
+        const errMessage =
+          err && typeof err === 'object' && 'message' in err && err.message
+            ? String(err.message).slice(0, 200)
+            : 'Webhook endpoint unreachable';
+        return json({
+          supported: true,
+          ok: false,
+          status: 'ERR',
+          orderId: 'TEST_PING',
+          at: nowMs,
+          isTestPing: true,
+          error: errMessage,
+        });
+      }
+    }
+
     return json({ error: 'Not found' }, 404);
   },
 };

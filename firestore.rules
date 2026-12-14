@@ -29,6 +29,61 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedTokenEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email_verified == true;
+    }
+
+    function isSameVerifiedEmailAccount(targetAccountId) {
+      return hasVerifiedTokenEmail()
+        && isValidId(targetAccountId)
+        && targetAccountId != request.auth.uid
+        && exists(/databases/$(database)/documents/payAccounts/$(targetAccountId))
+        && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.isSuperAdmin != true
+        && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.email.lower() == request.auth.token.email.lower();
+    }
+
+    function isValidPendingEmailChange(val) {
+      return val == null
+        || (val is map
+          && val.keys().hasAll(['newEmail', 'previousEmail', 'requestedAtMs'])
+          && val.keys().hasOnly(['newEmail', 'previousEmail', 'requestedAtMs'])
+          && val.newEmail is string && val.newEmail.size() >= 3 && val.newEmail.size() <= 160
+          && val.previousEmail is string && val.previousEmail.size() >= 3 && val.previousEmail.size() <= 160
+          && val.requestedAtMs is int && val.requestedAtMs > 0);
+    }
+
+    function isValidMergedFromUids(val) {
+      return val is list && val.size() <= 10;
+    }
+
+    function isMergedPlanFromDuplicate(inc, ex, dupId) {
+      return isSameVerifiedEmailAccount(dupId)
+        && isMergedPlanFromDuplicateDoc(inc, ex, get(/databases/$(database)/documents/payAccounts/$(dupId)).data);
+    }
+
+    function isMergedPlanFromDuplicateDoc(inc, ex, dup) {
+      return inc.isSuperAdmin == ex.isSuperAdmin
+        && inc.email == ex.email
+        && inc.planStatus in [ex.planStatus, dup.planStatus]
+        && inc.planTier in [ex.planTier, dup.planTier]
+        && (!inc.keys().hasAny(['planId'])
+          || inc.planId == (ex.keys().hasAny(['planId']) ? ex.planId : null)
+          || inc.planId == (dup.keys().hasAny(['planId']) ? dup.planId : null))
+        && (inc.paidUntil == ex.paidUntil || inc.paidUntil == dup.paidUntil)
+        && (inc.trialEndsAt == ex.trialEndsAt || inc.trialEndsAt == dup.trialEndsAt)
+        && (inc.dailySessionCap == ex.dailySessionCap || inc.dailySessionCap == dup.dailySessionCap)
+        && (!inc.keys().hasAny(['dailySessionCapOverride'])
+          || inc.dailySessionCapOverride == (ex.keys().hasAny(['dailySessionCapOverride']) ? ex.dailySessionCapOverride : null)
+          || inc.dailySessionCapOverride == (dup.keys().hasAny(['dailySessionCapOverride']) ? dup.dailySessionCapOverride : null))
+        && (!inc.keys().hasAny(['storeLimitOverride'])
+          || inc.storeLimitOverride == (ex.keys().hasAny(['storeLimitOverride']) ? ex.storeLimitOverride : null)
+          || inc.storeLimitOverride == (dup.keys().hasAny(['storeLimitOverride']) ? dup.storeLimitOverride : null))
+        && (!inc.keys().hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(inc.ownedAddons));
+    }
+
     // Designated verified Super Admins (zero DB reads; safe in allow list & single-doc ops)
     function isSuperAdmin() {
       return isSignedIn()
@@ -377,6 +432,7 @@ service cloud.firestore {
           'dailySessionCap', 'dailySessionCapOverride', 'storeLimitOverride',
           'ownedAddons', 'activationSource', 'purchaseId', 'createdByAdminUid',
           'appDownloadedAt', 'lastChangelogReadAt', 'tokensRevokedAt',
+          'pendingEmailChange', 'mergedFromUids',
           'createdAt', 'updatedAt'
         ])
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
@@ -397,6 +453,8 @@ service cloud.firestore {
         && (!data.keys().hasAny(['appDownloadedAt']) || data.appDownloadedAt == null || data.appDownloadedAt is timestamp || data.appDownloadedAt is int)
         && (!data.keys().hasAny(['lastChangelogReadAt']) || data.lastChangelogReadAt == null || data.lastChangelogReadAt is timestamp || data.lastChangelogReadAt is int)
         && (!data.keys().hasAny(['tokensRevokedAt']) || data.tokensRevokedAt == null || data.tokensRevokedAt is timestamp || data.tokensRevokedAt is int)
+        && (!data.keys().hasAny(['pendingEmailChange']) || isValidPendingEmailChange(data.pendingEmailChange))
+        && (!data.keys().hasAny(['mergedFromUids']) || isValidMergedFromUids(data.mergedFromUids))
         && (data.createdAt is timestamp || data.createdAt is int)
         && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp || data.updatedAt is int);
     }
@@ -405,10 +463,12 @@ service cloud.firestore {
     // Client updates strictly enforce affectedKeys().hasOnly(...) per role branch.
     function isValidPayAccountUpdate(data, oldData) {
       let changed = data.diff(oldData).affectedKeys();
-      return (!changed.hasAny(['displayName']) || (data.displayName is string && data.displayName.size() <= 80))
+      return (!changed.hasAny(['email']) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 160))
+        && (!changed.hasAny(['displayName']) || (data.displayName is string && data.displayName.size() <= 80))
         && (!changed.hasAny(['planStatus']) || data.planStatus in ['trial', 'active', 'suspended'])
         && (!changed.hasAny(['planTier']) || data.planTier in ['basic', 'pro'])
         && (!changed.hasAny(['planId']) || data.planId == null || (data.planId is string && data.planId.size() <= 128))
+        && (!changed.hasAny(['trialEndsAt']) || data.trialEndsAt is timestamp || data.trialEndsAt is int)
         && (!changed.hasAny(['paidUntil']) || data.paidUntil == null || data.paidUntil is timestamp || data.paidUntil is int)
         && (!changed.hasAny(['dailySessionCap']) || (data.dailySessionCap is int && data.dailySessionCap >= 0 && data.dailySessionCap <= 1000000))
         && (!changed.hasAny(['dailySessionCapOverride']) || data.dailySessionCapOverride == null || (data.dailySessionCapOverride is int && data.dailySessionCapOverride >= 1 && data.dailySessionCapOverride <= 1000000))
@@ -416,7 +476,27 @@ service cloud.firestore {
         && (!changed.hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(data.ownedAddons))
         && (!changed.hasAny(['lastChangelogReadAt']) || data.lastChangelogReadAt == null || data.lastChangelogReadAt is timestamp || data.lastChangelogReadAt is int)
         && (!changed.hasAny(['tokensRevokedAt']) || data.tokensRevokedAt == null || data.tokensRevokedAt is timestamp || data.tokensRevokedAt is int)
+        && (!changed.hasAny(['pendingEmailChange']) || isValidPendingEmailChange(data.pendingEmailChange))
+        && (!changed.hasAny(['mergedFromUids']) || isValidMergedFromUids(data.mergedFromUids))
         && (!changed.hasAny(['updatedAt']) || data.updatedAt is timestamp);
+    }
+
+    function isValidLastWebhookMap(val) {
+      return val is map
+        && val.size() <= 10
+        && val.keys().hasOnly([
+          'ok', 'status', 'orderId', 'at', 'error', 'url', 'targetUrl', 'destination', 'isTestPing', 'lastSuccessAt'
+        ])
+        && (!val.keys().hasAny(['ok']) || val.ok is bool)
+        && (!val.keys().hasAny(['status']) || val.status is int || (val.status is string && val.status.size() <= 24))
+        && (!val.keys().hasAny(['orderId']) || val.orderId == null || (val.orderId is string && val.orderId.size() <= 64))
+        && (!val.keys().hasAny(['at']) || val.at == null || val.at is timestamp || val.at is int || (val.at is string && val.at.size() <= 48))
+        && (!val.keys().hasAny(['error']) || val.error == null || (val.error is string && val.error.size() <= 300))
+        && (!val.keys().hasAny(['url']) || val.url == null || (val.url is string && val.url.size() <= 256))
+        && (!val.keys().hasAny(['targetUrl']) || val.targetUrl == null || (val.targetUrl is string && val.targetUrl.size() <= 256))
+        && (!val.keys().hasAny(['destination']) || val.destination == null || (val.destination is string && val.destination.size() <= 256))
+        && (!val.keys().hasAny(['isTestPing']) || val.isTestPing is bool)
+        && (!val.keys().hasAny(['lastSuccessAt']) || val.lastSuccessAt == null || val.lastSuccessAt is timestamp || val.lastSuccessAt is int || (val.lastSuccessAt is string && val.lastSuccessAt.size() <= 48));
     }
 
     function isValidPayStore(data) {
@@ -429,6 +509,7 @@ service cloud.firestore {
           'accountId', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
           'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
+          'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
           'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
           'liveConfirmedManually', 'status', 'suspended', 'apiCredential', 'xadikConnector', 'createdAt', 'updatedAt'
         ])
@@ -458,7 +539,10 @@ service cloud.firestore {
         && (!data.keys().hasAny(['webhookSecretTail']) || data.webhookSecretTail == null || (data.webhookSecretTail is string && data.webhookSecretTail.size() <= 8))
         && (!data.keys().hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp || data.webhookSecretCreatedAt is int)
         && (!data.keys().hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp || data.webhookUpdatedAt is int)
-        && (!data.keys().hasAny(['lastWebhook']) || data.lastWebhook == null || data.lastWebhook is map)
+        && (!data.keys().hasAny(['lastWebhook']) || data.lastWebhook == null || isValidLastWebhookMap(data.lastWebhook))
+        && (!data.keys().hasAny(['connectedWebsiteName']) || (data.connectedWebsiteName is string && data.connectedWebsiteName.size() <= 80))
+        && (!data.keys().hasAny(['lastWebhookSuccessAt']) || data.lastWebhookSuccessAt == null || data.lastWebhookSuccessAt is timestamp || data.lastWebhookSuccessAt is int)
+        && (!data.keys().hasAny(['webhookFailureCount']) || (data.webhookFailureCount is int && data.webhookFailureCount >= 0 && data.webhookFailureCount <= 1000000))
         && (!data.keys().hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!data.keys().hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
         && (!data.keys().hasAny(['websiteUrl']) || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
@@ -497,6 +581,10 @@ service cloud.firestore {
         && (!changed.hasAny(['webhookSecretTail']) || data.webhookSecretTail == null || (data.webhookSecretTail is string && data.webhookSecretTail.size() <= 8))
         && (!changed.hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp)
         && (!changed.hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp)
+        && (!changed.hasAny(['lastWebhook']) || data.lastWebhook == null || isValidLastWebhookMap(data.lastWebhook))
+        && (!changed.hasAny(['connectedWebsiteName']) || (data.connectedWebsiteName is string && data.connectedWebsiteName.size() <= 80))
+        && (!changed.hasAny(['lastWebhookSuccessAt']) || data.lastWebhookSuccessAt == null || data.lastWebhookSuccessAt is timestamp || data.lastWebhookSuccessAt is int)
+        && (!changed.hasAny(['webhookFailureCount']) || (data.webhookFailureCount is int && data.webhookFailureCount >= 0 && data.webhookFailureCount <= 1000000))
         && (!changed.hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!changed.hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
         && (!changed.hasAny(['websiteUrl']) || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
@@ -884,11 +972,18 @@ service cloud.firestore {
     match /payDirectory/{emailHash} {
       allow get: if isValidSha256(emailHash) && isSignedIn();
       allow list: if false;
-      allow create, update: if isValidSha256(emailHash)
+      allow create: if isValidSha256(emailHash)
         && isValidPayDirectory(incoming())
         && isSignedIn()
         && incoming().accountId == request.auth.uid;
-      allow delete: if false;
+      allow update: if isValidSha256(emailHash)
+        && isValidPayDirectory(incoming())
+        && isSignedIn()
+        && incoming().accountId == request.auth.uid
+        && (existing().accountId == request.auth.uid || isSameVerifiedEmailAccount(existing().accountId));
+      allow delete: if isValidSha256(emailHash)
+        && isSignedIn()
+        && (existing().accountId == request.auth.uid || isSuperAdmin() || isSameVerifiedEmailAccount(existing().accountId));
     }
 
     match /payPlans/{planId} {
@@ -999,7 +1094,14 @@ service cloud.firestore {
 
     match /payAccounts/{accountId} {
       allow get: if isValidId(accountId) && isSignedIn()
-        && (accountId == request.auth.uid || isSuperAdmin() || hasStaffRule('merchants', 'view') || hasStaffRule('reports', 'view') || hasStaffRule('notifications', 'view'));
+        && (
+          accountId == request.auth.uid ||
+          isSameVerifiedEmailAccount(accountId) ||
+          isSuperAdmin() ||
+          hasStaffRule('merchants', 'view') ||
+          hasStaffRule('reports', 'view') ||
+          hasStaffRule('notifications', 'view')
+        );
       allow list: if isSuperAdmin() || (isSignedIn() && resource.data.email != '');
       allow create: if isValidId(accountId)
         && isValidPayAccount(incoming())
@@ -1022,21 +1124,41 @@ service cloud.firestore {
         && isValidPayAccountUpdate(incoming(), existing())
         && isSignedIn()
         && (!existing().keys().hasAny(['createdAt']) || incoming().createdAt == existing().createdAt)
-        && incoming().email == existing().email
         && incoming().isSuperAdmin == existing().isSuperAdmin
         && (
-          // Account holder can only update displayName, lastChangelogReadAt, tokensRevokedAt
+          // Account holder can update displayName, pendingEmailChange, lastChangelogReadAt, tokensRevokedAt,
+          // and sync verified email ONLY when it matches request.auth.token.email with email_verified == true.
           (accountId == request.auth.uid
+            && (incoming().email == existing().email || (hasVerifiedTokenEmail() && incoming().email.lower() == request.auth.token.email.lower()))
             && incoming().planStatus == existing().planStatus
             && incoming().planTier == existing().planTier
             && incoming().paidUntil == existing().paidUntil
             && incoming().trialEndsAt == existing().trialEndsAt
             && incoming().dailySessionCap == existing().dailySessionCap
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'lastChangelogReadAt', 'tokensRevokedAt', 'updatedAt'
+              'displayName', 'email', 'pendingEmailChange', 'lastChangelogReadAt', 'tokensRevokedAt', 'updatedAt'
+            ])) ||
+          // Same verified-email duplicate account consolidation into the signed-in merchant's canonical UID
+          (accountId == request.auth.uid
+            && hasVerifiedTokenEmail()
+            && incoming().email == existing().email
+            && incoming().keys().hasAny(['mergedFromUids'])
+            && incoming().mergedFromUids is list
+            && incoming().mergedFromUids.size() >= 1
+            && incoming().mergedFromUids.size() <= 10
+            && isMergedPlanFromDuplicate(
+              incoming(),
+              existing(),
+              incoming().mergedFromUids[incoming().mergedFromUids.size() - 1]
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'planId', 'planStatus', 'planTier', 'paidUntil', 'trialEndsAt',
+              'dailySessionCap', 'dailySessionCapOverride', 'storeLimitOverride',
+              'ownedAddons', 'mergedFromUids', 'updatedAt'
             ])) ||
           // Super Admin or Staff with merchants.edit can manage planId, planStatus, planTier, paidUntil, overrides, ownedAddons (NEVER on a Super Admin account by staff)
           ((isSuperAdmin() || (hasStaffRule('merchants', 'edit') && existing().isSuperAdmin != true))
+            && incoming().email == existing().email
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'planId', 'planStatus', 'planTier', 'paidUntil',
               'dailySessionCap', 'dailySessionCapOverride', 'storeLimitOverride',
@@ -1045,9 +1167,13 @@ service cloud.firestore {
         );
       allow delete: if isValidId(accountId)
         && isSignedIn()
-        && (isSuperAdmin() || hasStaffRule('merchants', 'delete'))
         && existing().isSuperAdmin != true
-        && accountId != request.auth.uid;
+        && accountId != request.auth.uid
+        && (
+          isSuperAdmin() ||
+          hasStaffRule('merchants', 'delete') ||
+          isSameVerifiedEmailAccount(accountId)
+        );
     }
 
     match /payStores/{storeId} {
@@ -1055,6 +1181,7 @@ service cloud.firestore {
         && (
           isStorePrimaryOwner(existing()) ||
           isStoreMember(existing()) ||
+          isSameVerifiedEmailAccount(existing().accountId) ||
           isSuperAdmin() ||
           hasStaffRule('merchants', 'view') ||
           hasStaffRule('payments', 'view') ||
@@ -1106,6 +1233,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
@@ -1123,6 +1251,7 @@ service cloud.firestore {
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
               'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
@@ -1139,6 +1268,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
@@ -1155,8 +1285,16 @@ service cloud.firestore {
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
-            ]))
+            ])) ||
+          // Verified same-email duplicate account merge: transfer store ownership to surviving UID
+          (storeId != 'store_platform_subscription'
+            && existing().type != 'platform'
+            && isSameVerifiedEmailAccount(existing().accountId)
+            && incoming().accountId == request.auth.uid
+            && incoming().type == existing().type
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'updatedAt']))
         );
       allow delete: if isValidId(storeId) && isSignedIn()
         && storeId != 'store_platform_subscription'
@@ -1170,6 +1308,7 @@ service cloud.firestore {
       // Strictly tenant-isolated; also allows account to read its own subscription receipts, or Super Admin / authorized Staff
       allow get: if isValidId(sessionId) && isSignedIn() && (
         (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
+        (existing().keys().hasAny(['accountId']) && isSameVerifiedEmailAccount(existing().accountId)) ||
         (existing().keys().hasAny(['subscriptionRefAccountId']) && existing().subscriptionRefAccountId == request.auth.uid) ||
         (existing().keys().hasAny(['storeId']) && isValidId(existing().storeId)
           && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
@@ -1233,7 +1372,11 @@ service cloud.firestore {
             ])
             && (!incoming().diff(existing()).affectedKeys().hasAny(['simulated'])
               || incoming().simulated == false
-              || (existing().keys().hasAny(['isTest']) && existing().isTest == true && incoming().webhookFired == false)))
+              || (existing().keys().hasAny(['isTest']) && existing().isTest == true && incoming().webhookFired == false))) ||
+          (existing().keys().hasAny(['accountId'])
+            && isSameVerifiedEmailAccount(existing().accountId)
+            && incoming().accountId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId']))
         );
       allow delete: if isValidId(sessionId) && (isSuperAdmin() || hasStaffRule('payments', 'delete'));
     }
@@ -1246,6 +1389,7 @@ service cloud.firestore {
     match /paySms/{smsId} {
       allow get: if isValidId(smsId) && isSignedIn() && (
         (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
+        (existing().keys().hasAny(['accountId']) && isSameVerifiedEmailAccount(existing().accountId)) ||
         (isSuperAdmin() && (!existing().keys().hasAny(['accountId']) || isPlatformOwnedSmsData(existing()))) ||
         (hasStaffRule('payments', 'view') && isPlatformOwnedSmsData(existing()))
       );
@@ -1310,7 +1454,11 @@ service cloud.firestore {
           ((isSuperAdmin() || hasStaffRule('payments', 'edit'))
             && isPlatformOwnedSmsData(existing())
             && incoming().dismissed == true
-            && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed'])) ||
+          (existing().keys().hasAny(['accountId'])
+            && isSameVerifiedEmailAccount(existing().accountId)
+            && incoming().accountId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId']))
         );
       allow delete: if false;
     }
@@ -1323,6 +1471,7 @@ service cloud.firestore {
     match /payDevices/{deviceId} {
       allow get: if isValidId(deviceId) && isSignedIn() && (
         (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
+        (existing().keys().hasAny(['accountId']) && isSameVerifiedEmailAccount(existing().accountId)) ||
         isSuperAdmin() ||
         hasStaffRule('notifications', 'view') ||
         hasStaffRule('reports', 'view')
@@ -1364,7 +1513,11 @@ service cloud.firestore {
             && (
               (incoming().diff(existing()).affectedKeys().hasOnly(['active', 'keyHash']) && incoming().keys().hasAll(['keyHash'])) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['active'])
-            ))
+            )) ||
+          (existing().keys().hasAny(['accountId'])
+            && isSameVerifiedEmailAccount(existing().accountId)
+            && incoming().accountId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId']))
         );
       allow delete: if isValidId(deviceId) && isSignedIn()
         && existing().keys().hasAny(['accountId'])
@@ -1392,7 +1545,7 @@ service cloud.firestore {
           isSuperAdmin() ||
           isActiveStaff() ||
           (incoming().keys().hasAny(['type'])
-            && incoming().type == 'login'
+            && incoming().type in ['login', 'account_security', 'account_merge']
             && incoming().keys().hasAny(['accountId'])
             && incoming().accountId == request.auth.uid
             && incoming().targetType == 'account'

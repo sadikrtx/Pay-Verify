@@ -62,6 +62,8 @@ export interface LastWebhookInfo {
   url?: string | null;
   targetUrl?: string | null;
   destination?: string | null;
+  isTestPing?: boolean;
+  lastSuccessAt?: number | string | null;
 }
 
 /** Legacy Prompt A0 singleton kept only for idempotent migration */
@@ -263,6 +265,12 @@ export interface PayChangelogDoc {
   createdAtMs: number;
 }
 
+export interface PendingEmailChangeInfo {
+  newEmail: string;
+  previousEmail: string;
+  requestedAtMs: number;
+}
+
 export interface PayAccountDoc {
   id: string; // Firebase Auth UID
   email: string;
@@ -283,6 +291,8 @@ export interface PayAccountDoc {
   appDownloadedAtMs?: number | null;
   lastChangelogReadAtMs: number | null;
   tokensRevokedAtMs: number | null;
+  pendingEmailChange?: PendingEmailChangeInfo | null;
+  mergedFromUids?: string[];
   createdAtMs: number;
 }
 
@@ -306,6 +316,9 @@ export interface PayStoreDoc {
   webhookSecretCreatedAtMs?: number | null;
   webhookUpdatedAtMs?: number | null;
   lastWebhook: LastWebhookInfo | null;
+  connectedWebsiteName?: string;
+  lastWebhookSuccessAtMs?: number | null;
+  webhookFailureCount?: number;
   logoUrl: string;
   logoDataUrl?: string;
   websiteUrl?: string;

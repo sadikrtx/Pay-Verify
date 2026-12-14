@@ -77,9 +77,14 @@ export function getPortalFirebaseRuntime(portal: FirebasePortalScope): PortalFir
   return portal === 'admin' ? adminFirebaseRuntime : merchantFirebaseRuntime;
 }
 
-export function createGoogleAuthProvider(): GoogleAuthProvider {
+export function createGoogleAuthProvider(loginHint?: string | null): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  const params: Record<string, string> = { prompt: 'select_account' };
+  const cleanedHint = typeof loginHint === 'string' ? loginHint.trim().toLowerCase() : '';
+  if (cleanedHint) {
+    params.login_hint = cleanedHint;
+  }
+  provider.setCustomParameters(params);
   return provider;
 }
 

@@ -1308,6 +1308,99 @@ export async function revokeStoreApiCredentialViaWorker(
   }
 }
 
+export interface WebhookTestPingWorkerResult {
+  supported: boolean;
+  ok: boolean;
+  status?: number | string;
+  atMs: number;
+  error?: string | null;
+}
+
+/**
+ * Tests the store's webhook endpoint via POST {workerBaseUrl}/store/{storeId}/webhook/test.
+ * Returns { supported: false } when the deployed Worker does not yet expose the route (404/405/501)
+ * so the caller can attempt a direct CORS-capable test or report an honest error.
+ */
+export async function testStoreWebhookViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  tokenOrProvider: AuthTokenProvider,
+  payload: { webhookUrl: string; storeName?: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<WebhookTestPingWorkerResult> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  const nowMs = Date.now();
+  if (!base || !/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    return { supported: false, ok: false, atMs: nowMs };
+  }
+
+  try {
+    const res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/webhook/test`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          webhookUrl: payload.webhookUrl,
+          storeName: payload.storeName || '',
+        }),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { supported: false, ok: false, status: res.status, atMs: nowMs };
+    }
+
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        supported: true,
+        ok: false,
+        status: res.status,
+        atMs: nowMs,
+        error: extractWorkerErrorMessage(body, res.status),
+      };
+    }
+
+    const atMs = parseTimestampMs(body.at) ?? nowMs;
+    const ok = body.ok === true;
+    const status =
+      typeof body.status === 'number' || typeof body.status === 'string'
+        ? body.status
+        : ok
+          ? 200
+          : 'ERR';
+    const error =
+      ok
+        ? null
+        : typeof body.error === 'string' && body.error.trim()
+          ? body.error.trim()
+          : `HTTP ${String(status)}`;
+
+    return {
+      supported: true,
+      ok,
+      status,
+      atMs,
+      error,
+    };
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      atMs: nowMs,
+      error: err instanceof Error ? err.message : 'Worker unreachable',
+    };
+  }
+}
+
+
 
 
 
