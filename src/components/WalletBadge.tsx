@@ -3,12 +3,22 @@ import {
   WALLET_META,
   type SessionStatus,
   type SmsMatchResult,
+  type StoreLifecycleStatus,
   type WalletMethod,
 } from '../types/payment';
 import { PaymentLogo } from './PaymentLogo';
 
-export const WalletMethodChip: React.FC<{ method: WalletMethod }> = ({ method }) => {
-  const meta = WALLET_META[method] || WALLET_META.bkash;
+export const WalletMethodChip: React.FC<{ method: WalletMethod | null | undefined }> = ({
+  method,
+}) => {
+  const meta = method ? WALLET_META[method] : undefined;
+  if (!method || !meta) {
+    return (
+      <span className="inline-flex items-center px-2.5 py-0.5 rounded-xl text-xs font-medium whitespace-nowrap border bg-slate-50 text-slate-600 border-slate-200">
+        নির্বাচিত হয়নি
+      </span>
+    );
+  }
   return (
     <span
       className="inline-flex items-center gap-2 pr-2.5 pl-1 py-0.5 rounded-xl text-xs font-semibold whitespace-nowrap border"
@@ -98,6 +108,25 @@ export const TestModeBadge: React.FC<{ label?: string }> = ({ label = 'TEST' }) 
   </span>
 );
 
+export const UnattributedStoreChip: React.FC = () => (
+  <span
+    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold border whitespace-nowrap"
+    style={{
+      backgroundColor: 'rgba(242, 160, 7, 0.14)',
+      borderColor: '#F2A007',
+      color: '#8A5600',
+    }}
+    data-testid="unattributed-store-chip"
+  >
+    <span
+      className="w-1.5 h-1.5 rounded-full shrink-0"
+      style={{ backgroundColor: '#F2A007' }}
+      aria-hidden="true"
+    />
+    <span>স্টোর নির্ধারণ হয়নি</span>
+  </span>
+);
+
 export const TestResultChip: React.FC<{
   result: 'pending' | 'verified' | 'verified_simulated' | 'failed';
   cancelled?: boolean;
@@ -134,6 +163,31 @@ export const TestResultChip: React.FC<{
   return (
     <span
       className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${item.classes}`}
+    >
+      {item.label}
+    </span>
+  );
+};
+
+export const StoreStatusPill: React.FC<{
+  status: StoreLifecycleStatus;
+  testId?: string;
+}> = ({ status, testId }) => {
+  const config: Record<
+    StoreLifecycleStatus,
+    { label: string; bg: string }
+  > = {
+    active: { label: 'সক্রিয়', bg: '#0F766E' },
+    suspended: { label: 'স্থগিত', bg: '#F2A007' },
+    inactive: { label: 'নিষ্ক্রিয়', bg: '#64748B' },
+  };
+  const item = config[status] || config.active;
+  return (
+    <span
+      data-testid={testId}
+      data-store-status={status}
+      className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-white whitespace-nowrap shrink-0"
+      style={{ backgroundColor: item.bg }}
     >
       {item.label}
     </span>

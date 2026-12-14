@@ -57,14 +57,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
+  const visibleUnmatchedSms = useMemo(
+    () => [
+      ...storeSmsPartition.storeUnmatchedRealSms,
+      ...storeSmsPartition.unattributedUnmatchedRealSms,
+    ],
+    [storeSmsPartition.storeUnmatchedRealSms, storeSmsPartition.unattributedUnmatchedRealSms]
+  );
+
   const metrics = useMemo(
-    () =>
-      computeDashboardMetrics(
-        storeSessions,
-        storeSmsPartition.storeUnmatchedRealSms,
-        nowMs
-      ),
-    [storeSessions, storeSmsPartition.storeUnmatchedRealSms, nowMs]
+    () => computeDashboardMetrics(storeSessions, visibleUnmatchedSms, nowMs),
+    [storeSessions, visibleUnmatchedSms, nowMs]
   );
 
   const last7Days = useMemo(
@@ -272,6 +275,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('unmatched_sms')}
+          data-testid="overview-unmatched-sms-card"
           className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-rose-300 transition-colors"
         >
           <div className="flex items-center justify-between gap-2">
@@ -281,11 +285,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
           </div>
           <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+            <span
+              className="text-2xl font-bold text-slate-900 tabular-nums"
+              data-testid="overview-unmatched-sms-count"
+            >
               {dataLoading ? '—' : metrics.unmatchedSmsCount.toLocaleString('bn-BD')}
             </span>
             <ArrowUpRight className="w-4 h-4 text-slate-400" />
           </div>
+          {!dataLoading && storeSmsPartition.unattributedUnmatchedRealSms.length > 0 && (
+            <div className="mt-1.5 text-[11px] font-medium" style={{ color: '#8A5600' }}>
+              এর মধ্যে {storeSmsPartition.unattributedUnmatchedRealSms.length.toLocaleString('bn-BD')}টি স্টোর নির্ধারণ হয়নি
+            </div>
+          )}
         </button>
       </div>
 

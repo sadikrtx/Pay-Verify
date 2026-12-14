@@ -189,6 +189,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
 
   const canCreate =
     Boolean(selectedStore) &&
+    !selectedStore?.suspended &&
     !selectedStoreIsPaused &&
     selectedStorePermissions.canCreateSession &&
     Boolean(planEvaluation?.canCreateSessions);

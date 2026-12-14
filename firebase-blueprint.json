@@ -203,6 +203,8 @@
         "memberEmails": { "type": "object" },
         "memberUids": { "type": "array" },
         "liveConfirmedManually": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "inactive", "suspended"] },
+        "suspended": { "type": "boolean" },
         "apiCredential": { "type": "object" },
         "xadikConnector": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -298,6 +300,7 @@
       "properties": {
         "accountId": { "type": "string", "maxLength": 128 },
         "storeId": { "type": "string", "maxLength": 128 },
+        "receiverNumber": { "type": "string", "maxLength": 32 },
         "method": { "type": "string", "enum": ["bkash", "nagad", "rocket", "upay"] },
         "amountPaisa": { "type": "integer" },
         "sender": { "type": "string", "maxLength": 32 },

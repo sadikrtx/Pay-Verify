@@ -130,19 +130,136 @@ export function maskSmsWalletBalance(raw: string): string {
     );
 }
 
+const WALLET_METHODS_LIST = ['bkash', 'nagad', 'rocket', 'upay'] as const;
+
+/**
+ * Normalizes any Bangladesh mobile wallet number (+8801..., 8801..., 01..., 1...) to 11-digit `01XXXXXXXXX`.
+ */
+export function normalizeReceivingPhone(raw: string | null | undefined): string | null {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return null;
+  let normalized = digits;
+  if (normalized.length === 13 && normalized.startsWith('8801')) {
+    normalized = normalized.slice(2);
+  } else if (normalized.length === 10 && normalized.startsWith('1')) {
+    normalized = `0${normalized}`;
+  }
+  return /^01[3-9]\d{8}$/.test(normalized) ? normalized : null;
+}
+
+export type AttributionStoreShape = Pick<PayStoreDoc, 'id' | 'numbers' | 'paymentAccounts'> &
+  Partial<Pick<PayStoreDoc, 'numberEnabled' | 'accountId' | 'type'>>;
+
+export interface EnabledStoreNumberIndex {
+  /** Key: `${method}:${normalizedPhone}` -> set of store IDs that have that number enabled for that method. */
+  byMethodAndNumber: Map<string, Set<string>>;
+  /** Key: normalizedPhone -> set of store IDs that have that number enabled under any wallet method. */
+  byNumber: Map<string, Set<string>>;
+  /** Convenience map of numbers uniquely enabled on exactly 1 store (method-agnostic). */
+  uniqueByNumber: Map<string, string>;
+}
+
+/**
+ * Indexes ONLY enabled receiving wallet numbers across an account's stores.
+ * Respects `store.numberEnabled[method]` (when present) and `account.active !== false`.
+ */
+export function buildEnabledStoreNumberIndex(
+  stores: ReadonlyArray<AttributionStoreShape>
+): EnabledStoreNumberIndex {
+  const byMethodAndNumber = new Map<string, Set<string>>();
+  const byNumber = new Map<string, Set<string>>();
+
+  const record = (method: (typeof WALLET_METHODS_LIST)[number], raw: string | undefined, storeId: string) => {
+    const normalized = normalizeReceivingPhone(raw);
+    if (!normalized) return;
+
+    const methodKey = `${method}:${normalized}`;
+    let mSet = byMethodAndNumber.get(methodKey);
+    if (!mSet) {
+      mSet = new Set<string>();
+      byMethodAndNumber.set(methodKey, mSet);
+    }
+    mSet.add(storeId);
+
+    let nSet = byNumber.get(normalized);
+    if (!nSet) {
+      nSet = new Set<string>();
+      byNumber.set(normalized, nSet);
+    }
+    nSet.add(storeId);
+  };
+
+  for (const store of stores) {
+    for (const method of WALLET_METHODS_LIST) {
+      if (store.numberEnabled && store.numberEnabled[method] !== true) {
+        continue;
+      }
+      const list = store.paymentAccounts?.[method];
+      if (Array.isArray(list) && list.length > 0) {
+        for (const acc of list) {
+          if (acc && acc.active !== false) {
+            record(method, acc.number, store.id);
+          }
+        }
+      } else if (store.numbers?.[method]) {
+        record(method, store.numbers[method], store.id);
+      }
+    }
+  }
+
+  const uniqueByNumber = new Map<string, string>();
+  for (const [phone, storeIds] of byNumber.entries()) {
+    if (storeIds.size === 1) {
+      uniqueByNumber.set(phone, Array.from(storeIds)[0]);
+    }
+  }
+
+  return { byMethodAndNumber, byNumber, uniqueByNumber };
+}
+
+/**
+ * Resolves a receiving number against an account's enabled store numbers.
+ * Returns the store ID ONLY when EXACTLY ONE store has that number enabled.
+ * Matches 0 stores or >=2 stores -> returns `null` (stays unattributed).
+ */
+export function matchStoreIdByReceivingNumber(
+  receiverNumber: string | null | undefined,
+  method: PaySmsDoc['method'] | null | undefined,
+  index: EnabledStoreNumberIndex
+): string | null {
+  const normalized = normalizeReceivingPhone(receiverNumber);
+  if (!normalized) return null;
+
+  if (method) {
+    const methodSet = index.byMethodAndNumber.get(`${method}:${normalized}`);
+    if (methodSet) {
+      return methodSet.size === 1 ? Array.from(methodSet)[0] : null;
+    }
+    return null;
+  }
+
+  const anySet = index.byNumber.get(normalized);
+  if (anySet && anySet.size === 1) {
+    return Array.from(anySet)[0];
+  }
+  return null;
+}
+
 /**
  * Resolves which store an SMS belongs to without ever guessing across stores:
  * 1) Explicit `sms.storeId` stamped on the SMS document.
  * 2) Matched/linked session's `storeId` via `sms.sessionId`.
  * 3) Matched/linked session's `storeId` via non-empty `sms.trxId`.
- * 4) Unique receiving wallet number explicitly present in `sms.raw` (only if unique across stores).
- * Otherwise returns `null` (unattributed — Worker did not attach `storeId`).
+ * 4) Explicit `sms.receiverNumber` matched against enabled store numbers (exact 1-store match only).
+ * 5) Unique enabled receiving wallet number explicitly present in `sms.raw` (excluding `sms.sender`).
+ * Otherwise returns `null` (unattributed — matches 0 stores or >=2 stores on the account).
  */
 export function resolveSmsStoreId(
-  sms: Pick<PaySmsDoc, 'storeId' | 'sessionId' | 'trxId' | 'raw'>,
+  sms: Pick<PaySmsDoc, 'storeId' | 'sessionId' | 'trxId' | 'raw'> &
+    Partial<Pick<PaySmsDoc, 'receiverNumber' | 'method' | 'sender'>>,
   sessionsById: ReadonlyMap<string, Pick<PaySessionDoc, 'storeId'>>,
   sessionsByTrxId: ReadonlyMap<string, Pick<PaySessionDoc, 'storeId'>>,
-  uniqueNumberToStoreId?: ReadonlyMap<string, string>
+  storeNumberLookup?: ReadonlyMap<string, string> | EnabledStoreNumberIndex
 ): string | null {
   const explicit = (sms.storeId || '').trim();
   if (explicit) return explicit;
@@ -158,13 +275,57 @@ export function resolveSmsStoreId(
     if (byTrx?.storeId) return byTrx.storeId;
   }
 
-  if (uniqueNumberToStoreId && uniqueNumberToStoreId.size > 0 && sms.raw) {
+  const isIndex =
+    Boolean(storeNumberLookup) &&
+    typeof storeNumberLookup === 'object' &&
+    'byMethodAndNumber' in storeNumberLookup;
+
+  const normalizedRecv = normalizeReceivingPhone(sms.receiverNumber);
+  if (normalizedRecv && storeNumberLookup) {
+    if (isIndex) {
+      return matchStoreIdByReceivingNumber(
+        normalizedRecv,
+        sms.method ?? null,
+        storeNumberLookup as EnabledStoreNumberIndex
+      );
+    }
+    return (storeNumberLookup as ReadonlyMap<string, string>).get(normalizedRecv) ?? null;
+  }
+
+  // Fallback: inspect raw SMS text ONLY when explicit receiverNumber was absent, excluding sender phone.
+  if (storeNumberLookup && sms.raw) {
+    const normalizedSender = normalizeReceivingPhone(sms.sender);
     const matchedStoreIds = new Set<string>();
-    for (const [phone, storeId] of uniqueNumberToStoreId.entries()) {
-      if (phone && sms.raw.includes(phone)) {
-        matchedStoreIds.add(storeId);
+
+    if (isIndex) {
+      const idx = storeNumberLookup as EnabledStoreNumberIndex;
+      const prefix = sms.method ? `${sms.method}:` : null;
+      if (prefix) {
+        for (const [key, storeIds] of idx.byMethodAndNumber.entries()) {
+          if (!key.startsWith(prefix)) continue;
+          const phone = key.slice(prefix.length);
+          if (!phone || phone === normalizedSender) continue;
+          if (sms.raw.includes(phone)) {
+            for (const sid of storeIds) matchedStoreIds.add(sid);
+          }
+        }
+      } else {
+        for (const [phone, storeIds] of idx.byNumber.entries()) {
+          if (!phone || phone === normalizedSender) continue;
+          if (sms.raw.includes(phone)) {
+            for (const sid of storeIds) matchedStoreIds.add(sid);
+          }
+        }
+      }
+    } else {
+      for (const [phone, storeId] of (storeNumberLookup as ReadonlyMap<string, string>).entries()) {
+        if (!phone || phone === normalizedSender) continue;
+        if (sms.raw.includes(phone)) {
+          matchedStoreIds.add(storeId);
+        }
       }
     }
+
     if (matchedStoreIds.size === 1) {
       return Array.from(matchedStoreIds)[0];
     }
@@ -174,48 +335,13 @@ export function resolveSmsStoreId(
 }
 
 /**
- * Builds a map of receiving wallet numbers that belong uniquely to ONE store.
- * Numbers shared by multiple stores are excluded so attribution is never ambiguous.
+ * Builds a map of enabled receiving wallet numbers that belong uniquely to ONE store.
+ * Numbers shared by multiple stores or disabled on a store are excluded so attribution is never ambiguous.
  */
 export function buildUniqueStoreNumberMap(
-  stores: ReadonlyArray<Pick<PayStoreDoc, 'id' | 'numbers' | 'paymentAccounts'>>
+  stores: ReadonlyArray<AttributionStoreShape>
 ): Map<string, string> {
-  const numberStores = new Map<string, Set<string>>();
-  const addNum = (raw: string | undefined, storeId: string) => {
-    const cleaned = (raw || '').replace(/[^\d]/g, '');
-    if (cleaned.length < 11) return;
-    const normalized = cleaned.startsWith('8801') && cleaned.length === 13 ? cleaned.slice(2) : cleaned;
-    if (!/^01[3-9]\d{8}$/.test(normalized)) return;
-    let set = numberStores.get(normalized);
-    if (!set) {
-      set = new Set<string>();
-      numberStores.set(normalized, set);
-    }
-    set.add(storeId);
-  };
-
-  for (const store of stores) {
-    addNum(store.numbers?.bkash, store.id);
-    addNum(store.numbers?.nagad, store.id);
-    addNum(store.numbers?.rocket, store.id);
-    addNum(store.numbers?.upay, store.id);
-    if (store.paymentAccounts) {
-      for (const method of ['bkash', 'nagad', 'rocket', 'upay'] as const) {
-        const list = store.paymentAccounts[method] || [];
-        for (const acc of list) {
-          addNum(acc.number, store.id);
-        }
-      }
-    }
-  }
-
-  const unique = new Map<string, string>();
-  for (const [phone, storeIds] of numberStores.entries()) {
-    if (storeIds.size === 1) {
-      unique.set(phone, Array.from(storeIds)[0]);
-    }
-  }
-  return unique;
+  return buildEnabledStoreNumberIndex(stores).uniqueByNumber;
 }
 
 export interface StoreScopedSmsPartition {
@@ -225,21 +351,27 @@ export interface StoreScopedSmsPartition {
   storeUnmatchedRealSms: PaySmsDoc[];
   /** Simulated/test unmatched SMS strictly attributed to the selected store (kept out of real counts). */
   storeUnmatchedSimulatedSms: PaySmsDoc[];
-  /** Real SMS in the account that have NO storeId and NO linked session (Worker omitted storeId). */
+  /** Real SMS in the account that could not be uniquely attributed to any single store. */
   unattributedRealSms: PaySmsDoc[];
+  /** Real, non-dismissed, unmatched SMS in the account without a unique store — MUST stay visible in inbox & counts. */
+  unattributedUnmatchedRealSms: PaySmsDoc[];
+  /** Total pending real unmatched SMS visible to the merchant (store-attributed + account-level unattributed). */
+  totalVisibleUnmatchedRealCount: number;
   /** Simulated/test SMS in the account that have NO storeId and NO linked session. */
   unattributedSimulatedSms: PaySmsDoc[];
 }
 
 /**
  * Strictly partitions account SMS for a selected store.
- * Another store's SMS (explicit storeId or linked to another store's session) NEVER leaks in.
+ * Another store's SMS (explicit storeId or uniquely attributed to another store) NEVER leaks in.
+ * Account-level unattributed SMS (0 matching stores or >=2 stores sharing a number) remain visible
+ * in `unattributedRealSms` / `unattributedUnmatchedRealSms` and are counted in `totalVisibleUnmatchedRealCount`.
  */
 export function partitionSmsForStore(
   smsList: ReadonlyArray<PaySmsDoc>,
   selectedStoreId: string | null,
   accountSessions: ReadonlyArray<Pick<PaySessionDoc, 'id' | 'storeId' | 'trxId'>>,
-  accessibleStores: ReadonlyArray<Pick<PayStoreDoc, 'id' | 'numbers' | 'paymentAccounts'>> = []
+  accessibleStores: ReadonlyArray<AttributionStoreShape> = []
 ): StoreScopedSmsPartition {
   if (!selectedStoreId) {
     return {
@@ -247,6 +379,8 @@ export function partitionSmsForStore(
       storeUnmatchedRealSms: [],
       storeUnmatchedSimulatedSms: [],
       unattributedRealSms: [],
+      unattributedUnmatchedRealSms: [],
+      totalVisibleUnmatchedRealCount: 0,
       unattributedSimulatedSms: [],
     };
   }
@@ -261,21 +395,28 @@ export function partitionSmsForStore(
     }
   }
 
-  const uniqueNumberMap = buildUniqueStoreNumberMap(accessibleStores);
+  const enabledNumberIndex = buildEnabledStoreNumberIndex(accessibleStores);
 
   const storeSms: PaySmsDoc[] = [];
   const storeUnmatchedRealSms: PaySmsDoc[] = [];
   const storeUnmatchedSimulatedSms: PaySmsDoc[] = [];
   const unattributedRealSms: PaySmsDoc[] = [];
+  const unattributedUnmatchedRealSms: PaySmsDoc[] = [];
   const unattributedSimulatedSms: PaySmsDoc[] = [];
 
   for (const sms of smsList) {
-    const resolvedStoreId = resolveSmsStoreId(sms, sessionsById, sessionsByTrxId, uniqueNumberMap);
+    const resolvedStoreId = resolveSmsStoreId(
+      sms,
+      sessionsById,
+      sessionsByTrxId,
+      enabledNumberIndex
+    );
     const simulated = isSimulatedOrTestSms(sms);
+    const isPendingUnmatched = !sms.dismissed && !sms.matched && sms.matchResult !== 'matched';
 
     if (resolvedStoreId === selectedStoreId) {
       storeSms.push(sms);
-      if (!sms.dismissed && !sms.matched && sms.matchResult !== 'matched') {
+      if (isPendingUnmatched) {
         if (simulated) {
           storeUnmatchedSimulatedSms.push(sms);
         } else {
@@ -287,6 +428,9 @@ export function partitionSmsForStore(
         unattributedSimulatedSms.push(sms);
       } else {
         unattributedRealSms.push(sms);
+        if (isPendingUnmatched) {
+          unattributedUnmatchedRealSms.push(sms);
+        }
       }
     }
     // If resolvedStoreId belongs to a DIFFERENT store, it is strictly excluded.
@@ -297,8 +441,71 @@ export function partitionSmsForStore(
     storeUnmatchedRealSms,
     storeUnmatchedSimulatedSms,
     unattributedRealSms,
+    unattributedUnmatchedRealSms,
+    totalVisibleUnmatchedRealCount:
+      storeUnmatchedRealSms.length + unattributedUnmatchedRealSms.length,
     unattributedSimulatedSms,
   };
+}
+
+export interface SmsStoreReattributionPatch {
+  smsId: string;
+  storeId: string;
+}
+
+/**
+ * Pure, idempotent re-attribution planner for existing unattributed `paySms` documents.
+ * Uses the exact same receiving-number rule: attaches `storeId` ONLY when a single enabled
+ * store on the same merchant account matches. NEVER deletes any SMS document.
+ */
+export function planSmsStoreReattribution(params: {
+  smsList: ReadonlyArray<PaySmsDoc>;
+  accountSessions: ReadonlyArray<Pick<PaySessionDoc, 'id' | 'storeId' | 'trxId'>>;
+  ownedStores: ReadonlyArray<AttributionStoreShape>;
+  accountId: string;
+}): SmsStoreReattributionPatch[] {
+  const { smsList, accountSessions, ownedStores, accountId } = params;
+  if (!accountId) return [];
+
+  const eligibleStores = ownedStores.filter(
+    (s) =>
+      s.id !== 'store_platform_subscription' &&
+      s.type !== 'platform' &&
+      (!s.accountId || s.accountId === accountId)
+  );
+  if (eligibleStores.length === 0) return [];
+
+  const ownedStoreIds = new Set(eligibleStores.map((s) => s.id));
+  const enabledNumberIndex = buildEnabledStoreNumberIndex(eligibleStores);
+
+  const sessionsById = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+  const sessionsByTrxId = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+  for (const s of accountSessions) {
+    if (!ownedStoreIds.has(s.storeId)) continue;
+    sessionsById.set(s.id, s);
+    const trx = (s.trxId || '').trim().toUpperCase();
+    if (trx && !sessionsByTrxId.has(trx)) {
+      sessionsByTrxId.set(trx, s);
+    }
+  }
+
+  const patches: SmsStoreReattributionPatch[] = [];
+  for (const sms of smsList) {
+    if (sms.storeId && sms.storeId.trim().length > 0) continue;
+    if (sms.accountId && sms.accountId !== accountId) continue;
+
+    const resolvedStoreId = resolveSmsStoreId(
+      sms,
+      sessionsById,
+      sessionsByTrxId,
+      enabledNumberIndex
+    );
+    if (resolvedStoreId && ownedStoreIds.has(resolvedStoreId)) {
+      patches.push({ smsId: sms.id, storeId: resolvedStoreId });
+    }
+  }
+
+  return patches;
 }
 
 /**

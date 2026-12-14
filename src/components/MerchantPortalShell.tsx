@@ -148,7 +148,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     () => countActivePendingSessions(storeSessions, nowMs),
     [storeSessions, nowMs]
   );
-  const unmatchedSmsCount = storeSmsPartition.storeUnmatchedRealSms.length;
+  const unmatchedSmsCount = storeSmsPartition.totalVisibleUnmatchedRealCount;
 
   const activeSectionLabel = showInAppPlans
     ? 'প্যাকেজ ও মূল্য'
@@ -252,6 +252,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
               {accessibleStores.map((st) => (
                 <option key={st.id} value={st.id}>
                   {st.name}
+                  {st.suspended ? ' (স্থগিত)' : ''}
                 </option>
               ))}
             </select>
@@ -355,6 +356,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
               {accessibleStores.map((st) => (
                 <option key={st.id} value={st.id}>
                   {st.name}
+                  {st.suspended ? ' (স্থগিত)' : ''}
                 </option>
               ))}
             </select>
@@ -425,6 +427,31 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
       {/* Main Content */}
       <main className="flex-1 lg:pl-64 min-w-0">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 sm:pb-20 space-y-5">
+          {/* Plain Suspended Store Banner for Merchant */}
+          {selectedStore?.suspended && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900"
+              data-testid="merchant-store-suspended-banner"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="text-sm">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold">
+                      &ldquo;{selectedStore.name}&rdquo; স্টোরটি সাময়িকভাবে স্থগিত আছে
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 border border-rose-200">
+                      স্থগিত
+                    </span>
+                  </div>
+                  <div className="text-xs text-rose-800 mt-0.5">
+                    স্থগিত থাকায় এই স্টোরে নতুন পেমেন্ট সেশন তৈরি ও SMS মিলানো বন্ধ রয়েছে, তবে ইতিমধ্যে খোলা সেশন স্বাভাবিক নিয়মে শেষ হতে পারবে।
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Merchant Android App Update Notice */}
           {publishedAppRelease &&
             dismissedAppReleaseCode !== publishedAppRelease.versionCode && (

@@ -43,6 +43,9 @@ const PortalRouterShell: React.FC = () => {
     portalContext,
     platformConfig,
     plans,
+    plansLoading,
+    plansError,
+    retryLoadPlans,
     account,
     currentStaff,
     isAdminPortalUser,
@@ -67,6 +70,7 @@ const PortalRouterShell: React.FC = () => {
     claimToken: string;
     planName: string;
     buyerName: string;
+    buyerEmail?: string;
   } | null>(null);
   const [postSignupLoginState, setPostSignupLoginState] = useState<{
     email: string;
@@ -328,6 +332,9 @@ const PortalRouterShell: React.FC = () => {
         <PublicLandingPage
           platformConfig={platformConfig}
           plans={plans}
+          plansLoading={plansLoading}
+          plansError={plansError}
+          onRetryLoadPlans={retryLoadPlans}
           initialScrollToPricing={publicRoute === 'pricing'}
           statusBanner={funnelBanner}
           onDismissBanner={() => setFunnelBanner(null)}

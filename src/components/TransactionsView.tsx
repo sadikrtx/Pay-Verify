@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronUp,
-  Info,
   Link2,
   Search,
   X,
@@ -17,7 +16,12 @@ import {
   maskSmsWalletBalance,
 } from '../lib/merchantTruth';
 import type { PaySmsDoc, SmsMatchResult } from '../types/payment';
-import { SmsMatchChip, TestModeBadge, WalletMethodChip } from './WalletBadge';
+import {
+  SmsMatchChip,
+  TestModeBadge,
+  UnattributedStoreChip,
+  WalletMethodChip,
+} from './WalletBadge';
 
 type SmsFilter = 'all' | SmsMatchResult;
 
@@ -50,10 +54,9 @@ export const TransactionsView: React.FC = () => {
     [storeSessions, nowMs]
   );
 
-  // Strictly scoped to the currently selected store
-  const filteredSms = useMemo(() => {
+  const matchesFilterAndSearch = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return storeSmsPartition.storeSms.filter((m) => {
+    return (m: PaySmsDoc) => {
       if (filter !== 'all' && m.matchResult !== filter) return false;
       if (!q) return true;
       return (
@@ -61,8 +64,25 @@ export const TransactionsView: React.FC = () => {
         m.sender.toLowerCase().includes(q) ||
         m.raw.toLowerCase().includes(q)
       );
-    });
-  }, [storeSmsPartition.storeSms, filter, search]);
+    };
+  }, [filter, search]);
+
+  // Store-attributed SMS
+  const filteredSms = useMemo(
+    () => storeSmsPartition.storeSms.filter(matchesFilterAndSearch),
+    [storeSmsPartition.storeSms, matchesFilterAndSearch]
+  );
+
+  // Account-level unattributed real SMS (shown visibly in their own group, never hidden as a footnote)
+  const filteredUnattributedSms = useMemo(
+    () =>
+      [...storeSmsPartition.unattributedRealSms]
+        .filter(matchesFilterAndSearch)
+        .sort((a, b) => b.receivedAtMs - a.receivedAtMs),
+    [storeSmsPartition.unattributedRealSms, matchesFilterAndSearch]
+  );
+
+  const hasAnyVisibleSms = filteredSms.length > 0 || filteredUnattributedSms.length > 0;
 
   const handleConfirmMatch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,6 +108,110 @@ export const TransactionsView: React.FC = () => {
     { id: 'late', label: 'দেরিতে এসেছে' },
   ];
 
+  const renderLogRow = (sms: PaySmsDoc, opts?: { isUnattributed?: boolean }) => {
+    const isExpanded = expandedId === sms.id;
+    const isTestSms = isSimulatedOrTestSms(sms);
+    const isUnmatched = sms.matchResult !== 'matched' && !sms.matched;
+    const mismatchReasonBn =
+      isUnmatched && !isTestSms
+        ? explainUnmatchedSmsReasonBn(sms, storeSessions, nowMs)
+        : null;
+
+    return (
+      <React.Fragment key={sms.id}>
+        <tr
+          onClick={() => setExpandedId(isExpanded ? null : sms.id)}
+          className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+          data-testid={opts?.isUnattributed ? 'sms-log-unattributed-row' : 'sms-log-store-row'}
+          data-trx-id={sms.trxId || ''}
+        >
+          <td className="py-3.5 px-4">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <WalletMethodChip method={sms.method} />
+              {opts?.isUnattributed && <UnattributedStoreChip />}
+            </div>
+          </td>
+          <td className="py-3.5 px-4 font-bold text-slate-900 tabular-nums">
+            {formatBdt(sms.amountPaisa)}
+          </td>
+          <td className="py-3.5 px-4 font-mono text-xs text-slate-700">
+            {sms.sender || '—'}
+          </td>
+          <td className="py-3.5 px-4 font-mono text-xs font-semibold text-slate-900">
+            {sms.trxId || '—'}
+          </td>
+          <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
+            {formatBanglaDateTime(sms.receivedAtMs)}
+          </td>
+          <td className="py-3.5 px-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <SmsMatchChip result={sms.matchResult} />
+                {isTestSms && <TestModeBadge label="টেস্ট" />}
+                {sms.dismissed && (
+                  <span className="text-[11px] text-slate-400">(বাদ দেওয়া)</span>
+                )}
+              </div>
+              {mismatchReasonBn && (
+                <div className="text-[11px] text-slate-500">{mismatchReasonBn}</div>
+              )}
+            </div>
+          </td>
+          <td
+            className="py-3.5 px-4 text-right"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="inline-flex items-center gap-2">
+              {isUnmatched && !isTestSms && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMatchTarget(sms);
+                    setSelectedSessionId(waitingSessions[0]?.id || '');
+                    setMatchError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  সেশনের সাথে মিলিয়ে দাও
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setExpandedId(isExpanded ? null : sms.id)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="মূল SMS দেখুন"
+              >
+                {isExpanded ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          </td>
+        </tr>
+        {isExpanded && (
+          <tr className="bg-slate-50/70">
+            <td colSpan={7} className="px-4 py-3.5">
+              <div className="text-xs font-semibold text-slate-500 mb-1.5">
+                মূল SMS বার্তা (ব্যালেন্স গোপন রাখা হয়েছে)
+              </div>
+              <pre className="p-3 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-800 whitespace-pre-wrap break-words">
+                {sms.raw ? maskSmsWalletBalance(sms.raw) : '(কোনো মূল টেক্সট নেই)'}
+              </pre>
+              {sms.sessionId && (
+                <div className="mt-2 text-xs text-slate-500 font-mono">
+                  সংযুক্ত সেশন: {sms.sessionId}
+                </div>
+              )}
+            </td>
+          </tr>
+        )}
+      </React.Fragment>
+    );
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -95,7 +219,15 @@ export const TransactionsView: React.FC = () => {
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">SMS লগ</h1>
           {selectedStore && (
             <p className="text-xs text-slate-500 mt-0.5">
-              শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের SMS ইতিহাস
+              {storeSmsPartition.unattributedRealSms.length > 0 ? (
+                <>
+                  <strong>{selectedStore.name}</strong> স্টোর ও স্টোর নির্ধারণ হয়নি এমন SMS ইতিহাস
+                </>
+              ) : (
+                <>
+                  শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের SMS ইতিহাস
+                </>
+              )}
             </p>
           )}
         </div>
@@ -132,15 +264,15 @@ export const TransactionsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Store-Scoped SMS Table */}
+      {/* Store-Scoped SMS Table + Visible Unattributed Group */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        {filteredSms.length === 0 ? (
-          <div className="py-16 px-6 text-center">
+        {!hasAnyVisibleSms ? (
+          <div className="py-16 px-6 text-center" data-testid="sms-log-empty-state">
             <p className="text-sm font-semibold text-slate-700">
-              এই স্টোরে এখনো কোনো SMS লগ নেই
+              এখনো কোনো SMS লগ নেই
             </p>
             <p className="text-xs text-slate-400 mt-1">
-              ফোন অ্যাপ থেকে এই স্টোরের পেমেন্ট SMS এলে এখানে লাইভ দেখা যাবে
+              ফোন অ্যাপ থেকে পেমেন্ট SMS এলে এখানে লাইভ দেখা যাবে
             </p>
           </div>
         ) : (
@@ -158,121 +290,40 @@ export const TransactionsView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredSms.map((sms) => {
-                  const isExpanded = expandedId === sms.id;
-                  const isTestSms = isSimulatedOrTestSms(sms);
-                  const isUnmatched = sms.matchResult !== 'matched' && !sms.matched;
-                  const mismatchReasonBn =
-                    isUnmatched && !isTestSms
-                      ? explainUnmatchedSmsReasonBn(sms, storeSessions, nowMs)
-                      : null;
-                  return (
-                    <React.Fragment key={sms.id}>
-                      <tr
-                        onClick={() => setExpandedId(isExpanded ? null : sms.id)}
-                        className="hover:bg-slate-50/80 transition-colors cursor-pointer"
-                      >
-                        <td className="py-3.5 px-4">
-                          <WalletMethodChip method={sms.method} />
-                        </td>
-                        <td className="py-3.5 px-4 font-bold text-slate-900 tabular-nums">
-                          {formatBdt(sms.amountPaisa)}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-700">
-                          {sms.sender || '—'}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs font-semibold text-slate-900">
-                          {sms.trxId || '—'}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap">
-                          {formatBanglaDateTime(sms.receivedAtMs)}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <SmsMatchChip result={sms.matchResult} />
-                              {isTestSms && <TestModeBadge label="টেস্ট" />}
-                              {sms.dismissed && (
-                                <span className="text-[11px] text-slate-400">(বাদ দেওয়া)</span>
-                              )}
-                            </div>
-                            {mismatchReasonBn && (
-                              <div className="text-[11px] text-slate-500">{mismatchReasonBn}</div>
-                            )}
-                          </div>
-                        </td>
-                        <td
-                          className="py-3.5 px-4 text-right"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="inline-flex items-center gap-2">
-                            {isUnmatched && !isTestSms && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMatchTarget(sms);
-                                  setSelectedSessionId(waitingSessions[0]?.id || '');
-                                  setMatchError(null);
-                                }}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs font-semibold text-teal-800 hover:bg-teal-100"
-                              >
-                                <Link2 className="w-3.5 h-3.5" />
-                                সেশনের সাথে মিলিয়ে দাও
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setExpandedId(isExpanded ? null : sms.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                              aria-label="মূল SMS দেখুন"
-                            >
-                              {isExpanded ? (
-                                <ChevronUp className="w-4 h-4" />
-                              ) : (
-                                <ChevronDown className="w-4 h-4" />
-                              )}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {isExpanded && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={7} className="px-4 py-3.5">
-                            <div className="text-xs font-semibold text-slate-500 mb-1.5">
-                              মূল SMS বার্তা (ব্যালেন্স গোপন রাখা হয়েছে)
-                            </div>
-                            <pre className="p-3 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-800 whitespace-pre-wrap break-words">
-                              {sms.raw ? maskSmsWalletBalance(sms.raw) : '(কোনো মূল টেক্সট নেই)'}
-                            </pre>
-                            {sms.sessionId && (
-                              <div className="mt-2 text-xs text-slate-500 font-mono">
-                                সংযুক্ত সেশন: {sms.sessionId}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
+                {filteredSms.map((sms) => renderLogRow(sms))}
+
+                {filteredUnattributedSms.length > 0 && (
+                  <>
+                    <tr
+                      className="bg-slate-50/80 border-y border-slate-200"
+                      data-testid="sms-log-unattributed-group-heading"
+                    >
+                      <td colSpan={7} className="py-2.5 px-4">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+                          <span className="inline-flex items-center gap-2">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: '#F2A007' }}
+                              aria-hidden="true"
+                            />
+                            <span>স্টোর নির্ধারণ হয়নি</span>
+                          </span>
+                          <span className="text-slate-500 tabular-nums">
+                            {filteredUnattributedSms.length.toLocaleString('bn-BD')}টি
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                    {filteredUnattributedSms.map((sms) =>
+                      renderLogRow(sms, { isUnattributed: true })
+                    )}
+                  </>
+                )}
               </tbody>
             </table>
           </div>
         )}
       </div>
-
-      {/* Honest notice when account has unattributed SMS without storeId */}
-      {storeSmsPartition.unattributedRealSms.length > 0 && (
-        <div className="flex items-start gap-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
-          <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-          <span>
-            এই অ্যাকাউন্টে আরও{' '}
-            <strong>{storeSmsPartition.unattributedRealSms.length.toLocaleString('bn-BD')}টি</strong>{' '}
-            SMS আছে যেগুলোতে সার্ভার থেকে স্টোর আইডি যুক্ত আসেনি, তাই সেগুলো এই স্টোরের লগে দেখানো
-            হচ্ছে না।
-          </span>
-        </div>
-      )}
 
       {/* Match Unmatched SMS to Active Waiting Session Modal (selected store only) */}
       {matchTarget && (
@@ -324,7 +375,7 @@ export const TransactionsView: React.FC = () => {
                     <option value="">— সেশন বাছাই করুন —</option>
                     {waitingSessions.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.orderId} · {s.method.toUpperCase()} · {formatBdt(s.payablePaisa)}
+                        {s.orderId} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
                       </option>
                     ))}
                   </select>

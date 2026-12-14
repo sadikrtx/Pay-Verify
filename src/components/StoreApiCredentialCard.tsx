@@ -38,14 +38,16 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
   const {
     dataLoading,
     platformConfig,
+    getCachedStoreApiCredentialStatus,
     getStoreApiCredentialStatus,
     generateStoreApiCredential,
     revokeStoreApiCredential,
   } = usePayVerify();
 
-  // Strictly Worker-backed status (GET /store/:id/api-credential)
-  const [statusLoading, setStatusLoading] = useState(true);
-  const [savedStatus, setSavedStatus] = useState<StoreApiCredentialStatus | null>(null);
+  // Strictly Worker-backed status (GET /store/:id/api-credential), seeded from cache when prefetched
+  const initialCached = getCachedStoreApiCredentialStatus(storeId);
+  const [statusLoading, setStatusLoading] = useState(!initialCached);
+  const [savedStatus, setSavedStatus] = useState<StoreApiCredentialStatus | null>(initialCached);
   const [statusError, setStatusError] = useState<string | null>(null);
 
   // One-time full credential view directly from POST /store/:id/api-credential
@@ -68,15 +70,26 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
   const copyTimerRef = useRef<number | null>(null);
 
   const effectiveWorkerUrl = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
-  const waitingForPlatformConfig = dataLoading && !effectiveWorkerUrl;
+  const waitingForPlatformConfig = dataLoading && !effectiveWorkerUrl && !initialCached;
 
   const loadStatus = useCallback(
-    async (targetStoreId: string): Promise<StoreApiCredentialStatus | null> => {
+    async (
+      targetStoreId: string,
+      options?: { force?: boolean }
+    ): Promise<StoreApiCredentialStatus | null> => {
       const seq = ++statusReqSeqRef.current;
+      const force = Boolean(options?.force);
+      const cached = !force ? getCachedStoreApiCredentialStatus(targetStoreId) : null;
+      if (cached) {
+        setSavedStatus(cached);
+        setStatusError(null);
+        setStatusLoading(false);
+        return cached;
+      }
       setStatusLoading(true);
       setStatusError(null);
       try {
-        const result = await getStoreApiCredentialStatus(targetStoreId);
+        const result = await getStoreApiCredentialStatus(targetStoreId, { force });
         if (activeStoreIdRef.current !== targetStoreId || statusReqSeqRef.current !== seq) {
           return null;
         }
@@ -100,15 +113,16 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
         }
       }
     },
-    [getStoreApiCredentialStatus]
+    [getCachedStoreApiCredentialStatus, getStoreApiCredentialStatus]
   );
 
   // Strict per-store isolation: reset all transient state whenever storeId changes
   useEffect(() => {
     activeStoreIdRef.current = storeId;
     statusReqSeqRef.current += 1;
+    const cachedForStore = getCachedStoreApiCredentialStatus(storeId);
     setFreshlyCreated(null);
-    setSavedStatus(null);
+    setSavedStatus(cachedForStore);
     setStatusError(null);
     setActionError(null);
     setPersistenceWarning(null);
@@ -116,8 +130,8 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
     setConfirmRevoke(false);
     setCopiedTarget(null);
     setCopyError(null);
-    setStatusLoading(true);
-  }, [storeId]);
+    setStatusLoading(!cachedForStore);
+  }, [storeId, getCachedStoreApiCredentialStatus]);
 
   // Load status from Worker v5.1 on mount, store change, or once platformConfig finishes loading
   useEffect(() => {
@@ -165,7 +179,7 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
       setFreshlyCreated(created);
 
       // Immediately verify persistence via GET /store/:id/api-credential
-      const verified = await loadStatus(targetStoreId);
+      const verified = await loadStatus(targetStoreId, { force: true });
       if (activeStoreIdRef.current !== targetStoreId) return;
       if (verified && !verified.exists) {
         setPersistenceWarning(
@@ -199,7 +213,7 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
       await revokeStoreApiCredential(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
       setFreshlyCreated(null);
-      const verified = await loadStatus(targetStoreId);
+      const verified = await loadStatus(targetStoreId, { force: true });
       if (activeStoreIdRef.current !== targetStoreId) return;
       if (verified && verified.exists) {
         setPersistenceWarning(
@@ -448,7 +462,7 @@ export const StoreApiCredentialCard: React.FC<StoreApiCredentialCardProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => void loadStatus(storeId)}
+                onClick={() => void loadStatus(storeId, { force: true })}
                 data-testid="retry-api-credential-status-btn"
                 className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl border border-rose-300 bg-white text-sm font-semibold text-rose-800 hover:bg-rose-100 shrink-0 transition-colors"
               >

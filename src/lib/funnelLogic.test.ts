@@ -83,19 +83,23 @@ test('resolveConfiguredTrialPlan returns null when trialPlanId is empty or archi
   assert.equal(resolveConfiguredTrialPlan({ trialPlanId: 'plan_standard' }, archivedPlans), null);
 });
 
-test('validateFunnelBuyerContact validates BD phone and name (no email collected)', () => {
-  assert.equal(validateFunnelBuyerContact('A', '01712345678').valid, false);
-  assert.equal(validateFunnelBuyerContact('তানভীর', '01212345678').valid, false);
-  const ok1 = validateFunnelBuyerContact('  তানভীর আহমেদ  ', '01712-345678');
+test('validateFunnelBuyerContact validates BD phone, name, and required email', () => {
+  assert.equal(validateFunnelBuyerContact('A', '01712345678', 'buyer@example.com').valid, false);
+  assert.equal(validateFunnelBuyerContact('তানভীর', '01212345678', 'buyer@example.com').valid, false);
+  assert.equal(validateFunnelBuyerContact('তানভীর', '01712345678', '').valid, false);
+  assert.equal(validateFunnelBuyerContact('তানভীর', '01712345678', 'not-an-email').valid, false);
+  const ok1 = validateFunnelBuyerContact('  তানভীর আহমেদ  ', '01712-345678', '  Tanvir@Example.com ');
   assert.equal(ok1.valid, true);
   if (ok1.valid) {
     assert.equal(ok1.cleanName, 'তানভীর আহমেদ');
     assert.equal(ok1.cleanPhone, '01712345678');
+    assert.equal(ok1.cleanEmail, 'tanvir@example.com');
   }
-  const ok2 = validateFunnelBuyerContact('Rahim', '+8801812345678');
+  const ok2 = validateFunnelBuyerContact('Rahim', '+8801812345678', 'rahim@domain.com.bd');
   assert.equal(ok2.valid, true);
   if (ok2.valid) {
     assert.equal(ok2.cleanPhone, '01812345678');
+    assert.equal(ok2.cleanEmail, 'rahim@domain.com.bd');
   }
 });
 

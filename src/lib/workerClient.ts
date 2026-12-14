@@ -241,10 +241,15 @@ export async function fetchSessionStatus(
   const rawLogoDataUrl = typeof data.logoDataUrl === 'string' ? data.logoDataUrl : undefined;
   const topNumberType: NumberAccountType = data.numberType === 'agent' ? 'agent' : 'personal';
   const topCustomInstruction = sanitizeCustomInstruction(data.customInstruction);
+  const rawMethodStr = typeof data.method === 'string' ? data.method.trim().toLowerCase() : '';
+  const parsedMethod: WalletMethod | null = ['bkash', 'nagad', 'rocket', 'upay'].includes(rawMethodStr)
+    ? (rawMethodStr as WalletMethod)
+    : null;
+  const rawBuyerEmail = typeof data.buyerEmail === 'string' ? data.buyerEmail.trim().toLowerCase() : '';
 
   return {
     status: String(data.status || 'waiting') as WorkerSessionStatusResponse['status'],
-    method: String(data.method || 'bkash').toLowerCase() as WalletMethod,
+    method: parsedMethod,
     number: String(data.number || ''),
     numberType: topNumberType,
     actionType: normalizePaymentActionType(data.actionType, topNumberType),
@@ -252,6 +257,7 @@ export async function fetchSessionStatus(
     payablePaisa: Math.trunc(Number(data.payablePaisa || 0)),
     expiresAt: expiresMs,
     trxId: data.trxId ? String(data.trxId) : null,
+    buyerEmail: rawBuyerEmail || null,
     storeName: typeof data.storeName === 'string' ? data.storeName.trim() : undefined,
     storeNameEn: typeof data.storeNameEn === 'string' ? data.storeNameEn.trim() : undefined,
     logoUrl:
@@ -286,6 +292,27 @@ export async function fetchSessionStatus(
       typeof data.receivedAmountPaisa === 'number' ? Math.trunc(data.receivedAmountPaisa) : null,
     webhookFired: typeof data.webhookFired === 'boolean' ? data.webhookFired : undefined,
     devicePaired: typeof data.devicePaired === 'boolean' ? data.devicePaired : undefined,
+    storeSuspended:
+      typeof data.storeSuspended === 'boolean'
+        ? data.storeSuspended
+        : data.status === 'store_suspended' || data.storeStatus === 'suspended'
+          ? true
+          : undefined,
+    storeInactive:
+      typeof data.storeInactive === 'boolean'
+        ? data.storeInactive
+        : data.status === 'store_inactive' ||
+            data.code === 'store_inactive' ||
+            data.storeStatus === 'inactive' ||
+            data.storeStatus === 'suspended'
+          ? true
+          : undefined,
+    storeStatus:
+      data.storeStatus === 'active' ||
+      data.storeStatus === 'inactive' ||
+      data.storeStatus === 'suspended'
+        ? data.storeStatus
+        : undefined,
   };
 }
 
@@ -383,9 +410,43 @@ export async function cancelSessionPublic(
 }
 
 /**
+ * Best-effort notification to Worker when the buyer chooses or switches a payment method
+ * inside the hosted payment session (`POST {workerBaseUrl}/session/{sessionId}/select-method`).
+ * If the deployed Worker does not yet implement `/select-method` (404/405/501), returns
+ * `{ supported: false }` silently without interrupting checkout.
+ */
+export async function selectSessionMethod(
+  workerBaseUrl: string,
+  sessionId: string,
+  method: WalletMethod,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ supported: boolean; ok?: boolean }> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+    return { supported: false };
+  }
+  try {
+    const res = await fetchImpl(`${base}/session/${encodeURIComponent(sessionId)}/select-method`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ method }),
+    });
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { supported: false };
+    }
+    return { supported: true, ok: res.ok };
+  } catch {
+    return { supported: false };
+  }
+}
+
+/**
  * Owner/Store Worker Contract: POST {workerBaseUrl}/session/create
  * Header: x-store-key
- * Body: { orderId, amountPaisa, method, storeId?, successUrl?, failUrl? }
+ * Body: { orderId, amountPaisa, method?, storeId?, successUrl?, failUrl? }
  */
 export async function createWorkerSession(
   workerBaseUrl: string,
@@ -393,7 +454,7 @@ export async function createWorkerSession(
   payload: {
     orderId: string;
     amountPaisa: number;
-    method: WalletMethod;
+    method?: WalletMethod | null;
     storeId?: string;
     successUrl?: string;
     failUrl?: string;
@@ -419,8 +480,10 @@ export async function createWorkerSession(
   const bodyPayload: Record<string, unknown> = {
     orderId,
     amountPaisa: payload.amountPaisa,
-    method: payload.method,
   };
+  if (payload.method) {
+    bodyPayload.method = payload.method;
+  }
   if (payload.storeId) {
     bodyPayload.storeId = payload.storeId;
   }
@@ -562,6 +625,7 @@ export async function submitSmsIngestWithSimulation(
     method: WalletMethod;
     amountPaisa: number;
     sender: string;
+    receiverNumber?: string;
     trxId: string;
     raw: string;
     smsTimeMs: number;
@@ -650,8 +714,9 @@ export interface PublicSubscriptionCheckoutResponse {
 
 /**
  * Step 3 Public Funnel Checkout: POST {workerBaseUrl}/subscription/checkout
- * Creates a PENDING subscription purchase record and a real PayVerify session
+ * Creates a PENDING subscription purchase record and a method-agnostic PayVerify session
  * on the platform's SUBSCRIPTION STORE (subscriptionStoreId).
+ * No payment method is pre-selected at creation time; the buyer picks a method inside the session.
  * NEVER marks anything paid locally.
  */
 export async function createPublicSubscriptionCheckout(
@@ -660,9 +725,9 @@ export async function createPublicSubscriptionCheckout(
     subscriptionStoreId: string;
     planId: string;
     billingCycle: 'monthly' | 'yearly';
-    method: WalletMethod;
     buyerName: string;
     buyerPhone: string;
+    buyerEmail: string;
     returnOrigin: string;
   },
   fetchImpl: typeof fetch = fetch
@@ -691,9 +756,9 @@ export async function createPublicSubscriptionCheckout(
       subscriptionStoreId: payload.subscriptionStoreId,
       planId: payload.planId,
       billingCycle: payload.billingCycle,
-      method: payload.method,
       buyerName: payload.buyerName,
       buyerPhone: payload.buyerPhone,
+      buyerEmail: payload.buyerEmail,
       returnOrigin: payload.returnOrigin,
     }),
   });
@@ -722,6 +787,7 @@ export interface PublicSubscriptionStatusResponse {
   claimToken: string | null;
   planId: string | null;
   planName: string | null;
+  buyerEmail?: string | null;
   failureReason: string | null;
   expectedAmountPaisa?: number | null;
   receivedAmountPaisa?: number | null;
@@ -771,6 +837,11 @@ export async function fetchPublicSubscriptionStatus(
       : 'pending'
   ) as PublicSubscriptionStatusResponse['status'];
 
+  const rawBuyerEmail =
+    typeof body.buyerEmail === 'string' && body.buyerEmail.trim()
+      ? body.buyerEmail.trim().toLowerCase()
+      : null;
+
   return {
     status,
     trxId: typeof body.trxId === 'string' && body.trxId ? body.trxId : null,
@@ -780,6 +851,7 @@ export async function fetchPublicSubscriptionStatus(
         : null,
     planId: typeof body.planId === 'string' ? body.planId : null,
     planName: typeof body.planName === 'string' ? body.planName : null,
+    buyerEmail: rawBuyerEmail,
     failureReason:
       typeof body.failureReason === 'string' && body.failureReason.trim()
         ? body.failureReason.trim()
@@ -800,6 +872,7 @@ export interface ValidateClaimTokenResponse {
   planId?: string;
   planName?: string;
   buyerName?: string;
+  buyerEmail?: string;
   billingCycle?: 'monthly' | 'yearly';
   reason?: string;
 }
@@ -834,11 +907,16 @@ export async function validateSubscriptionClaimToken(
         reason: typeof body.reason === 'string' ? body.reason : 'invalid_or_used',
       };
     }
+    const rawBuyerEmail =
+      typeof body.buyerEmail === 'string' && body.buyerEmail.trim()
+        ? body.buyerEmail.trim().toLowerCase()
+        : undefined;
     return {
       valid: true,
       planId: typeof body.planId === 'string' ? body.planId : undefined,
       planName: typeof body.planName === 'string' ? body.planName : undefined,
       buyerName: typeof body.buyerName === 'string' ? body.buyerName : undefined,
+      buyerEmail: rawBuyerEmail,
       billingCycle: body.billingCycle === 'yearly' ? 'yearly' : 'monthly',
     };
   } catch {

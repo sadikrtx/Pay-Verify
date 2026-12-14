@@ -77,6 +77,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
     subscriptionReceipts,
     subscriptionSessions,
     loginHistory,
+    accountActivities,
     authMetadata,
     newDeviceLoginAlert,
     dismissNewDeviceLoginAlert,
@@ -144,6 +145,11 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const latestSignInMs = useMemo(
     () => resolveLatestSignInMs(loginHistory, authMetadata.lastSignInTime),
     [loginHistory, authMetadata.lastSignInTime]
+  );
+
+  const storeLifecycleLogs = useMemo(
+    () => accountActivities.filter((a) => a.type === 'store_lifecycle').slice(0, 10),
+    [accountActivities]
   );
 
   if (!account || !planEvaluation || !effectivePlan) return null;
@@ -629,6 +635,29 @@ export const AccountView: React.FC<AccountViewProps> = ({
                       <div className="text-[11px] text-slate-500 font-mono">IP: {entry.ip}</div>
                     )}
                   </div>
+                  <span className="text-slate-500">{formatBanglaDateTime(entry.createdAtMs)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Store Lifecycle Activity Log (Prompt 65) */}
+        <div className="space-y-2 pt-2 border-t border-slate-100" data-testid="merchant-store-lifecycle-log">
+          <div className="text-xs font-semibold text-slate-700">সাম্প্রতিক স্টোর কার্যক্রম</div>
+          {storeLifecycleLogs.length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">
+              এখনো কোনো স্টোর কার্যক্রম রেকর্ড হয়নি
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {storeLifecycleLogs.map((entry) => (
+                <div
+                  key={entry.id}
+                  data-testid={`merchant-lifecycle-log-item-${entry.id}`}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs bg-white"
+                >
+                  <span className="font-semibold text-slate-800">{entry.detail}</span>
                   <span className="text-slate-500">{formatBanglaDateTime(entry.createdAtMs)}</span>
                 </div>
               ))}

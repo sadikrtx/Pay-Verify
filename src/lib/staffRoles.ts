@@ -93,7 +93,7 @@ export const ADMIN_SECTIONS: ReadonlyArray<AdminSectionDefinition> = [
     key: 'stores',
     tabId: 'stores',
     labelBn: 'সব স্টোর',
-    descBn: 'সিস্টেমের সব স্টোর দেখা ও ধরন পরিচালনা',
+    descBn: 'সিস্টেমের সব স্টোর দেখা ও সক্রিয়/স্থগিত পরিচালনা',
   },
   {
     key: 'app_updates',

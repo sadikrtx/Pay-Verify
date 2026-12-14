@@ -24,6 +24,7 @@ export interface PlatformSessionActivityRow {
   purchase: PaySubscriptionPurchaseDoc | null;
   payerName: string | null;
   payerPhone: string | null;
+  payerEmail?: string | null;
   planSummary: string | null;
   verification: PlatformSessionVerification;
 }
@@ -298,6 +299,13 @@ export function buildPlatformSessionActivityRows(input: {
         linkedSms?.sender?.trim() ||
         null;
 
+      const payerEmail =
+        purchase?.buyerEmail?.trim() ||
+        session.buyerEmail?.trim() ||
+        purchase?.claimedEmail?.trim() ||
+        refAccount?.email?.trim() ||
+        null;
+
       const planSummary = purchase
         ? `${purchase.planName} (${purchase.billingCycle === 'yearly' ? 'বাৎসরিক' : 'মাসিক'})`
         : session.subscriptionItemName || null;
@@ -309,6 +317,7 @@ export function buildPlatformSessionActivityRows(input: {
         purchase,
         payerName,
         payerPhone,
+        payerEmail,
         planSummary,
         verification,
       };

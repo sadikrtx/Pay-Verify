@@ -29,6 +29,7 @@ interface FunnelAccountSetupStepProps {
     claimToken: string;
     planName: string;
     buyerName: string;
+    buyerEmail?: string;
   } | null;
   onCreateFunnelAccount: (input: {
     email: string;
@@ -98,14 +99,30 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
   const [resolvedBuyerName, setResolvedBuyerName] = useState<string>(
     verifiedContext?.buyerName || ''
   );
+  const [resolvedBuyerEmail, setResolvedBuyerEmail] = useState<string>(
+    () => (verifiedContext?.buyerEmail || '').trim().toLowerCase()
+  );
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState<string>(
+    () => (verifiedContext?.buyerEmail || '').trim().toLowerCase()
+  );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const lockedBuyerEmail = !isTrialMode
+    ? ((verifiedContext?.buyerEmail || resolvedBuyerEmail) || '').trim().toLowerCase()
+    : '';
+  const isEmailReadOnly = Boolean(lockedBuyerEmail);
+
+  useEffect(() => {
+    if (lockedBuyerEmail && email !== lockedBuyerEmail) {
+      setEmail(lockedBuyerEmail);
+    }
+  }, [lockedBuyerEmail, email]);
 
   // Server-verify the single-use claimToken on direct navigation to /setup-account?purchase=...&token=...
   useEffect(() => {
@@ -142,6 +159,11 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
           setTokenValid(true);
           if (res.planName) setResolvedPlanName(res.planName);
           if (res.buyerName) setResolvedBuyerName(res.buyerName);
+          if (res.buyerEmail) {
+            const clean = res.buyerEmail.trim().toLowerCase();
+            setResolvedBuyerEmail(clean);
+            setEmail(clean);
+          }
         } else {
           setTokenValid(false);
         }
@@ -289,11 +311,20 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                       id="setup-email"
                       type="email"
                       required
+                      readOnly={isEmailReadOnly}
+                      aria-readonly={isEmailReadOnly}
                       autoComplete="email"
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        if (!isEmailReadOnly) setEmail(e.target.value);
+                      }}
                       placeholder="name@example.com"
-                      className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                      data-testid="setup-email-input"
+                      className={`w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border text-base focus:outline-none ${
+                        isEmailReadOnly
+                          ? 'border-[#DDD2BC] bg-[#FFF9EC] text-[#39504D] font-medium cursor-not-allowed'
+                          : 'border-[#DDD2BC] bg-white text-[#142523] focus:ring-2 focus:ring-[#0F766E]'
+                      }`}
                     />
                   </div>
                 </div>

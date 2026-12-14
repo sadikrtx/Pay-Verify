@@ -80,6 +80,7 @@ export const SuperAdminPlansTab: React.FC = () => {
     platformConfig,
     adminSavePlatformSettings,
     adminSavePlan,
+    adminReorderPlans,
     adminArchivePlan,
     adminDeletePlan,
     adminSaveAddon,
@@ -87,6 +88,9 @@ export const SuperAdminPlansTab: React.FC = () => {
     adminToggleCouponActive,
     adminDeleteCoupon,
   } = usePayVerify();
+
+  const [togglingKeys, setTogglingKeys] = useState<Record<string, boolean>>({});
+  const togglingKeysRef = React.useRef<Set<string>>(new Set());
 
   const canViewPlans = canAdmin('plans', 'view');
   const canCreatePlans = canAdmin('plans', 'create');
@@ -293,6 +297,10 @@ export const SuperAdminPlansTab: React.FC = () => {
     plan: PayPlanDoc,
     field: 'visibleOnMarketing' | 'highlight'
   ) => {
+    const toggleKey = `${plan.id}:${field}`;
+    if (togglingKeysRef.current.has(toggleKey)) return;
+    togglingKeysRef.current.add(toggleKey);
+    setTogglingKeys((prev) => ({ ...prev, [toggleKey]: true }));
     setError(null);
     try {
       const nextVal = !plan[field];
@@ -316,6 +324,13 @@ export const SuperAdminPlansTab: React.FC = () => {
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'আপডেট ব্যর্থ হয়েছে।');
+    } finally {
+      togglingKeysRef.current.delete(toggleKey);
+      setTogglingKeys((prev) => {
+        const next = { ...prev };
+        delete next[toggleKey];
+        return next;
+      });
     }
   };
 
@@ -324,50 +339,18 @@ export const SuperAdminPlansTab: React.FC = () => {
     if (targetIdx < 0 || targetIdx >= plans.length) return;
     const current = plans[index];
     const swap = plans[targetIdx];
+    const reorderKey = `reorder:${current.id}:${swap.id}`;
+    if (togglingKeysRef.current.has(reorderKey)) return;
+    togglingKeysRef.current.add(reorderKey);
     setError(null);
     try {
       const currentOrder = current.sortOrder;
       const swapOrder = swap.sortOrder === currentOrder ? currentOrder + delta : swap.sortOrder;
-      await Promise.all([
-        adminSavePlan(
-          {
-            name: current.name,
-            priceMonthly: current.priceMonthly,
-            priceYearly: current.priceYearly,
-            storeLimit: current.storeLimit,
-            dailySessionCap: current.dailySessionCap,
-            deviceLimit: current.deviceLimit,
-            features: current.features,
-            customPerks: current.customPerks,
-            visibleOnMarketing: current.visibleOnMarketing,
-            highlight: current.highlight,
-            archived: current.archived,
-            sortOrder: swapOrder,
-          },
-          current.id,
-          'প্ল্যানের ক্রম পরিবর্তন'
-        ),
-        adminSavePlan(
-          {
-            name: swap.name,
-            priceMonthly: swap.priceMonthly,
-            priceYearly: swap.priceYearly,
-            storeLimit: swap.storeLimit,
-            dailySessionCap: swap.dailySessionCap,
-            deviceLimit: swap.deviceLimit,
-            features: swap.features,
-            customPerks: swap.customPerks,
-            visibleOnMarketing: swap.visibleOnMarketing,
-            highlight: swap.highlight,
-            archived: swap.archived,
-            sortOrder: currentOrder,
-          },
-          swap.id,
-          'প্ল্যানের ক্রম পরিবর্তন'
-        ),
-      ]);
+      await adminReorderPlans(current.id, swapOrder, swap.id, currentOrder);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ক্রম পরিবর্তন ব্যর্থ হয়েছে।');
+    } finally {
+      togglingKeysRef.current.delete(reorderKey);
     }
   };
 
@@ -682,8 +665,9 @@ export const SuperAdminPlansTab: React.FC = () => {
                       aria-checked={plan.visibleOnMarketing}
                       aria-label={`${plan.name} মার্কেটিং পেজে প্রদর্শন`}
                       data-testid={`plan-visibility-switch-${plan.id}`}
+                      disabled={Boolean(togglingKeys[`${plan.id}:visibleOnMarketing`])}
                       onClick={() => void handleQuickToggle(plan, 'visibleOnMarketing')}
-                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors disabled:opacity-60 ${
                         plan.visibleOnMarketing
                           ? 'bg-teal-50 border-teal-200 text-teal-900 hover:bg-teal-100/70'
                           : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/60'
@@ -704,8 +688,9 @@ export const SuperAdminPlansTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      disabled={Boolean(togglingKeys[`${plan.id}:highlight`])}
                       onClick={() => void handleQuickToggle(plan, 'highlight')}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-60 ${
                         plan.highlight
                           ? 'bg-teal-50 border-teal-200 text-teal-800'
                           : 'border-slate-200 text-slate-600 hover:bg-slate-50'

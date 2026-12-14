@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronUp,
   EyeOff,
-  Info,
   Link2,
   X,
 } from 'lucide-react';
@@ -17,7 +16,7 @@ import {
   maskSmsWalletBalance,
 } from '../lib/merchantTruth';
 import type { PaySmsDoc } from '../types/payment';
-import { TestModeBadge, WalletMethodChip } from './WalletBadge';
+import { TestModeBadge, UnattributedStoreChip, WalletMethodChip } from './WalletBadge';
 
 export const UnmatchedSmsView: React.FC = () => {
   const {
@@ -35,7 +34,6 @@ export const UnmatchedSmsView: React.FC = () => {
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showSimulated, setShowSimulated] = useState(false);
-  const [showUnattributed, setShowUnattributed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -61,11 +59,13 @@ export const UnmatchedSmsView: React.FC = () => {
 
   const unattributedRealUnmatched = useMemo(
     () =>
-      storeSmsPartition.unattributedRealSms
-        .filter((m) => !m.dismissed && !m.matched && m.matchResult !== 'matched')
-        .sort((a, b) => b.receivedAtMs - a.receivedAtMs),
-    [storeSmsPartition.unattributedRealSms]
+      [...storeSmsPartition.unattributedUnmatchedRealSms].sort(
+        (a, b) => b.receivedAtMs - a.receivedAtMs
+      ),
+    [storeSmsPartition.unattributedUnmatchedRealSms]
   );
+
+  const totalPendingCount = unmatchedInbox.length + unattributedRealUnmatched.length;
 
   // Active (unexpired) waiting sessions of THIS store matching the exact amount of the selected SMS
   const sameAmountWaitingSessions = useMemo(() => {
@@ -103,7 +103,10 @@ export const UnmatchedSmsView: React.FC = () => {
     }
   };
 
-  const renderSmsRow = (sms: PaySmsDoc, opts?: { isTest?: boolean }) => {
+  const renderSmsRow = (
+    sms: PaySmsDoc,
+    opts?: { isTest?: boolean; isUnattributed?: boolean }
+  ) => {
     const isExpanded = expandedId === sms.id;
     const reasonBn = opts?.isTest
       ? 'টেস্ট / সিমুলেশন SMS'
@@ -111,10 +114,15 @@ export const UnmatchedSmsView: React.FC = () => {
 
     return (
       <React.Fragment key={sms.id}>
-        <tr className="hover:bg-slate-50/70">
+        <tr
+          className="hover:bg-slate-50/70"
+          data-testid={opts?.isUnattributed ? 'unattributed-sms-row' : 'store-unmatched-sms-row'}
+          data-trx-id={sms.trxId || ''}
+        >
           <td className="py-3.5 px-4">
             <div className="flex items-center gap-1.5 flex-wrap">
               <WalletMethodChip method={sms.method} />
+              {opts?.isUnattributed && <UnattributedStoreChip />}
               {opts?.isTest && <TestModeBadge label="টেস্ট" />}
             </div>
           </td>
@@ -193,7 +201,15 @@ export const UnmatchedSmsView: React.FC = () => {
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">মেলেনি এমন SMS ইনবক্স</h1>
           {selectedStore && (
             <p className="text-xs text-slate-500 mt-0.5">
-              শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের অমীমাংসিত SMS
+              {unattributedRealUnmatched.length > 0 ? (
+                <>
+                  <strong>{selectedStore.name}</strong> স্টোর ও স্টোর নির্ধারণ হয়নি এমন অমীমাংসিত SMS
+                </>
+              ) : (
+                <>
+                  শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের অমীমাংসিত SMS
+                </>
+              )}
             </p>
           )}
         </div>
@@ -201,7 +217,7 @@ export const UnmatchedSmsView: React.FC = () => {
           className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 tabular-nums"
           data-testid="unmatched-sms-count-badge"
         >
-          {unmatchedInbox.length.toLocaleString('bn-BD')}টি বাকি
+          {totalPendingCount.toLocaleString('bn-BD')}টি বাকি
         </span>
       </div>
 
@@ -213,11 +229,11 @@ export const UnmatchedSmsView: React.FC = () => {
       )}
 
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        {unmatchedInbox.length === 0 ? (
-          <div className="py-16 px-6 text-center space-y-2">
+        {totalPendingCount === 0 ? (
+          <div className="py-16 px-6 text-center space-y-2" data-testid="unmatched-sms-empty-state">
             <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
             <p className="text-sm font-semibold text-slate-700">
-              এই স্টোরে কোনো অমীমাংসিত SMS নেই
+              কোনো অমীমাংসিত SMS নেই
             </p>
             <p className="text-xs text-slate-400">
               সেশনের সাথে না মেলা কোনো আসল পেমেন্ট SMS এলে এখানে কারণসহ দেখা যাবে
@@ -239,55 +255,39 @@ export const UnmatchedSmsView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {unmatchedInbox.map((sms) => renderSmsRow(sms))}
+
+                {unattributedRealUnmatched.length > 0 && (
+                  <>
+                    <tr
+                      className="bg-slate-50/80 border-y border-slate-200"
+                      data-testid="unattributed-sms-group-heading"
+                    >
+                      <td colSpan={7} className="py-2.5 px-4">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+                          <span className="inline-flex items-center gap-2">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: '#F2A007' }}
+                              aria-hidden="true"
+                            />
+                            <span>স্টোর নির্ধারণ হয়নি</span>
+                          </span>
+                          <span className="text-slate-500 tabular-nums">
+                            {unattributedRealUnmatched.length.toLocaleString('bn-BD')}টি
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                    {unattributedRealUnmatched.map((sms) =>
+                      renderSmsRow(sms, { isUnattributed: true })
+                    )}
+                  </>
+                )}
               </tbody>
             </table>
           </div>
         )}
       </div>
-
-      {/* Honest notice when account has unattributed SMS lacking storeId from Worker */}
-      {unattributedRealUnmatched.length > 0 && (
-        <div className="bg-slate-50 rounded-2xl border border-slate-200/80 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
-            <div className="flex items-start gap-2">
-              <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-              <span>
-                এই অ্যাকাউন্টে আরও{' '}
-                <strong>{unattributedRealUnmatched.length.toLocaleString('bn-BD')}টি</strong> SMS আছে
-                যেগুলোতে সার্ভার থেকে স্টোর আইডি যুক্ত আসেনি — তাই সেগুলো কোনো নির্দিষ্ট স্টোরে যোগ করা
-                হয়নি।
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowUnattributed((v) => !v)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
-            >
-              {showUnattributed ? 'লুকান' : 'দেখুন'}
-            </button>
-          </div>
-          {showUnattributed && (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500">
-                    <th className="py-2.5 px-4">ওয়ালেট</th>
-                    <th className="py-2.5 px-4">পরিমাণ</th>
-                    <th className="py-2.5 px-4">প্রেরক</th>
-                    <th className="py-2.5 px-4">TrxID</th>
-                    <th className="py-2.5 px-4">কেন মেলেনি</th>
-                    <th className="py-2.5 px-4">আসার সময়</th>
-                    <th className="py-2.5 px-4 text-right">অ্যাকশন</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {unattributedRealUnmatched.map((sms) => renderSmsRow(sms))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Optional toggle for simulated/test SMS kept strictly outside real unmatched counts */}
       {simulatedUnmatched.length > 0 && (
@@ -382,7 +382,7 @@ export const UnmatchedSmsView: React.FC = () => {
                     <option value="">— সেশন বাছাই করুন —</option>
                     {sameAmountWaitingSessions.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.orderId} · {s.method.toUpperCase()} · {formatBdt(s.payablePaisa)}
+                        {s.orderId} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
                       </option>
                     ))}
                   </select>

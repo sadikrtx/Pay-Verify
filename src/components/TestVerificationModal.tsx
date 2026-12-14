@@ -272,9 +272,9 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
                   <div>
                     <div className="text-slate-500">মাধ্যম ও নম্বর</div>
                     <div className="flex items-center gap-1.5 mt-0.5">
-                      <PaymentLogo method={liveSession.method} size="sm" />
+                      <PaymentLogo method={liveSession.method || 'bkash'} size="sm" />
                       <span className="font-semibold text-slate-800">
-                        {WALLET_META[liveSession.method].name}
+                        {WALLET_META[liveSession.method || 'bkash'].name}
                       </span>
                       <span className="font-mono text-slate-600">{liveSession.number}</span>
                     </div>

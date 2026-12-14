@@ -147,6 +147,7 @@ export const PlatformStoreActivitySection: React.FC = () => {
       return (
         (row.payerName || '').toLowerCase().includes(q) ||
         (row.payerPhone || '').toLowerCase().includes(q) ||
+        (row.payerEmail || '').toLowerCase().includes(q) ||
         row.session.orderId.toLowerCase().includes(q) ||
         row.session.id.toLowerCase().includes(q) ||
         (row.session.trxId || '').toLowerCase().includes(q) ||
@@ -416,6 +417,9 @@ export const PlatformStoreActivitySection: React.FC = () => {
                           {row.payerPhone && (
                             <div className="font-mono text-slate-600 mt-0.5">{row.payerPhone}</div>
                           )}
+                          {row.payerEmail && (
+                            <div className="text-[11px] text-slate-500 mt-0.5 truncate">{row.payerEmail}</div>
+                          )}
                           <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
                             {s.orderId}
                             {row.planSummary ? ` · ${row.planSummary}` : ''}
@@ -444,10 +448,16 @@ export const PlatformStoreActivitySection: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                         <div className="flex items-center gap-1.5">
-                          <PaymentLogo method={s.method} size="sm" />
-                          <span className="font-semibold">
-                            {WALLET_META[s.method]?.name || s.method}
-                          </span>
+                          {s.method ? (
+                            <>
+                              <PaymentLogo method={s.method} size="sm" />
+                              <span className="font-semibold">
+                                {WALLET_META[s.method]?.name || s.method}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-xs font-medium text-slate-500">নির্বাচিত হয়নি</span>
+                          )}
                         </div>
                         <span className="font-mono text-slate-800">
                           {s.trxId ? `TrxID: ${s.trxId}` : '—'}
@@ -518,6 +528,11 @@ export const PlatformStoreActivitySection: React.FC = () => {
                             <div className="font-mono text-slate-600 mt-0.5">
                               {row.payerPhone || '—'}
                             </div>
+                            {row.payerEmail && (
+                              <div className="text-[11px] text-slate-500 mt-0.5 truncate max-w-[200px]">
+                                {row.payerEmail}
+                              </div>
+                            )}
                             <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
                               {s.orderId}
                               {row.planSummary ? ` · ${row.planSummary}` : ''}
@@ -527,12 +542,16 @@ export const PlatformStoreActivitySection: React.FC = () => {
                             {formatBdt(s.payablePaisa)}
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              <PaymentLogo method={s.method} size="sm" />
-                              <span className="font-semibold text-slate-700">
-                                {WALLET_META[s.method]?.name || s.method}
-                              </span>
-                            </div>
+                            {s.method ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <PaymentLogo method={s.method} size="sm" />
+                                <span className="font-semibold text-slate-700">
+                                  {WALLET_META[s.method]?.name || s.method}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-xs font-medium text-slate-500">নির্বাচিত হয়নি</span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 font-mono text-slate-800 whitespace-nowrap">
                             {s.trxId || '—'}
@@ -1018,7 +1037,7 @@ export const PlatformStoreActivitySection: React.FC = () => {
                     <option value="">— সেশন বাছাই করুন —</option>
                     {matchableSessions.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.orderId} · {s.method.toUpperCase()} · {formatBdt(s.payablePaisa)}
+                        {s.orderId} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
                       </option>
                     ))}
                   </select>

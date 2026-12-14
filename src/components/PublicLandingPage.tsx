@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowRight,
   Check,
@@ -7,11 +8,13 @@ import {
   ChevronDown,
   Clock,
   CreditCard,
+  Loader2,
   MessageCircle,
   MessageSquareText,
   Phone,
   Play,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -29,6 +32,7 @@ import {
   isDirectVideoUrl,
   parseYouTubeVideoId,
   resolveConfiguredTrialPlan,
+  resolvePublicPlansSectionState,
   type FunnelStatusBanner,
 } from '../lib/funnelLogic';
 import {
@@ -47,6 +51,9 @@ import {
 interface PublicLandingPageProps {
   platformConfig: PayPlatformConfig;
   plans: PayPlanDoc[];
+  plansLoading?: boolean;
+  plansError?: string | null;
+  onRetryLoadPlans?: () => void;
   onSelectPaidPlan: (plan: PayPlanDoc, billingCycle: 'monthly' | 'yearly') => void;
   onStartTrial: (trialPlan: PayPlanDoc) => void;
   initialScrollToPricing?: boolean;
@@ -76,6 +83,9 @@ function padBn2(n: number): string {
 export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   platformConfig,
   plans,
+  plansLoading = false,
+  plansError = null,
+  onRetryLoadPlans,
   onSelectPaidPlan,
   onStartTrial,
   initialScrollToPricing = false,
@@ -147,13 +157,16 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
     [landing.announcement.enabled, landing.announcement.offerEndsAtMs, nowMs]
   );
 
-  const visiblePlans = useMemo(
+  const plansSectionState = useMemo(
     () =>
-      plans
-        .filter((p) => p.visibleOnMarketing && !p.archived)
-        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAtMs - b.createdAtMs),
-    [plans]
+      resolvePublicPlansSectionState({
+        plans,
+        plansLoading,
+        plansError,
+      }),
+    [plans, plansLoading, plansError]
   );
+  const visiblePlans = plansSectionState.visiblePlans;
 
   const hasAnyYearlyPrice = useMemo(
     () => visiblePlans.some((p) => p.priceYearly && p.priceYearly > 0),
@@ -576,8 +589,52 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           </div>
         )}
 
-        {visiblePlans.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-[#E8DEC8] p-10 text-center space-y-2">
+        {plansSectionState.kind === 'loading' ? (
+          <div
+            data-testid="pricing-plans-loading"
+            className="bg-white rounded-2xl border border-[#E8DEC8] p-10 text-center space-y-3"
+          >
+            <div className="inline-flex items-center justify-center gap-2.5 text-sm font-semibold text-[#0B3B36]">
+              <Loader2 className="w-4 h-4 text-[#0F766E] animate-spin" />
+              <span>প্যাকেজ তালিকা লোড হচ্ছে...</span>
+            </div>
+          </div>
+        ) : plansSectionState.kind === 'error' ? (
+          <div
+            data-testid="pricing-plans-error"
+            className="bg-white rounded-2xl border border-rose-200 p-8 sm:p-10 text-center space-y-4"
+          >
+            <div className="w-11 h-11 mx-auto rounded-xl bg-rose-50 text-rose-700 border border-rose-200 flex items-center justify-center">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-base font-bold text-[#0B3B36]">
+                প্যাকেজ তালিকা লোড করা যায়নি
+              </p>
+              <p className="text-sm text-[#4F6360]">
+                {plansSectionState.errorMessageBn ||
+                  'নেটওয়ার্ক বা সার্ভারের সমস্যার কারণে প্যাকেজ লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'}
+              </p>
+            </div>
+            {onRetryLoadPlans && !isPreview && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={onRetryLoadPlans}
+                  data-testid="pricing-plans-retry-btn"
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5E58] text-white text-sm font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  আবার চেষ্টা করুন
+                </button>
+              </div>
+            )}
+          </div>
+        ) : plansSectionState.kind === 'empty' ? (
+          <div
+            data-testid="pricing-plans-empty"
+            className="bg-white rounded-2xl border border-[#E8DEC8] p-10 text-center space-y-2"
+          >
             <p className="text-base font-bold text-[#0B3B36]">
               প্যাকেজ তালিকা এখনো প্রকাশ করা হয়নি
             </p>

@@ -5,11 +5,11 @@ import {
   ArrowRight,
   CheckCircle2,
   Loader2,
+  Mail,
   Phone,
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { PaymentLogo } from './PaymentLogo';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { HostedPaymentPage } from './HostedPaymentPage';
 import {
@@ -26,10 +26,8 @@ import {
 } from '../lib/workerClient';
 import {
   PLATFORM_SUBSCRIPTION_STORE_ID,
-  WALLET_METHODS,
   type PayPlanDoc,
   type PayPlatformConfig,
-  type WalletMethod,
 } from '../types/payment';
 
 interface FunnelCheckoutStepProps {
@@ -42,6 +40,7 @@ interface FunnelCheckoutStepProps {
     claimToken: string;
     planName: string;
     buyerName: string;
+    buyerEmail: string;
   }) => void;
 }
 
@@ -58,7 +57,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
   );
   const [buyerName, setBuyerName] = useState('');
   const [buyerPhone, setBuyerPhone] = useState('');
-  const [method, setMethod] = useState<WalletMethod>('bkash');
+  const [buyerEmail, setBuyerEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -94,6 +93,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
             claimToken: res.claimToken,
             planName: res.planName || plan.name,
             buyerName: buyerName.trim(),
+            buyerEmail: res.buyerEmail || buyerEmail.trim().toLowerCase(),
           });
           return;
         }
@@ -142,6 +142,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
     platformConfig.workerBaseUrl,
     plan.name,
     buyerName,
+    buyerEmail,
     onPaymentVerified,
     onBackToPlans,
   ]);
@@ -150,7 +151,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
     e.preventDefault();
     setError(null);
 
-    const validated = validateFunnelBuyerContact(buyerName, buyerPhone);
+    const validated = validateFunnelBuyerContact(buyerName, buyerPhone, buyerEmail);
     if (!validated.valid) {
       setError(validated.error);
       return;
@@ -166,9 +167,9 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
         subscriptionStoreId: platformConfig.subscriptionStoreId || PLATFORM_SUBSCRIPTION_STORE_ID,
         planId: plan.id,
         billingCycle,
-        method,
         buyerName: validated.cleanName,
         buyerPhone: validated.cleanPhone,
+        buyerEmail: validated.cleanEmail,
         returnOrigin: typeof window !== 'undefined' ? window.location.origin : '',
       });
       setActiveCheckout(checkout);
@@ -284,7 +285,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
             </div>
           </div>
 
-          <form onSubmit={handleStartPayment} className="p-6 sm:p-7 space-y-5">
+          <form onSubmit={handleStartPayment} noValidate className="p-6 sm:p-7 space-y-5">
             {error && (
               <div
                 className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold flex items-start gap-2.5"
@@ -370,32 +371,33 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
             </div>
 
             <div>
-              <div className="text-sm font-bold text-[#0B3B36] mb-2">পেমেন্ট মাধ্যম বেছে নিন</div>
-              <div className="grid grid-cols-2 gap-2.5">
-                {WALLET_METHODS.map((m) => {
-                  const selected = method === m;
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setMethod(m)}
-                      className={`min-h-[54px] px-3 py-2.5 rounded-2xl border-2 flex items-center justify-center transition-all ${
-                        selected
-                          ? 'border-[#0F766E] bg-teal-50/70 shadow-xs'
-                          : 'border-[#E8DEC8] bg-white hover:border-[#0F766E]/40'
-                      }`}
-                    >
-                      <PaymentLogo method={m} size="sm" />
-                    </button>
-                  );
-                })}
+              <label
+                htmlFor="funnel-buyer-email"
+                className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+              >
+                ইমেইল
+              </label>
+              <div className="relative">
+                <Mail className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="funnel-buyer-email"
+                  type="email"
+                  required
+                  maxLength={160}
+                  autoComplete="email"
+                  value={buyerEmail}
+                  onChange={(e) => setBuyerEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  data-testid="funnel-buyer-email-input"
+                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
               </div>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-[#FFF9EC] border border-[#EFE3C8] text-xs sm:text-sm text-[#39504D] flex items-start gap-2.5">
               <CheckCircle2 className="w-4.5 h-4.5 text-[#0F766E] shrink-0 mt-0.5" />
               <span>
-                পেমেন্ট আমাদের অটো-ভেরিফিকেশন সিস্টেমে নিশ্চিত হওয়ার পরই আপনার ইমেইল ও পাসওয়ার্ড সেট করার ধাপ খুলবে।
+                পেমেন্ট আমাদের অটো-ভেরিফিকেশন সিস্টেমে নিশ্চিত হওয়ার পরই আপনার পাসওয়ার্ড সেট করার ধাপ খুলবে।
               </span>
             </div>
 
@@ -423,3 +425,4 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
     </div>
   );
 };
+

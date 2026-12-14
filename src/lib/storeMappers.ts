@@ -9,6 +9,8 @@ import {
 } from './checkoutFlow';
 import { cloneDefaultLandingConfig, normalizeLandingConfig } from './landingConfig';
 import { normalizeStaffRuleMatrix } from './staffRoles';
+import { sanitizeActivityRecord } from './activitySanitizer';
+import { formatWebhookDestinationHostPath } from './credentialFormat';
 import {
   DEFAULT_STORE_ACCENT,
   LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID,
@@ -110,10 +112,11 @@ export function mapSubscriptionPurchase(id: string, d: DocumentData): PaySubscri
       ? rawStatus
       : 'pending'
   ) as SubscriptionPurchaseStatus;
-  const rawMethod = String(d.method || 'bkash').toLowerCase();
-  const method: WalletMethod = (
-    ['bkash', 'nagad', 'rocket', 'upay'].includes(rawMethod) ? rawMethod : 'bkash'
-  ) as WalletMethod;
+  const rawMethod = String(d.method || '').trim().toLowerCase();
+  const method: WalletMethod | null = ['bkash', 'nagad', 'rocket', 'upay'].includes(rawMethod)
+    ? (rawMethod as WalletMethod)
+    : null;
+  const rawBuyerEmail = typeof d.buyerEmail === 'string' ? d.buyerEmail.trim().toLowerCase() : '';
 
   return {
     id,
@@ -125,6 +128,7 @@ export function mapSubscriptionPurchase(id: string, d: DocumentData): PaySubscri
     method,
     buyerName: String(d.buyerName || ''),
     buyerPhone: String(d.buyerPhone || ''),
+    buyerEmail: rawBuyerEmail || null,
     sessionId: d.sessionId ? String(d.sessionId) : null,
     status,
     trxId: d.trxId ? String(d.trxId) : null,
@@ -389,7 +393,18 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     webhookSecretCreatedAtMs: parseTimestampMs(d.webhookSecretCreatedAt),
     webhookUpdatedAtMs: parseTimestampMs(d.webhookUpdatedAt),
     lastWebhook:
-      d.lastWebhook && typeof d.lastWebhook === 'object' ? (d.lastWebhook as LastWebhookInfo) : null,
+      d.lastWebhook && typeof d.lastWebhook === 'object'
+        ? (() => {
+            const raw = d.lastWebhook as LastWebhookInfo;
+            const cleanDest = formatWebhookDestinationHostPath(
+              raw.url ?? raw.targetUrl ?? raw.destination ?? null
+            );
+            return {
+              ...raw,
+              ...(cleanDest ? { url: cleanDest } : {}),
+            };
+          })()
+        : null,
     logoUrl: String(d.logoUrl || ''),
     logoDataUrl: isValidLogoDataUrl(rawLogoDataUrl) ? rawLogoDataUrl : '',
     accentColor:
@@ -400,6 +415,14 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     memberEmails,
     memberUids,
     liveConfirmedManually: Boolean(d.liveConfirmedManually),
+    status: isPlatformStore
+      ? 'active'
+      : d.suspended === true || d.status === 'suspended'
+        ? 'suspended'
+        : d.status === 'inactive'
+          ? 'inactive'
+          : 'active',
+    suspended: isPlatformStore ? false : Boolean(d.suspended === true || d.status === 'suspended'),
     apiCredential:
       d.apiCredential && typeof d.apiCredential === 'object'
         ? {
@@ -523,18 +546,24 @@ export function isPlatformSubscriptionSession(
 }
 
 export function mapSession(id: string, d: DocumentData): PaySessionDoc {
+  const rawMethod = String(d.method || '').trim().toLowerCase();
+  const method: WalletMethod | null = ['bkash', 'nagad', 'rocket', 'upay'].includes(rawMethod)
+    ? (rawMethod as WalletMethod)
+    : null;
+  const rawBuyerEmail = typeof d.buyerEmail === 'string' ? d.buyerEmail.trim().toLowerCase() : '';
   return {
     id,
     accountId: String(d.accountId || ''),
     storeId: String(d.storeId || ''),
     orderId: String(d.orderId || ''),
-    method: String(d.method || 'bkash').toLowerCase() as WalletMethod,
+    method,
     number: String(d.number || ''),
     amountPaisa: Math.trunc(Number(d.amountPaisa || 0)),
     payablePaisa: Math.trunc(Number(d.payablePaisa || 0)),
     status: String(d.status || 'waiting') as PaySessionDoc['status'],
     trxId: d.trxId ? String(d.trxId) : null,
     sender: d.sender ? String(d.sender) : null,
+    buyerEmail: rawBuyerEmail || null,
     createdAtMs: parseTimestampMs(d.createdAt) ?? Date.now(),
     expiresAtMs: parseTimestampMs(d.expiresAt) ?? Date.now(),
     paidAtMs: parseTimestampMs(d.paidAt),
@@ -574,13 +603,40 @@ export function mapSession(id: string, d: DocumentData): PaySessionDoc {
   };
 }
 
+function normalizeSmsReceivingPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const digits = String(raw).replace(/\D/g, '');
+  if (!digits) return null;
+  let normalized = digits;
+  if (normalized.length === 13 && normalized.startsWith('8801')) {
+    normalized = normalized.slice(2);
+  } else if (normalized.length === 10 && normalized.startsWith('1')) {
+    normalized = `0${normalized}`;
+  }
+  return /^01[3-9]\d{8}$/.test(normalized) ? normalized : null;
+}
+
 export function mapSms(id: string, d: DocumentData): PaySmsDoc {
   const matchResult = String(d.matchResult || 'unmatched') as PaySmsDoc['matchResult'];
   const matched = d.matched !== undefined ? Boolean(d.matched) : matchResult === 'matched';
+  const rawReceiver =
+    d.receiverNumber ??
+    d.receivingNumber ??
+    d.simNumber ??
+    d.toNumber ??
+    d.recipientNumber ??
+    d.receiver ??
+    d.walletNumber ??
+    d.simPhone ??
+    d.deviceNumber ??
+    d.to ??
+    null;
+  const receiverNumber = normalizeSmsReceivingPhone(rawReceiver);
   return {
     id,
     accountId: String(d.accountId || ''),
     storeId: d.storeId ? String(d.storeId) : null,
+    receiverNumber,
     method: String(d.method || 'bkash').toLowerCase() as WalletMethod,
     amountPaisa: Math.trunc(Number(d.amountPaisa || 0)),
     sender: String(d.sender || ''),
@@ -634,7 +690,7 @@ export function mapActivity(id: string, d: DocumentData): PayActivityDoc {
     ? (rawTarget as PayActivityDoc['targetType'])
     : 'platform';
 
-  return {
+  const baseEntry: PayActivityDoc = {
     id,
     actorAccountId: String(d.actorAccountId || ''),
     actorEmail: typeof d.actorEmail === 'string' ? d.actorEmail : undefined,
@@ -653,6 +709,8 @@ export function mapActivity(id: string, d: DocumentData): PayActivityDoc {
     deviceFingerprint: d.deviceFingerprint ? String(d.deviceFingerprint) : null,
     createdAtMs: parseTimestampMs(d.createdAt) ?? Date.now(),
   };
+
+  return sanitizeActivityRecord(baseEntry);
 }
 
 export function mapAppRelease(id: string, d: DocumentData) {

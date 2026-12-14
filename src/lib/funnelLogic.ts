@@ -133,13 +133,15 @@ export function resolveConfiguredTrialPlan(
 }
 
 /**
- * Validates Step 3 buyer contact details (Name + 11-digit Bangladesh mobile number).
- * Account email is intentionally NOT collected in Step 3.
+ * Validates Step 3 buyer contact details (Name + 11-digit Bangladesh mobile number + Email).
  */
 export function validateFunnelBuyerContact(
   buyerName: string,
-  buyerPhone: string
-): { valid: true; cleanName: string; cleanPhone: string } | { valid: false; error: string } {
+  buyerPhone: string,
+  buyerEmail?: string
+):
+  | { valid: true; cleanName: string; cleanPhone: string; cleanEmail: string }
+  | { valid: false; error: string } {
   const cleanName = buyerName.trim();
   if (cleanName.length < 2) {
     return { valid: false, error: 'আপনার পুরো নাম লিখুন (কমপক্ষে ২ অক্ষর)।' };
@@ -156,7 +158,15 @@ export function validateFunnelBuyerContact(
     return { valid: false, error: 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।' };
   }
 
-  return { valid: true, cleanName, cleanPhone: digits };
+  const cleanEmail = String(buyerEmail || '').trim().toLowerCase();
+  if (!cleanEmail) {
+    return { valid: false, error: 'আপনার ইমেইল ঠিকানা লিখুন।' };
+  }
+  if (cleanEmail.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    return { valid: false, error: 'সঠিক ইমেইল ঠিকানা দিন (যেমন: name@example.com)।' };
+  }
+
+  return { valid: true, cleanName, cleanPhone: digits, cleanEmail };
 }
 
 /**
@@ -284,3 +294,50 @@ export function mapFunnelFailureReasonBn(
     message: GENERIC_FUNNEL_FAILURE_MESSAGE,
   };
 }
+
+/**
+ * Single source of truth for selecting and ordering public marketing plans.
+ * Used identically by both the Super Admin landing preview and the public landing page.
+ */
+export function selectMarketingVisiblePlans(plans: ReadonlyArray<PayPlanDoc>): PayPlanDoc[] {
+  if (!Array.isArray(plans)) return [];
+  return [...plans]
+    .filter((p) => Boolean(p && p.visibleOnMarketing && !p.archived))
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAtMs - b.createdAtMs);
+}
+
+export type PublicPlansSectionViewState =
+  | { kind: 'loading'; visiblePlans: [] }
+  | { kind: 'error'; errorMessageBn: string; visiblePlans: [] }
+  | { kind: 'empty'; visiblePlans: [] }
+  | { kind: 'ready'; visiblePlans: PayPlanDoc[] };
+
+/**
+ * Resolves the honest state for the public landing page's packages section:
+ * - While a read is in flight (and no visible plans are loaded yet): 'loading'
+ * - When a read fails (and no visible plans are loaded): 'error' (renders retry button — never unpublished message)
+ * - ONLY when a successful read returns zero visible plans: 'empty' ("প্যাকেজ তালিকা এখনো প্রকাশ করা হয়নি")
+ * - When visible plans exist: 'ready'
+ */
+export function resolvePublicPlansSectionState(input: {
+  plans: ReadonlyArray<PayPlanDoc>;
+  plansLoading?: boolean;
+  plansError?: string | null;
+}): PublicPlansSectionViewState {
+  const visiblePlans = selectMarketingVisiblePlans(input.plans);
+  if (visiblePlans.length > 0) {
+    return { kind: 'ready', visiblePlans };
+  }
+  if (input.plansLoading) {
+    return { kind: 'loading', visiblePlans: [] };
+  }
+  if (input.plansError) {
+    return {
+      kind: 'error',
+      errorMessageBn: input.plansError,
+      visiblePlans: [],
+    };
+  }
+  return { kind: 'empty', visiblePlans: [] };
+}
+

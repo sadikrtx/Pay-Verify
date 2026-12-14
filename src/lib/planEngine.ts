@@ -235,17 +235,16 @@ export function resolveEffectiveAccountPlan(
     };
   }
 
-  // Per-account overrides win; otherwise plan base + active add-ons (0 = unlimited stays 0)
-  const baseStores =
-    account.storeLimitOverride !== null && account.storeLimitOverride !== undefined
-      ? account.storeLimitOverride
-      : resolvedPlan.storeLimit;
+  // Per-account overrides apply ONLY when a positive integer (>= 1) is set.
+  // Absent (null/undefined) or legacy 0 values fall back to the plan's own limit ("প্ল্যান অনুযায়ী")
+  // and NEVER grant unlimited access.
+  const storeOverride = normalizeLimitOverride(account.storeLimitOverride);
+  const baseStores = storeOverride !== null ? storeOverride : resolvedPlan.storeLimit;
   const storeLimit = baseStores === 0 ? 0 : baseStores + addonBonus.stores;
 
+  const dailyCapOverride = normalizeLimitOverride(account.dailySessionCapOverride);
   const baseDailyCap =
-    account.dailySessionCapOverride !== null && account.dailySessionCapOverride !== undefined
-      ? account.dailySessionCapOverride
-      : resolvedPlan.dailySessionCap;
+    dailyCapOverride !== null ? dailyCapOverride : resolvedPlan.dailySessionCap;
   const dailySessionCap = baseDailyCap === 0 ? 0 : baseDailyCap + addonBonus.dailySessions;
 
   const baseDevices = resolvedPlan.deviceLimit;
@@ -594,7 +593,7 @@ export function computePlanEditorWarnings(
   return warnings;
 }
 
-export type LimitOverrideMode = 'default' | 'custom' | 'unlimited';
+export type LimitOverrideMode = 'default' | 'custom';
 
 export interface LimitOverrideDraft {
   mode: LimitOverrideMode;
@@ -602,21 +601,51 @@ export interface LimitOverrideDraft {
 }
 
 /**
- * Converts a stored override (`null` = plan default, `0` = unlimited, `>0` = custom count)
- * into an explicit 3-mode draft so numeric inputs NEVER pre-fill `0` for unlimited.
+ * Prompt 63 Defect 3:
+ * Normalizes a per-account override value. Every override is strictly a positive integer (>= 1)
+ * or absent (`null`). Stored `0` is NEVER treated as unlimited; it normalizes to `null`
+ * ("প্ল্যান অনুযায়ী").
  */
-export function parseStoredOverrideToDraft(stored: number | null | undefined): LimitOverrideDraft {
-  if (stored === null || stored === undefined) {
-    return { mode: 'default', customValue: '' };
+export function normalizeLimitOverride(stored: number | null | undefined): number | null {
+  if (typeof stored !== 'number' || !Number.isFinite(stored)) {
+    return null;
   }
-  if (stored === 0) {
-    return { mode: 'unlimited', customValue: '' };
+  const truncated = Math.trunc(stored);
+  if (truncated < 1) {
+    return null;
   }
-  return { mode: 'custom', customValue: String(Math.trunc(stored)) };
+  return truncated;
 }
 
 /**
- * Validates and converts a 3-mode override draft back to stored value (`null`, `0`, or integer >= 1).
+ * Formats an effective limit summary line plainly:
+ * e.g. "কার্যকর স্টোর সীমা: ৫ (প্ল্যান)" or "কার্যকর স্টোর সীমা: ৮ (ওভাররাইড)".
+ */
+export function formatEffectiveLimitLineBn(
+  labelBn: string,
+  effectiveValue: number,
+  overrideStored: number | null | undefined
+): string {
+  const hasOverride = normalizeLimitOverride(overrideStored) !== null;
+  const sourceLabel = hasOverride ? 'ওভাররাইড' : 'প্ল্যান';
+  return `${labelBn}: ${formatLimitBn(effectiveValue)} (${sourceLabel})`;
+}
+
+/**
+ * Converts a stored override (`null` or legacy `0` = plan default, `>= 1` = custom count)
+ * into a 2-mode draft (`default` = "প্ল্যান অনুযায়ী", `custom` = integer >= 1).
+ */
+export function parseStoredOverrideToDraft(stored: number | null | undefined): LimitOverrideDraft {
+  const normalized = normalizeLimitOverride(stored);
+  if (normalized === null) {
+    return { mode: 'default', customValue: '' };
+  }
+  return { mode: 'custom', customValue: String(normalized) };
+}
+
+/**
+ * Validates and converts a 2-mode override draft back to stored value (`null` or integer >= 1).
+ * `0` is never stored for an override.
  */
 export function resolveOverrideDraftToStored(
   draft: LimitOverrideDraft,
@@ -625,15 +654,12 @@ export function resolveOverrideDraftToStored(
   if (draft.mode === 'default') {
     return { ok: true, value: null };
   }
-  if (draft.mode === 'unlimited') {
-    return { ok: true, value: 0 };
-  }
   const trimmed = draft.customValue.trim();
   const parsed = Number(trimmed);
   if (!trimmed || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
     return {
       ok: false,
-      errorBn: `${fieldLabelBn}-এ কাস্টম সংখ্যা কমপক্ষে ১ হতে হবে। আনলিমিটেড করতে চাইলে “আনলিমিটেড” বিকল্প বেছে নিন।`,
+      errorBn: `${fieldLabelBn}-এ কাস্টম সংখ্যা কমপক্ষে ১ হতে হবে। প্ল্যানের সীমা রাখতে চাইলে “প্ল্যান অনুযায়ী” বেছে নিন।`,
     };
   }
   return { ok: true, value: parsed };

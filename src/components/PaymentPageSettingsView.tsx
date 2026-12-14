@@ -11,6 +11,7 @@ import {
   toBanglaDigits,
 } from '../lib/checkoutFlow';
 import { DEFAULT_STORE_ACCENT } from '../types/payment';
+import { isStoreOff, isStoreSuspended } from '../lib/storeSuspension';
 import { HostedPaymentPage } from './HostedPaymentPage';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { PaymentLogo } from './PaymentLogo';
@@ -234,6 +235,8 @@ export const PaymentPageSettingsView: React.FC<PaymentPageSettingsViewProps> = (
               payablePaisa: 125000,
               sessionMinutes: selectedStore.sessionMinutes || 15,
               methods: previewOptions,
+              storeSuspended: isStoreSuspended(selectedStore),
+              storeInactive: isStoreOff(selectedStore),
               onClosePreview: () => setPreviewOpen(false),
             }}
           />

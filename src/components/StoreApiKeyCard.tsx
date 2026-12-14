@@ -13,7 +13,11 @@ import {
 import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatBanglaDateTime } from '../lib/money';
-import { formatStoreKeyCreatedAtLine, formatMaskedStoreKeyHash } from '../lib/credentialFormat';
+import {
+  formatStoreKeyCreatedAtLine,
+  formatMaskedStoreKeyHash,
+  resolveEffectiveStoreKeyCreatedAtMs,
+} from '../lib/credentialFormat';
 import type { PayStoreDoc } from '../types/payment';
 
 export interface StoreApiKeyCardProps {
@@ -29,7 +33,7 @@ export const StoreApiKeyCard: React.FC<StoreApiKeyCardProps> = ({
   isPaused = false,
   isPlatformStore = false,
 }) => {
-  const { rotateStoreKey } = usePayVerify();
+  const { rotateStoreKey, accountActivities, activityLog } = usePayVerify();
 
   const [isChanging, setIsChanging] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -47,7 +51,11 @@ export const StoreApiKeyCard: React.FC<StoreApiKeyCardProps> = ({
   }, [store.id]);
 
   const isActionable = canRotate && !isPaused;
-  const createdAtLine = formatStoreKeyCreatedAtLine(store.storeKeyCreatedAtMs, formatBanglaDateTime);
+  const effectiveKeyCreatedAtMs = resolveEffectiveStoreKeyCreatedAtMs(store, [
+    ...accountActivities,
+    ...activityLog,
+  ]);
+  const createdAtLine = formatStoreKeyCreatedAtLine(effectiveKeyCreatedAtMs, formatBanglaDateTime);
 
   const handleConfirmRotate = async () => {
     if (!isActionable || rotating) return;
@@ -201,7 +209,7 @@ export const StoreApiKeyCard: React.FC<StoreApiKeyCardProps> = ({
           {createdAtLine && (
             <div
               data-testid="store-api-key-created-at"
-              className="text-sm text-slate-700"
+              className="text-xs text-slate-500"
             >
               {createdAtLine}
             </div>

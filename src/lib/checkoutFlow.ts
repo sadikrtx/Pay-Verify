@@ -711,6 +711,20 @@ export function buildMerchantReturnUrl(
   }
 }
 
+/**
+ * Computes a bounded 0..100 percentage of remaining session time for the
+ * slim Marigold progress bar in the session header card.
+ */
+export function computeSessionTimerProgress(
+  remainingMs: number,
+  totalWindowMs = 15 * 60_000
+): number {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0;
+  const denom = Number.isFinite(totalWindowMs) && totalWindowMs > 0 ? totalWindowMs : 15 * 60_000;
+  return Math.max(0, Math.min(100, Math.round((remainingMs / denom) * 100)));
+}
+
+
 export function mapFailureReasonBn(
   rawReason?: string | null,
   expectedAmountPaisa?: number | null,

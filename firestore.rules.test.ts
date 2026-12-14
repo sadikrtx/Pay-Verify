@@ -201,3 +201,17 @@ test('firestore.rules enforces 12-area Staff & Custom Roles RBAC and scopes staf
   assert.ok(!landingKeysMatch[1].includes('trialPlanId'));
   assert.ok(!landingKeysMatch[1].includes('subscriptionStoreId'));
 });
+
+test('firestore.rules allows account owners to revoke Worker-paired payDevices without breaking on Worker-managed fields', () => {
+  assert.match(rules, /function isValidPayDeviceUpdate\(data\)/);
+  const devicesBlock = rules.slice(
+    rules.indexOf('match /payDevices/{deviceId}'),
+    rules.indexOf('match /payActivity/{entryId}')
+  );
+  assert.match(devicesBlock, /allow update:[\s\S]*isValidPayDeviceUpdate\(incoming\(\)\)/);
+  assert.match(devicesBlock, /existing\(\)\.accountId == request\.auth\.uid/);
+  assert.match(devicesBlock, /incoming\(\)\.active == false/);
+  assert.match(devicesBlock, /!existing\(\)\.keys\(\)\.hasAny\(\['createdAt'\]\) \|\| incoming\(\)\.createdAt == existing\(\)\.createdAt/);
+  assert.match(devicesBlock, /affectedKeys\(\)\.hasOnly\(\['active', 'keyHash'\]\)/);
+});
+

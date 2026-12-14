@@ -48,15 +48,354 @@ function normalizePhoneDigits(raw) {
 }
 
 /**
+ * Extracts and normalizes the receiving SIM/wallet phone number from an Android SMS payload
+ * or Firestore paySms document (`receiverNumber` plus common forwarder aliases).
+ */
+export function extractWorkerReceivingNumber(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const candidate =
+    payload.receiverNumber ??
+    payload.receivingNumber ??
+    payload.simNumber ??
+    payload.toNumber ??
+    payload.recipientNumber ??
+    payload.receiver ??
+    payload.walletNumber ??
+    payload.simPhone ??
+    payload.deviceNumber ??
+    payload.to ??
+    null;
+  const normalized = normalizePhoneDigits(candidate);
+  return /^01[3-9]\d{8}$/.test(normalized) ? normalized : null;
+}
+
+/**
+ * Resolves which store on the SAME merchant account an incoming SMS belongs to at log time:
+ *  1. Matched session's storeId (when matched to a same-account session).
+ *  2. Explicit sms.storeId if it belongs to the same account.
+ *  3. Receiving wallet number (`receiverNumber` / SIM number, or raw SMS text excluding sender):
+ *     - If EXACTLY ONE store on the account has that number enabled for `sms.method`, attach its storeId.
+ *     - If 0 stores or >=2 stores on the account have that number enabled, keep `storeId: null`.
+ * Never attributes across accounts and never deletes or drops unattributed SMS.
+ * @param {{ accountId?: string | null, sms?: Record<string, any> | null, accountStores?: Array<Record<string, any>>, matchedSession?: Record<string, any> | null }} params
+ */
+export function resolveWorkerSmsStoreIdByReceivingNumber({
+  accountId = null,
+  sms,
+  accountStores = [],
+  matchedSession = null,
+}) {
+  const safeSms = sms && typeof sms === 'object' ? sms : {};
+  const effectiveAccountId = String(accountId || safeSms.accountId || '').trim();
+  const method = String(safeSms.method || '').trim().toLowerCase();
+  const receiverNumber = extractWorkerReceivingNumber(safeSms);
+
+  const sameAccountStores = (Array.isArray(accountStores) ? accountStores : []).filter((st) => {
+    if (!st || !st.id) return false;
+    if (effectiveAccountId && st.accountId && String(st.accountId) !== effectiveAccountId) {
+      return false;
+    }
+    return true;
+  });
+  const ownedStoreIds = new Set(sameAccountStores.map((st) => String(st.id)));
+
+  if (matchedSession && matchedSession.storeId) {
+    const sessStoreId = String(matchedSession.storeId).trim();
+    if (!effectiveAccountId || !matchedSession.accountId || String(matchedSession.accountId) === effectiveAccountId) {
+      return {
+        storeId: sessStoreId,
+        receiverNumber,
+        attributionReason: 'session_match',
+        matchedStoreIds: [sessStoreId],
+      };
+    }
+  }
+
+  const explicitStoreId = String(safeSms.storeId || '').trim();
+  if (explicitStoreId && (ownedStoreIds.size === 0 || ownedStoreIds.has(explicitStoreId))) {
+    return {
+      storeId: explicitStoreId,
+      receiverNumber,
+      attributionReason: 'explicit_store',
+      matchedStoreIds: [explicitStoreId],
+    };
+  }
+
+  const storeHasEnabledNumber = (store, targetPhone) => {
+    if (!targetPhone) return false;
+    const methodsToCheck = WORKER_WALLET_METHODS.includes(method) ? [method] : WORKER_WALLET_METHODS;
+    for (const m of methodsToCheck) {
+      if (store.numberEnabled && store.numberEnabled[m] !== true) continue;
+      const list = store.paymentAccounts && Array.isArray(store.paymentAccounts[m])
+        ? store.paymentAccounts[m]
+        : null;
+      if (list && list.length > 0) {
+        const hit = list.some(
+          (entry) =>
+            entry &&
+            entry.active !== false &&
+            normalizePhoneDigits(entry.number) === targetPhone
+        );
+        if (hit) return true;
+      } else if (store.numbers && store.numbers[m]) {
+        if (normalizePhoneDigits(store.numbers[m]) === targetPhone) return true;
+      }
+    }
+    return false;
+  };
+
+  if (receiverNumber) {
+    const matches = sameAccountStores
+      .filter((st) => storeHasEnabledNumber(st, receiverNumber))
+      .map((st) => String(st.id));
+    if (matches.length === 1) {
+      return {
+        storeId: matches[0],
+        receiverNumber,
+        attributionReason: 'unique_receiving_number',
+        matchedStoreIds: matches,
+      };
+    }
+    return {
+      storeId: null,
+      receiverNumber,
+      attributionReason:
+        matches.length > 1 ? 'ambiguous_shared_number' : 'unmatched_receiving_number',
+      matchedStoreIds: matches,
+    };
+  }
+
+  // Fallback: inspect raw text only when explicit receiverNumber is absent, excluding sender phone.
+  const rawText = String(safeSms.raw || '');
+  if (rawText) {
+    const normalizedSender = normalizePhoneDigits(safeSms.sender);
+    const matchedIds = new Set();
+    for (const st of sameAccountStores) {
+      const methodsToCheck = WORKER_WALLET_METHODS.includes(method) ? [method] : WORKER_WALLET_METHODS;
+      for (const m of methodsToCheck) {
+        if (st.numberEnabled && st.numberEnabled[m] !== true) continue;
+        const candidates = [];
+        const list = st.paymentAccounts && Array.isArray(st.paymentAccounts[m])
+          ? st.paymentAccounts[m]
+          : null;
+        if (list && list.length > 0) {
+          for (const entry of list) {
+            if (entry && entry.active !== false) candidates.push(normalizePhoneDigits(entry.number));
+          }
+        } else if (st.numbers && st.numbers[m]) {
+          candidates.push(normalizePhoneDigits(st.numbers[m]));
+        }
+        for (const phone of candidates) {
+          if (phone && /^01[3-9]\d{8}$/.test(phone) && phone !== normalizedSender && rawText.includes(phone)) {
+            matchedIds.add(String(st.id));
+          }
+        }
+      }
+    }
+    const listIds = Array.from(matchedIds);
+    if (listIds.length === 1) {
+      return {
+        storeId: listIds[0],
+        receiverNumber: null,
+        attributionReason: 'unique_raw_number',
+        matchedStoreIds: listIds,
+      };
+    }
+  }
+
+  return {
+    storeId: null,
+    receiverNumber: null,
+    attributionReason: 'missing_receiving_number',
+    matchedStoreIds: [],
+  };
+}
+
+/**
+ * Builds the canonical `paySms` Firestore document at ingest/log time, attaching `storeId`
+ * automatically via receiving-number attribution and persisting `receiverNumber`.
+ * @param {{ accountId?: string | null, sms: Record<string, any>, accountStores?: Array<Record<string, any>>, matchedSession?: Record<string, any> | null, matchResult?: string, nowMs?: number }} params
+ */
+export function buildWorkerSmsLogDocument({
+  accountId,
+  sms,
+  accountStores = [],
+  matchedSession = null,
+  matchResult = 'unmatched',
+  nowMs = Date.now(),
+}) {
+  const attribution = resolveWorkerSmsStoreIdByReceivingNumber({
+    accountId,
+    sms,
+    accountStores,
+    matchedSession,
+  });
+  const isMatched = matchResult === 'matched' && Boolean(matchedSession && matchedSession.id);
+  return {
+    accountId: String(accountId || sms.accountId || ''),
+    storeId: attribution.storeId,
+    receiverNumber: attribution.receiverNumber,
+    method: String(sms.method || 'bkash').trim().toLowerCase(),
+    amountPaisa: Math.trunc(Number(sms.amountPaisa || 0)),
+    sender: String(sms.sender || '').trim(),
+    trxId: String(sms.trxId || '').trim().toUpperCase(),
+    smsTime: sms.smsTimeMs ?? sms.smsTime ?? nowMs,
+    receivedAt: nowMs,
+    raw: String(sms.raw || '').slice(0, 1000),
+    matchResult,
+    matched: isMatched,
+    dismissed: false,
+    sessionId: isMatched ? String(matchedSession.id) : null,
+    simulated: Boolean(sms.simulated),
+    attributionReason: attribution.attributionReason,
+  };
+}
+
+/**
+ * Formats a webhook target URL strictly as `host + path` (never stores query params or secrets).
+ */
+export function formatWorkerWebhookDestination(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    if (!parsed.host) return null;
+    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '/';
+    return `${parsed.host}${path}`;
+  } catch {
+    const cleaned = trimmed.replace(/^https?:\/\//i, '').replace(/^[^/@]+@/, '').split(/[?#]/)[0];
+    return cleaned ? cleaned.trim() : null;
+  }
+}
+
+/**
+ * Masks any API keys/secrets before writing to `payActivity` (Prompt 63 security rule).
+ */
+export function sanitizeWorkerActivityText(raw) {
+  return String(raw || '').replace(
+    /\b(pvk_|pvs_|whsec_|pv_live_|pv_sec_|pv_test_|sk_live_|sk_test_|pk_live_|pk_test_)([A-Za-z0-9_-]{8,})\b/g,
+    (full, prefix, body) => {
+      if (body.includes('••••')) return full;
+      const tail = body.length >= 4 ? body.slice(-4) : body;
+      return `${prefix}••••${tail}`;
+    }
+  );
+}
+
+/**
  * Pure matching & hard safety rule guard shared across Worker handlers.
  * Enforces strict multi-tenant isolation:
  *  - A session belongs to 1 store -> 1 merchant (accountId) -> that merchant's paired active device ONLY.
  *  - Merchant B's device / SMS / numbers can NEVER verify Merchant A's session.
  *  - Revoked or inactive devices are strictly rejected.
  */
+export const WORKER_STORE_CLOSED_HOSTED_MSG_BN = 'এই স্টোরটি সাময়িকভাবে বন্ধ আছে';
+
+// Backward-compatible alias
+export const WORKER_STORE_SUSPENDED_HOSTED_MSG_BN = WORKER_STORE_CLOSED_HOSTED_MSG_BN;
+
+export const WORKER_STORE_INACTIVE_ERROR_BN =
+  'এই স্টোরটি সাময়িকভাবে বন্ধ আছে। নতুন পেমেন্ট সেশন তৈরি করা যাবে না।';
+
+export const WORKER_STORE_SUSPENDED_ERROR_BN = WORKER_STORE_INACTIVE_ERROR_BN;
+
+/** @param {Record<string, any> | null | undefined} store */
+export function getWorkerStoreStatus(store) {
+  if (!store || typeof store !== 'object') return 'active';
+  if (
+    store.id === 'store_platform_subscription' ||
+    store.type === 'platform' ||
+    store.accountId === 'platform'
+  ) {
+    return 'active';
+  }
+  if (store.suspended === true || store.status === 'suspended') return 'suspended';
+  if (store.status === 'inactive') return 'inactive';
+  return 'active';
+}
+
+/** @param {Record<string, any> | null | undefined} store */
+export function isWorkerStoreSuspended(store) {
+  return getWorkerStoreStatus(store) === 'suspended';
+}
+
+/** @param {Record<string, any> | null | undefined} store */
+export function isWorkerStoreOff(store) {
+  const st = getWorkerStoreStatus(store);
+  return st === 'inactive' || st === 'suspended';
+}
+
+/** @param {{ store?: Record<string, any> | null }} params */
+export function evaluateWorkerCredentialUse({ store }) {
+  if (!store) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      code: 'store_not_found',
+      error: 'স্টোরটি খুঁজে পাওয়া যায়নি।',
+    };
+  }
+  const status = getWorkerStoreStatus(store);
+  if (status === 'inactive' || status === 'suspended') {
+    return {
+      ok: false,
+      httpStatus: 403,
+      code: 'store_inactive',
+      storeStatus: status,
+      error: WORKER_STORE_INACTIVE_ERROR_BN,
+      hostedMessageBn: WORKER_STORE_CLOSED_HOSTED_MSG_BN,
+    };
+  }
+  return {
+    ok: true,
+    httpStatus: 200,
+    storeStatus: 'active',
+  };
+}
+
+/** @param {{ store?: Record<string, any> | null, amountPaisa?: number }} params */
+export function evaluateWorkerSessionCreation({ store, amountPaisa }) {
+  if (!store) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      code: 'store_not_found',
+      error: 'স্টোরটি খুঁজে পাওয়া যায়নি।',
+    };
+  }
+  const status = getWorkerStoreStatus(store);
+  if (status === 'inactive' || status === 'suspended') {
+    return {
+      ok: false,
+      httpStatus: 403,
+      code: 'store_inactive',
+      storeStatus: status,
+      error: WORKER_STORE_INACTIVE_ERROR_BN,
+      hostedMessageBn: WORKER_STORE_CLOSED_HOSTED_MSG_BN,
+    };
+  }
+  const cleanAmount = Math.trunc(Number(amountPaisa || 0));
+  if (!Number.isInteger(cleanAmount) || cleanAmount < 100 || cleanAmount > 100_000_000) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: 'invalid_amount',
+      error: 'সঠিক টাকার পরিমাণ দিন (সর্বনিম্ন ৳১)।',
+    };
+  }
+  return {
+    ok: true,
+    httpStatus: 200,
+    amountPaisa: cleanAmount,
+  };
+}
+
 export function evaluateWorkerSmsMatch({
   session,
   sms,
+  store = null,
+  storeSuspended = false,
+  storeInactive = false,
   device = null,
   usedTrxIds,
   storeWebhookUrl,
@@ -64,6 +403,22 @@ export function evaluateWorkerSmsMatch({
 }) {
   const isSimulated = Boolean(sms.simulated);
   const trxId = String(sms.trxId || '').trim().toUpperCase();
+
+  // HARD STORE LIFECYCLE RULE: While a store is inactive or suspended, SMS matching for that store pauses.
+  const storeStatus = getWorkerStoreStatus(store);
+  if (storeSuspended === true || storeInactive === true || storeStatus !== 'active') {
+    const isSusp = storeSuspended === true || storeStatus === 'suspended';
+    return {
+      ok: false,
+      httpStatus: 423,
+      failureCode: 'store_inactive',
+      storeStatus: isSusp ? 'suspended' : 'inactive',
+      failureReason: isSusp
+        ? 'এই স্টোরটি সাময়িকভাবে স্থগিত থাকায় SMS মিলানো বন্ধ আছে।'
+        : 'এই স্টোরটি নিষ্ক্রিয় থাকায় SMS মিলানো বন্ধ আছে।',
+      webhookFired: false,
+    };
+  }
 
   // HARD TENANT ISOLATION RULE 1: Revoked or inactive device can NEVER verify any session
   if (device && device.active === false) {
@@ -175,7 +530,9 @@ export function evaluateWorkerSmsMatch({
     };
   }
 
-  if (sms.method !== session.method) {
+  // Method check: if session was created method-agnostic (session.method is null/empty),
+  // accept any enabled method on the store and record sms.method on the verified session.
+  if (session.method && sms.method !== session.method) {
     return {
       ok: false,
       httpStatus: 422,
@@ -206,6 +563,7 @@ export function evaluateWorkerSmsMatch({
     ok: true,
     httpStatus: 200,
     status: 'paid',
+    method: sms.method,
     testResult,
     simulated: isSimulated,
     trxId,
@@ -386,8 +744,30 @@ export default {
       );
     }
 
+    // Session method selection endpoint (buyer picks or switches method inside the hosted session):
+    const selectMethodMatch = url.pathname.match(
+      /^\/session\/([a-zA-Z0-9_-]{1,128})\/select-method$/
+    );
+    if (request.method === 'POST' && selectMethodMatch) {
+      const body = await request.json().catch(() => ({}));
+      const rawMethod = String(body.method || '').trim().toLowerCase();
+      if (!WORKER_WALLET_METHODS.includes(rawMethod)) {
+        return json({ error: 'Invalid payment method' }, 400);
+      }
+      return json(
+        {
+          error: 'Deploy full matching Worker with Firestore Service Account to persist selected method on paySessions.',
+          contract: {
+            sessionId: selectMethodMatch[1],
+            method: rawMethod,
+          },
+        },
+        501
+      );
+    }
+
     // Session creation endpoint:
-    // - Production sessions require x-store-key and obey dailySessionCap.
+    // - Production sessions require x-store-key and obey dailySessionCap. `method` is optional (method-agnostic creation supported).
     // - Test sessions (isTest: true, testType: 'real' | 'simulation') accept Authorization: Bearer <idToken> or x-store-key,
     //   use 15-minute expiry (TEST_SESSION_TTL_MS), and NEVER consume plan dailySessionCap quota.
     if (request.method === 'POST' && url.pathname === '/session/create') {
@@ -395,6 +775,29 @@ export default {
       const authHeader = request.headers.get('Authorization') || '';
       const body = await request.json().catch(() => ({}));
       const isTest = Boolean(body.isTest);
+      const cleanMethod = WORKER_WALLET_METHODS.includes(String(body.method || '').toLowerCase())
+        ? String(body.method).toLowerCase()
+        : null;
+
+      // Server-side store lifecycle enforcement: inactive or suspended stores cannot create NEW sessions
+      if (
+        body.storeSuspended === true ||
+        body.storeInactive === true ||
+        isWorkerStoreOff(body.store)
+      ) {
+        return json(
+          {
+            error: WORKER_STORE_INACTIVE_ERROR_BN,
+            code: 'store_inactive',
+            storeStatus:
+              body.storeSuspended === true || isWorkerStoreSuspended(body.store)
+                ? 'suspended'
+                : 'inactive',
+            hostedMessageBn: WORKER_STORE_CLOSED_HOSTED_MSG_BN,
+          },
+          403
+        );
+      }
 
       if (isTest) {
         if (!storeKey && !authHeader.startsWith('Bearer ')) {
@@ -405,7 +808,7 @@ export default {
             error: 'Deploy full matching Worker with Firestore Service Account to persist test sessions server-side.',
             contract: {
               storeId: body.storeId,
-              method: body.method,
+              method: cleanMethod,
               amountPaisa: body.amountPaisa,
               isTest: true,
               testType: body.testType === 'simulation' ? 'simulation' : 'real',
@@ -428,11 +831,14 @@ export default {
     }
 
     // SMS ingest endpoint (Android forwarder OR authenticated owner simulation)
+    // Android forwarder MUST send `receiverNumber` (or `receivingNumber`/`simNumber`/`toNumber`)
+    // so the Worker attributes `storeId` via resolveWorkerSmsStoreIdByReceivingNumber() at log time.
     if (request.method === 'POST' && url.pathname === '/sms/ingest') {
       const deviceKey = request.headers.get('x-device-key') || '';
       const authHeader = request.headers.get('Authorization') || '';
       const body = await request.json().catch(() => ({}));
       const isSimulated = Boolean(body.simulated);
+      const receiverNumber = extractWorkerReceivingNumber(body);
 
       if (isSimulated) {
         // Hard Rule: simulated: true accepted ONLY from authenticated owner or paired device
@@ -441,9 +847,15 @@ export default {
         }
         // When deployed with Firestore REST access, Worker fetches paySessions/{sessionId},
         // checks account ownership, enforces session.isTest === true via evaluateWorkerSmsMatch(),
-        // skips store.webhookUrl, records paySms (simulated: true), and sets testResult = 'verified_simulated'.
+        // skips store.webhookUrl, records paySms (simulated: true, receiverNumber), and sets testResult = 'verified_simulated'.
         return json(
-          { error: 'Deploy full matching Worker with Firestore Service Account to process simulated ingest server-side.' },
+          {
+            error: 'Deploy full matching Worker with Firestore Service Account to process simulated ingest server-side.',
+            contract: {
+              receiverNumber,
+              simulated: true,
+            },
+          },
           501
         );
       }
@@ -452,7 +864,13 @@ export default {
         return json({ error: 'Missing x-device-key header' }, 401);
       }
       return json(
-        { error: 'Deploy full matching Worker to ingest real device SMS into paySms.' },
+        {
+          error: 'Deploy full matching Worker to ingest real device SMS into paySms.',
+          contract: {
+            receiverNumber,
+            attributionRule: 'unique_enabled_receiving_number_or_null',
+          },
+        },
         501
       );
     }

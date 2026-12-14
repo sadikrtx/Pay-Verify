@@ -166,10 +166,11 @@ test('Prompt 55 #4: Plan editor detects inverted limits and yearly/monthly anoma
   assert.equal(computePlanEditorWarnings(healthy[2], healthy).length, 0);
 });
 
-test('Prompt 55 #2: Explicit 3-mode override helpers prevent 0 in numeric input from silently meaning unlimited', () => {
+test('Prompt 55 #2 / Prompt 63 #3: Explicit 2-mode override helpers never treat 0 as unlimited', () => {
   assert.deepEqual(parseStoredOverrideToDraft(null), { mode: 'default', customValue: '' });
   assert.deepEqual(parseStoredOverrideToDraft(undefined), { mode: 'default', customValue: '' });
-  assert.deepEqual(parseStoredOverrideToDraft(0), { mode: 'unlimited', customValue: '' });
+  // Legacy stored 0 normalizes to plan default ("প্ল্যান অনুযায়ী"), never unlimited
+  assert.deepEqual(parseStoredOverrideToDraft(0), { mode: 'default', customValue: '' });
   assert.deepEqual(parseStoredOverrideToDraft(7), { mode: 'custom', customValue: '7' });
 
   assert.deepEqual(
@@ -177,22 +178,18 @@ test('Prompt 55 #2: Explicit 3-mode override helpers prevent 0 in numeric input 
     { ok: true, value: null }
   );
   assert.deepEqual(
-    resolveOverrideDraftToStored({ mode: 'unlimited', customValue: '' }, 'স্টোর সীমা'),
-    { ok: true, value: 0 }
-  );
-  assert.deepEqual(
     resolveOverrideDraftToStored({ mode: 'custom', customValue: '5' }, 'স্টোর সীমা'),
     { ok: true, value: 5 }
   );
 
-  // Typing 0 or leaving empty in custom mode MUST fail rather than silently storing 0 = unlimited
+  // Typing 0 or leaving empty in custom mode MUST fail rather than storing 0
   const zeroCustom = resolveOverrideDraftToStored({ mode: 'custom', customValue: '0' }, 'স্টোর সীমা');
   assert.equal(zeroCustom.ok, false);
   const emptyCustom = resolveOverrideDraftToStored({ mode: 'custom', customValue: '' }, 'দৈনিক সেশন');
   assert.equal(emptyCustom.ok, false);
 });
 
-test('Prompt 55 #5: Trial accounts strictly resolve to configured trialPlanId (স্ট্যান্ডার্ড) rather than ভিআইপি', () => {
+test('Prompt 55 #5 / Prompt 63 #3: Trial accounts resolve to trialPlanId and legacy 0 override falls back to plan limit (never unlimited)', () => {
   const plans = buildSeededPlans(NOW);
   // Even if account somehow had stale planId: null or another trial account, trial defaults to configured trialPlanId
   const freshTrial = makeMerchantAccount({ planStatus: 'trial', planId: null });
@@ -218,7 +215,7 @@ test('Prompt 55 #5: Trial accounts strictly resolve to configured trialPlanId (�
   );
   assert.equal(activeEff.plan.id, SEEDED_PLAN_IDS.starter);
 
-  // Explicit 0 override is honored as unlimited, null uses plan default
+  // Legacy 0 override NEVER grants unlimited — falls back to plan default (3 stores); positive numeric override (750) wins
   const overridden = makeMerchantAccount({
     planStatus: 'active',
     planId: SEEDED_PLAN_IDS.standard,
@@ -231,6 +228,6 @@ test('Prompt 55 #5: Trial accounts strictly resolve to configured trialPlanId (�
     { trialPlanId: SEEDED_PLAN_IDS.standard },
     NOW
   );
-  assert.equal(overriddenEff.storeLimit, 0);
+  assert.equal(overriddenEff.storeLimit, 3);
   assert.equal(overriddenEff.dailySessionCap, 750);
 });

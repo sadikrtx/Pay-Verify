@@ -17,7 +17,11 @@ import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { generateWebhookSecret } from '../lib/crypto';
 import { formatBanglaDateTime, parseTimestampMs } from '../lib/money';
-import { formatStoreKeyCreatedAtLine, formatMaskedWebhookSecret } from '../lib/credentialFormat';
+import {
+  formatStoreKeyCreatedAtLine,
+  formatMaskedWebhookSecret,
+  resolveWebhookCardSummaryState,
+} from '../lib/credentialFormat';
 import type { PayStoreDoc } from '../types/payment';
 
 export interface StoreWebhookCardProps {
@@ -65,9 +69,9 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
   }, [store.id]);
 
   const isActionable = canEdit && !isPaused;
-  const hasSavedUrl = Boolean(store.webhookUrl && store.webhookUrl.trim().length > 0);
-  const hasSavedSecret = Boolean(store.webhookSecretSet);
-  const hasSavedWebhook = hasSavedUrl || hasSavedSecret;
+  const webhookSummary = resolveWebhookCardSummaryState(store);
+  const { hasSavedUrl, hasSavedSecret, hasSavedWebhook, attemptedDestination, unsetStatusLineBn } =
+    webhookSummary;
 
   const createdAtLine = formatStoreKeyCreatedAtLine(
     store.webhookSecretCreatedAtMs ?? store.webhookUpdatedAtMs ?? null,
@@ -356,14 +360,17 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
         </div>
       )}
 
-      {/* EMPTY STATE — NO WEBHOOK SAVED YET */}
+      {/* EMPTY / UNSET STATE — HONESTLY RECONCILED WITH LAST-DELIVERY RECORD */}
       {!freshlySavedSecret && !isChanging && !hasSavedWebhook && (
         <div
           data-testid="webhook-empty-box"
           className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200"
         >
-          <span className="text-[15px] leading-relaxed text-slate-700">
-            এই স্টোরে এখনো কোনো Webhook সেট করা হয়নি।
+          <span
+            data-testid="webhook-unset-status-text"
+            className="text-[15px] leading-relaxed text-slate-700"
+          >
+            {unsetStatusLineBn}
           </span>
           {isActionable && (
             <button
@@ -521,27 +528,40 @@ export const StoreWebhookCard: React.FC<StoreWebhookCardProps> = ({
             এখনো কোনো পেমেন্টের খবর (webhook) পাঠানো হয়নি।
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-3 text-[15px] bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
-            <span
-              className={`px-3 py-0.5 rounded-full border text-sm font-semibold ${
-                lastWebhook.ok
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
-              }`}
-            >
-              {lastWebhook.ok ? 'সফল' : 'ব্যর্থ'}
-            </span>
-            <span className="font-mono text-sm text-slate-800 break-all">
-              অর্ডার: {lastWebhook.orderId || '—'}
-            </span>
-            <span className="font-mono text-sm tabular-nums text-slate-800">
-              HTTP: {lastWebhook.status !== undefined ? String(lastWebhook.status) : '—'}
-            </span>
-            <span className="text-sm text-slate-700">{formatBanglaDateTime(lastWebhookMs)}</span>
-            {lastWebhook.error && (
-              <span className="font-mono text-sm text-rose-700 break-words">
-                {lastWebhook.error}
+          <div
+            data-testid="webhook-last-delivery-box"
+            className="space-y-1.5 text-[15px] bg-slate-50 border border-slate-200 rounded-xl px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <span
+                className={`px-3 py-0.5 rounded-full border text-sm font-semibold ${
+                  lastWebhook.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {lastWebhook.ok ? 'সফল' : 'ব্যর্থ'}
               </span>
+              <span className="font-mono text-sm text-slate-800 break-all">
+                অর্ডার: {lastWebhook.orderId || '—'}
+              </span>
+              <span className="font-mono text-sm tabular-nums text-slate-800">
+                HTTP: {lastWebhook.status !== undefined ? String(lastWebhook.status) : '—'}
+              </span>
+              <span className="text-sm text-slate-700">{formatBanglaDateTime(lastWebhookMs)}</span>
+              {lastWebhook.error && (
+                <span className="font-mono text-sm text-rose-700 break-words">
+                  {lastWebhook.error}
+                </span>
+              )}
+            </div>
+            {attemptedDestination && (
+              <div
+                data-testid="webhook-last-delivery-destination"
+                className="text-xs text-slate-500 font-mono break-all"
+              >
+                গন্তব্য: {attemptedDestination}
+              </div>
             )}
           </div>
         )}

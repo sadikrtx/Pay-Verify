@@ -204,6 +204,14 @@ export function formatTestFailureReasonBn(
     return 'নিরাপত্তা নীতি: সিমুলেটেড SMS দিয়ে আসল সেশন যাচাই করা যাবে না';
   }
 
+  if (code === 'store_suspended') {
+    return 'এই স্টোরটি সাময়িকভাবে স্থগিত থাকায় SMS মিলানো বন্ধ আছে';
+  }
+
+  if (code === 'store_inactive') {
+    return 'এই স্টোরটি নিষ্ক্রিয় থাকায় SMS মিলানো বন্ধ আছে';
+  }
+
   return reasonCodeOrRaw?.trim() || 'পেমেন্ট যাচাই করা যায়নি';
 }
 
@@ -222,6 +230,8 @@ export interface EvaluateSmsInput {
   usedTrxIds?: ReadonlySet<string>;
   nowMs?: number;
   webhookUrl?: string | null;
+  storeSuspended?: boolean;
+  storeInactive?: boolean;
 }
 
 export type EvaluateSmsOutcome =
@@ -237,7 +247,11 @@ export type EvaluateSmsOutcome =
   | {
       ok: false;
       rejectedForbidden?: boolean;
-      failureCode: TestFailureReasonCode | 'simulation_on_real_session_forbidden';
+      failureCode:
+        | TestFailureReasonCode
+        | 'simulation_on_real_session_forbidden'
+        | 'store_suspended'
+        | 'store_inactive';
       failureReasonBn: string;
       expectedAmountPaisa: number;
       receivedAmountPaisa: number;
@@ -258,6 +272,30 @@ export function evaluateSmsAgainstSession(input: EvaluateSmsInput): EvaluateSmsO
   const nowMs = input.nowMs ?? Date.now();
   const isSimulated = Boolean(sms.simulated);
   const normalizedTrxId = sms.trxId.trim().toUpperCase();
+
+  // HARD SAFETY RULE 0: While a store is suspended or inactive, SMS matching for that store is paused.
+  if (input.storeSuspended) {
+    return {
+      ok: false,
+      rejectedForbidden: true,
+      failureCode: 'store_suspended',
+      failureReasonBn: formatTestFailureReasonBn('store_suspended'),
+      expectedAmountPaisa: session.payablePaisa,
+      receivedAmountPaisa: sms.amountPaisa,
+      webhookFired: false,
+    };
+  }
+  if (input.storeInactive) {
+    return {
+      ok: false,
+      rejectedForbidden: true,
+      failureCode: 'store_inactive',
+      failureReasonBn: formatTestFailureReasonBn('store_inactive'),
+      expectedAmountPaisa: session.payablePaisa,
+      receivedAmountPaisa: sms.amountPaisa,
+      webhookFired: false,
+    };
+  }
 
   // HARD SAFETY RULE 1: A simulated SMS can ONLY verify a test session (isTest === true).
   if (isSimulated && session.isTest !== true) {
@@ -296,7 +334,7 @@ export function evaluateSmsAgainstSession(input: EvaluateSmsInput): EvaluateSmsO
     };
   }
 
-  if (sms.method !== session.method) {
+  if (session.method && sms.method !== session.method) {
     return {
       ok: false,
       failureCode: 'no_sms_yet',
@@ -440,7 +478,7 @@ export function buildTestHistoryEntries(
         sessionId: s.id,
         storeId: s.storeId,
         storeName: storeMap.get(s.storeId) || 'স্টোর',
-        method: s.method,
+        method: s.method || 'bkash',
         amountPaisa: s.payablePaisa,
         testType,
         result: display.code,

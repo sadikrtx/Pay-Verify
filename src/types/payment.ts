@@ -13,6 +13,7 @@ export type PlanStatus = 'trial' | 'active' | 'suspended';
 export type PlanTier = 'basic' | 'pro'; // Stored for legacy backward compatibility only; unused in A2
 export type AccountActivationSource = 'purchase_claim' | 'admin_created' | 'self_registered';
 export type StoreType = 'own' | 'customer' | 'platform';
+export type StoreLifecycleStatus = 'active' | 'inactive' | 'suspended';
 export const PLATFORM_SUBSCRIPTION_STORE_ID = 'store_platform_subscription';
 export const PLATFORM_STORE_ACCOUNT_ID = 'platform';
 export const LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID = 'store_b87236c9bb6d092a6b9c';
@@ -58,6 +59,9 @@ export interface LastWebhookInfo {
   orderId?: string;
   at?: number | string | null;
   error?: string | null;
+  url?: string | null;
+  targetUrl?: string | null;
+  destination?: string | null;
 }
 
 /** Legacy Prompt A0 singleton kept only for idempotent migration */
@@ -165,9 +169,10 @@ export interface PaySubscriptionPurchaseDoc {
   planName: string;
   billingCycle: 'monthly' | 'yearly';
   amountPaisa: number;
-  method: WalletMethod;
+  method: WalletMethod | null;
   buyerName: string;
   buyerPhone: string;
+  buyerEmail?: string | null;
   sessionId: string | null;
   status: SubscriptionPurchaseStatus;
   trxId: string | null;
@@ -308,6 +313,8 @@ export interface PayStoreDoc {
   memberEmails: Record<string, string>;
   memberUids: string[];
   liveConfirmedManually?: boolean;
+  status?: StoreLifecycleStatus;
+  suspended?: boolean;
   apiCredential?: {
     key: string;
     secretMasked: string;
@@ -462,13 +469,14 @@ export interface PaySessionDoc {
   accountId: string;
   storeId: string;
   orderId: string;
-  method: WalletMethod;
+  method: WalletMethod | null;
   number: string;
   amountPaisa: number;
   payablePaisa: number;
   status: SessionStatus;
   trxId: string | null;
   sender: string | null;
+  buyerEmail?: string | null;
   createdAtMs: number;
   expiresAtMs: number;
   paidAtMs: number | null;
@@ -499,6 +507,7 @@ export interface PaySmsDoc {
   id: string;
   accountId: string;
   storeId?: string | null;
+  receiverNumber?: string | null;
   method: WalletMethod;
   amountPaisa: number;
   sender: string;
@@ -529,7 +538,7 @@ export interface PayDeviceDoc {
 
 export interface WorkerSessionStatusResponse {
   status: SessionStatus;
-  method: WalletMethod;
+  method: WalletMethod | null;
   number: string;
   numberType?: NumberAccountType;
   actionType?: PaymentActionType;
@@ -537,6 +546,7 @@ export interface WorkerSessionStatusResponse {
   payablePaisa: number;
   expiresAt: number | string;
   trxId: string | null;
+  buyerEmail?: string | null;
   storeName?: string;
   storeNameEn?: string;
   logoUrl?: string;
@@ -568,6 +578,9 @@ export interface WorkerSessionStatusResponse {
   receivedAmountPaisa?: number | null;
   webhookFired?: boolean;
   devicePaired?: boolean;
+  storeSuspended?: boolean;
+  storeInactive?: boolean;
+  storeStatus?: StoreLifecycleStatus;
 }
 
 export interface WorkerCreateSessionResponse {

@@ -24,11 +24,17 @@ import {
   STORE_SETTINGS_TABS,
   type StoreSettingsTab,
 } from '../lib/storeSettingsTabs';
+import {
+  getStoreLifecycleStatus,
+  isStoreSuspended,
+  STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN,
+} from '../lib/storeSuspension';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
 import { StoreApiKeyCard } from './StoreApiKeyCard';
 import { StoreWebhookCard } from './StoreWebhookCard';
+import { StoreStatusPill } from './WalletBadge';
 
 const ROLE_LABELS_BN: Record<StoreMemberRole, string> = {
   'co-owner': 'সহ-মালিক (Co-owner)',
@@ -131,7 +137,10 @@ export const StoreSettingsView: React.FC = () => {
     );
   }
 
-  const canEdit = selectedStorePermissions.canEditSettings && !selectedStoreIsPaused;
+  const storeStatus = getStoreLifecycleStatus(selectedStore);
+  const isSuspendedByAdmin = isStoreSuspended(selectedStore);
+  const isSettingsLocked = selectedStoreIsPaused || isSuspendedByAdmin;
+  const canEdit = selectedStorePermissions.canEditSettings && !isSettingsLocked;
   const merchantRoleLabel = getMerchantStoreRoleLabel(selectedStorePermissions.roleLabelBn);
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -181,7 +190,7 @@ export const StoreSettingsView: React.FC = () => {
 
   const handleAddMemberSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedStoreIsPaused) return;
+    if (isSettingsLocked) return;
     await executeAddMember(memberEmail.trim(), memberRole);
   };
 
@@ -230,7 +239,13 @@ export const StoreSettingsView: React.FC = () => {
   return (
     <div className="space-y-4 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">স্টোর সেটিংস</h1>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">স্টোর সেটিংস</h1>
+          <StoreStatusPill
+            status={storeStatus}
+            testId="store-settings-status-pill"
+          />
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           {selectedStoreIsPaused && (
             <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-300 text-sm font-semibold text-amber-900">
@@ -243,6 +258,15 @@ export const StoreSettingsView: React.FC = () => {
         </div>
       </div>
 
+      {isSuspendedByAdmin && (
+        <div
+          data-testid="store-settings-admin-suspended-note"
+          className="px-4 py-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007] text-sm font-semibold text-[#142523]"
+        >
+          {STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN}
+        </div>
+      )}
+
       {selectedStoreIsPaused && (
         <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
           <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
@@ -252,7 +276,7 @@ export const StoreSettingsView: React.FC = () => {
         </div>
       )}
 
-      {!selectedStoreIsPaused && !selectedStorePermissions.canEditSettings && (
+      {!isSettingsLocked && !selectedStorePermissions.canEditSettings && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-[15px] leading-relaxed text-amber-950">
           এই স্টোরে আপনার ভূমিকা ({merchantRoleLabel}) হওয়ায় সেটিংস পরিবর্তন করা যাবে না।
         </div>
@@ -576,22 +600,22 @@ export const StoreSettingsView: React.FC = () => {
           {/* Webhook — পেমেন্টের খবর পাঠানোর ঠিকানা (লকড কার্ড) */}
           <StoreWebhookCard
             store={selectedStore}
-            canEdit={selectedStorePermissions.canEditSettings}
-            isPaused={selectedStoreIsPaused}
+            canEdit={selectedStorePermissions.canEditSettings && !isSuspendedByAdmin}
+            isPaused={isSettingsLocked}
           />
 
           {/* স্টোর API কী (x-store-key) (লকড কার্ড) */}
           <StoreApiKeyCard
             store={selectedStore}
-            canRotate={selectedStorePermissions.canRotateStoreKey}
-            isPaused={selectedStoreIsPaused}
+            canRotate={selectedStorePermissions.canRotateStoreKey && !isSuspendedByAdmin}
+            isPaused={isSettingsLocked}
           />
 
           {/* API Credential (সংযুক্ত অ্যাপের জন্য) — Worker v5.1 backed (লকড কার্ড) */}
           <StoreApiCredentialCard
             storeId={selectedStore.id}
-            canEdit={selectedStorePermissions.canEditSettings}
-            isPaused={selectedStoreIsPaused}
+            canEdit={selectedStorePermissions.canEditSettings && !isSuspendedByAdmin}
+            isPaused={isSettingsLocked}
           />
         </div>
       )}
@@ -627,7 +651,7 @@ export const StoreSettingsView: React.FC = () => {
           </div>
         )}
 
-        {selectedStorePermissions.canManageMembers && !selectedStoreIsPaused && (
+        {selectedStorePermissions.canManageMembers && !isSettingsLocked && (
           <form onSubmit={handleAddMemberSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <input
               type="email"
@@ -674,7 +698,7 @@ export const StoreSettingsView: React.FC = () => {
                   </div>
                   <div className="text-sm text-slate-700 mt-0.5">{ROLE_LABELS_BN[role]}</div>
                 </div>
-                {selectedStorePermissions.canManageMembers && !selectedStoreIsPaused && (
+                {selectedStorePermissions.canManageMembers && !isSettingsLocked && (
                   <button
                     type="button"
                     disabled={memberBusy}

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import { BENEFIT_ICON_OPTIONS, normalizeLandingConfig } from '../lib/landingConfig';
+import { selectMarketingVisiblePlans } from '../lib/funnelLogic';
 import { formatBanglaDateTime } from '../lib/money';
 import { resolveStoreCheckoutOptions } from '../lib/checkoutFlow';
 import {
@@ -109,7 +110,16 @@ export interface SuperAdminLandingTabProps {
 }
 
 export const SuperAdminLandingTab: React.FC<SuperAdminLandingTabProps> = ({ onNavigateTab }) => {
-  const { platformConfig, plans, allStores, canAdmin, adminSavePlatformSettings } = usePayVerify();
+  const {
+    platformConfig,
+    plans,
+    plansLoading,
+    plansError,
+    retryLoadPlans,
+    allStores,
+    canAdmin,
+    adminSavePlatformSettings,
+  } = usePayVerify();
   const canEditLanding = canAdmin('landing', 'edit');
 
   const [editingSection, setEditingSection] = useState<EditableLandingSection | null>(null);
@@ -168,10 +178,7 @@ export const SuperAdminLandingTab: React.FC<SuperAdminLandingTabProps> = ({ onNa
     [platformConfig, brandLogoUrl, brandLogoDataUrl, supportWhatsApp, supportPhone, draft, offerEndLocal]
   );
 
-  const marketingPlans = useMemo(
-    () => plans.filter((p) => !p.archived && p.visibleOnMarketing),
-    [plans]
-  );
+  const marketingPlans = useMemo(() => selectMarketingVisiblePlans(plans), [plans]);
 
   const platformStore = useMemo(
     () =>
@@ -1344,6 +1351,9 @@ export const SuperAdminLandingTab: React.FC<SuperAdminLandingTabProps> = ({ onNa
               <PublicLandingPage
                 platformConfig={previewPlatformConfig}
                 plans={plans}
+                plansLoading={plansLoading}
+                plansError={plansError}
+                onRetryLoadPlans={retryLoadPlans}
                 onSelectPaidPlan={() => {}}
                 onStartTrial={() => {}}
                 previewMode={previewViewport}
