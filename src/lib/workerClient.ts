@@ -1590,6 +1590,61 @@ export async function fetchPublicAppVersionViaWorker(
   }
 }
 
+export interface WorkerHealthPingResult {
+  configured: boolean;
+  ok: boolean;
+  status: number | null;
+  checkedAtMs: number;
+}
+
+export async function pingWorkerHealth(
+  workerBaseUrl: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<WorkerHealthPingResult> {
+  const checkedAtMs = Date.now();
+  let base = '';
+  try {
+    base = normalizeWorkerBaseUrl(workerBaseUrl);
+  } catch {
+    return { configured: false, ok: false, status: null, checkedAtMs };
+  }
+  if (!base) {
+    return { configured: false, ok: false, status: null, checkedAtMs };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 6000)
+      : null;
+
+  try {
+    const res = await fetchImpl(`${base}/health`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+    return {
+      configured: true,
+      ok: res.ok,
+      status: res.status,
+      checkedAtMs: Date.now(),
+    };
+  } catch {
+    return {
+      configured: true,
+      ok: false,
+      status: null,
+      checkedAtMs: Date.now(),
+    };
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+
 
 
 

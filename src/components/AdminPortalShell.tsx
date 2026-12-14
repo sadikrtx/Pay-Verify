@@ -6,6 +6,7 @@ import {
   buildAdminNavItems,
   isAdminTabPermitted,
   readInitialUrlArea,
+  resolveDefaultAdminTab,
   SuperAdminView,
   type AdminNavItemMeta,
   type AdminTab,
@@ -72,11 +73,9 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
     ]
   );
 
-  const [adminTab, setAdminTab] = useState<AdminTab>(() => {
-    const initial = readInitialUrlArea();
-    if (initial === 'payments' && isSuperAdmin) return 'platform_store';
-    return initial ?? 'summary';
-  });
+  const [adminTab, setAdminTab] = useState<AdminTab>(() =>
+    resolveDefaultAdminTab(readInitialUrlArea(), isSuperAdmin)
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Redirect Super Admin from legacy ?area=payments to the single platform_store view

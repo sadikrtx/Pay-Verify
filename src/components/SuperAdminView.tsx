@@ -14,6 +14,7 @@ import {
   Globe,
   KeyRound,
   Layers,
+  LayoutDashboard,
   Lock,
   LogOut,
   Megaphone,
@@ -40,11 +41,13 @@ import {
   formatIsoDateBn,
 } from '../lib/money';
 import { computeTodayStoreStats, evaluateAccountPlan } from '../lib/platformLogic';
+import { getPermittedAdminSections } from '../lib/staffRoles';
 import {
-  getPermittedAdminSections,
-  isAdminTabPermitted as checkAdminTabPermitted,
-  type AdminSectionTabId,
-} from '../lib/staffRoles';
+  isDashboardAreaPermitted,
+  readAdminAreaFromSearch,
+  resolveDefaultAdminTab,
+  type AdminTab,
+} from '../lib/adminDashboard';
 import {
   formatEffectiveLimitLineBn,
   formatLimitBn,
@@ -84,34 +87,14 @@ import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { BanglaDateInput } from './BanglaDateInput';
 import { StoreStatusPill } from './WalletBadge';
 import { UserSessionsSecurityCard } from './UserSessionsSecurityCard';
+import { SuperAdminDashboardTab } from './SuperAdminDashboardTab';
 
-export type AdminTab = AdminSectionTabId | 'chat_widget';
-
-const ALL_ADMIN_TABS: ReadonlySet<string> = new Set([
-  'summary',
-  'accounts',
-  'plans',
-  'payments',
-  'app_updates',
-  'merchant_notes',
-  'staff',
-  'landing',
-  'chat_widget',
-  'notifications',
-  'stores',
-  'changelog',
-  'platform_store',
-]);
+export type { AdminTab };
+export { resolveDefaultAdminTab };
 
 export function readInitialUrlArea(): AdminTab | null {
   if (typeof window === 'undefined') return null;
-  const raw = new URLSearchParams(window.location.search).get('area');
-  if (!raw) return null;
-  if (raw === 'reports' || raw === 'connectors') return 'summary';
-  if (raw === 'merchants') return 'accounts';
-  if (raw === 'purchases') return 'payments';
-  if (ALL_ADMIN_TABS.has(raw)) return raw as AdminTab;
-  return null;
+  return readAdminAreaFromSearch(window.location.search);
 }
 
 export interface AdminNavItemMeta {
@@ -122,6 +105,7 @@ export interface AdminNavItemMeta {
 }
 
 const ADMIN_TAB_ICONS: Record<AdminTab, React.ComponentType<{ className?: string }>> = {
+  dashboard: LayoutDashboard,
   summary: Activity,
   accounts: Users,
   plans: Layers,
@@ -142,10 +126,7 @@ export function isAdminTabPermitted(
   isSuperAdmin: boolean,
   canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean
 ): boolean {
-  if (t === 'chat_widget') {
-    return checkAdminTabPermitted('landing', isSuperAdmin, canAdmin);
-  }
-  return checkAdminTabPermitted(t, isSuperAdmin, canAdmin);
+  return isDashboardAreaPermitted(t, isSuperAdmin, canAdmin);
 }
 
 export function buildAdminNavItems(params: {
@@ -177,6 +158,13 @@ export function buildAdminNavItems(params: {
     changelog: counts.changelog,
   };
   const items: AdminNavItemMeta[] = [];
+  if (isSuperAdmin || canAdmin('reports', 'view')) {
+    items.push({
+      id: 'dashboard',
+      label: 'ড্যাশবোর্ড',
+      icon: ADMIN_TAB_ICONS.dashboard,
+    });
+  }
   for (const sec of getPermittedAdminSections(isSuperAdmin, canAdmin)) {
     items.push({
       id: sec.tabId,
@@ -302,9 +290,8 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   );
 
   const [tab, setTab] = useState<AdminTab>(() => {
-    const candidate = activeTabOverride ?? initialArea ?? readInitialUrlArea() ?? 'summary';
-    if (candidate === 'payments' && isSuperAdmin) return 'platform_store';
-    return candidate;
+    const candidate = activeTabOverride ?? initialArea ?? readInitialUrlArea();
+    return resolveDefaultAdminTab(candidate, isSuperAdmin);
   });
 
   // Sync tab when driven by standalone AdminPortalShell sidebar
@@ -941,7 +928,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             })}
           </div>
         </>
-      ) : (
+      ) : !(tab === 'dashboard' && currentTabPermitted) ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
@@ -966,7 +953,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             )}
           </div>
         </div>
-      )}
+      ) : null}
 
       {globalError && (
         <div className="flex items-center gap-2 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
@@ -1007,6 +994,13 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             </button>
           )}
         </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════
+          TAB: ড্যাশবোর্ড (Super Admin & reports.view staff)
+         ═══════════════════════════════════════════════════════════════════ */}
+      {currentTabPermitted && tab === 'dashboard' && (
+        <SuperAdminDashboardTab onSelectTab={(nextTab) => selectAdminTab(nextTab)} />
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════
