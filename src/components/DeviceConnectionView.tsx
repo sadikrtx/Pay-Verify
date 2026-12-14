@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertCircle,
   AlertTriangle,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   KeyRound,
+  QrCode,
   ShieldCheck,
   ShieldOff,
   Smartphone,
@@ -17,8 +19,22 @@ import { copyTextToClipboard } from '../lib/clipboard';
 import { formatBanglaDateTime, formatCountdown } from '../lib/money';
 import { evaluateDeviceFreshness } from '../lib/platformLogic';
 import { filterActivePairingTokens } from '../lib/merchantTruth';
-import { canPairAnotherDevice, formatLimitBn } from '../lib/planEngine';
+import { buildPairingQrPayload, canPairAnotherDevice, formatLimitBn } from '../lib/planEngine';
+import {
+  detectNewlyConnectedPhone,
+  resolvePairingTokenVisualState,
+  type PhoneConnectionSuccessState,
+} from '../lib/deviceConnection';
 import type { PairingTokenDoc } from '../types/payment';
+
+async function generateQrImageDataUrl(workerBaseUrl: string, code: string): Promise<string> {
+  const qrPayload = buildPairingQrPayload(workerBaseUrl, code);
+  return QRCode.toDataURL(qrPayload, {
+    width: 240,
+    margin: 2,
+    color: { dark: '#0F172A', light: '#FFFFFF' },
+  });
+}
 
 export const DeviceConnectionView: React.FC = () => {
   const {
@@ -38,13 +54,17 @@ export const DeviceConnectionView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const [issuedToken, setIssuedToken] = useState<{
-    token: PairingTokenDoc;
-    qrDataUrl: string;
-  } | null>(null);
+  const [openModalToken, setOpenModalToken] = useState<PairingTokenDoc | null>(null);
+  const [modalQrDataUrl, setModalQrDataUrl] = useState<string>('');
+  const [justConnected, setJustConnected] = useState<PhoneConnectionSuccessState | null>(null);
+
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedInstallId, setCopiedInstallId] = useState<string | null>(null);
   const [copiedActiveTokenId, setCopiedActiveTokenId] = useState<string | null>(null);
+
+  const mountedAtMsRef = useRef<number>(Date.now());
+  const watchedTokensRef = useRef<Map<string, PairingTokenDoc>>(new Map());
+  const knownActiveDeviceIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -60,6 +80,50 @@ export const DeviceConnectionView: React.FC = () => {
     [pairingTokens, nowMs]
   );
 
+  // Record every active token observed during this view so connection detection works even if the modal is closed
+  useEffect(() => {
+    for (const tok of activePairingTokens) {
+      watchedTokensRef.current.set(tok.id, tok);
+    }
+  }, [activePairingTokens]);
+
+  // Keep the open modal token synced with live Firestore updates & auto-close on connection
+  const liveModalToken = useMemo(() => {
+    if (!openModalToken) return null;
+    return pairingTokens.find((t) => t.id === openModalToken.id) ?? openModalToken;
+  }, [openModalToken, pairingTokens]);
+
+  // Detect State B (phone just connected): auto-close modal, hide token card, show emerald success banner + highlight device
+  useEffect(() => {
+    if (knownActiveDeviceIdsRef.current === null) {
+      knownActiveDeviceIdsRef.current = new Set(activeDevices.map((d) => d.id));
+    }
+
+    const detected = detectNewlyConnectedPhone({
+      watchedTokensById: watchedTokensRef.current,
+      pairingTokens,
+      knownActiveDeviceIds: knownActiveDeviceIdsRef.current,
+      activeDevices,
+      nowMs,
+      mountedAtMs: mountedAtMsRef.current,
+    });
+
+    // Update known device IDs after evaluating transition
+    knownActiveDeviceIdsRef.current = new Set(activeDevices.map((d) => d.id));
+
+    if (detected) {
+      // Clear consumed watched tokens so transition triggers once per pairing
+      for (const tok of pairingTokens) {
+        if (tok.usedAtMs !== null) {
+          watchedTokensRef.current.delete(tok.id);
+        }
+      }
+      setOpenModalToken(null);
+      setModalQrDataUrl('');
+      setJustConnected(detected);
+    }
+  }, [pairingTokens, activeDevices, nowMs]);
+
   const pairCheck = useMemo(() => {
     if (!account || !effectivePlan) {
       return { allowed: false, limit: 1, planName: '', reasonBn: null };
@@ -67,31 +131,70 @@ export const DeviceConnectionView: React.FC = () => {
     return canPairAnotherDevice(account, effectivePlan, activeDevices.length, nowMs);
   }, [account, effectivePlan, activeDevices.length, nowMs]);
 
+  const issueAndOpenTokenModal = useCallback(
+    async (targetDeviceName: string) => {
+      setError(null);
+      setGenerating(true);
+      try {
+        const cleanName = targetDeviceName.trim() || 'দোকানের ফোন';
+        const { token, qrPayload } = await issueSingleUsePairingToken(cleanName);
+        const qrDataUrl = await QRCode.toDataURL(qrPayload, {
+          width: 240,
+          margin: 2,
+          color: { dark: '#0F172A', light: '#FFFFFF' },
+        });
+        watchedTokensRef.current.set(token.id, token);
+        setJustConnected(null);
+        setOpenModalToken(token);
+        setModalQrDataUrl(qrDataUrl);
+        setDeviceName('');
+        setCopiedCode(false);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'এককালীন পেয়ারিং টোকেন তৈরি করা যায়নি।');
+      } finally {
+        setGenerating(false);
+      }
+    },
+    [issueSingleUsePairingToken]
+  );
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
+    await issueAndOpenTokenModal(deviceName);
+  };
+
+  // Reopen QR modal for an already-active token using exact same payload (never creates a new token)
+  const handleReopenActiveTokenQr = async (tok: PairingTokenDoc) => {
     setError(null);
-    setGenerating(true);
+    setCopiedCode(false);
+    watchedTokensRef.current.set(tok.id, tok);
+    setOpenModalToken(tok);
     try {
-      const targetName = deviceName.trim() || 'দোকানের ফোন';
-      const { token, qrPayload } = await issueSingleUsePairingToken(targetName);
-      const qrDataUrl = await QRCode.toDataURL(qrPayload, {
-        width: 240,
-        margin: 2,
-        color: { dark: '#0F172A', light: '#FFFFFF' },
-      });
-      setIssuedToken({ token, qrDataUrl });
-      setDeviceName('');
-      setCopiedCode(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'এককালীন পেয়ারিং টোকেন তৈরি করা যায়নি।');
-    } finally {
-      setGenerating(false);
+      const qrUrl = await generateQrImageDataUrl(platformConfig.workerBaseUrl, tok.code);
+      setModalQrDataUrl(qrUrl);
+    } catch {
+      setError('QR কোড তৈরি করা যায়নি।');
     }
   };
 
+  // Refresh modal QR if workerBaseUrl updates while modal is open and active
+  useEffect(() => {
+    if (!liveModalToken) return;
+    if (resolvePairingTokenVisualState(liveModalToken, nowMs) !== 'waiting') return;
+    let active = true;
+    void generateQrImageDataUrl(platformConfig.workerBaseUrl, liveModalToken.code)
+      .then((url) => {
+        if (active) setModalQrDataUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [liveModalToken?.id, liveModalToken?.code, platformConfig.workerBaseUrl]);
+
   const handleCopyCode = async () => {
-    if (!issuedToken) return;
-    const ok = await copyTextToClipboard(issuedToken.token.code);
+    if (!liveModalToken) return;
+    const ok = await copyTextToClipboard(liveModalToken.code);
     if (ok) {
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 2000);
@@ -115,6 +218,7 @@ export const DeviceConnectionView: React.FC = () => {
     setRevokingId(deviceId);
     try {
       await revokeDevice(deviceId);
+      setJustConnected((prev) => (prev?.deviceId === deviceId ? null : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ডিভাইস বিচ্ছিন্ন করা যায়নি।');
     } finally {
@@ -122,9 +226,13 @@ export const DeviceConnectionView: React.FC = () => {
     }
   };
 
-  const modalRemainingMs = issuedToken
-    ? Math.max(0, issuedToken.token.expiresAtMs - nowMs)
+  const modalVisualState = liveModalToken
+    ? resolvePairingTokenVisualState(liveModalToken, nowMs)
+    : null;
+  const modalRemainingMs = liveModalToken
+    ? Math.max(0, liveModalToken.expiresAtMs - nowMs)
     : 0;
+  const isModalExpiryWarning = modalRemainingMs > 0 && modalRemainingMs <= 120_000;
 
   return (
     <div className="space-y-6 max-w-4xl" data-testid="device-connection-view">
@@ -136,6 +244,34 @@ export const DeviceConnectionView: React.FC = () => {
           </span>
         )}
       </div>
+
+      {/* State B: Auto-shown emerald success banner when phone connects */}
+      {justConnected && (
+        <div
+          data-testid="phone-connected-banner"
+          className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 transition-opacity duration-200"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-emerald-950">ফোন সংযুক্ত হয়েছে</div>
+              <div className="text-xs font-semibold text-emerald-800 truncate">
+                {justConnected.deviceName}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setJustConnected(null)}
+            aria-label="বন্ধ করুন"
+            className="p-2 rounded-lg text-emerald-700 hover:bg-emerald-100 transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Server-reported device_rejected alerts (shown ONLY if any exist) */}
       {deviceRejectedAlerts.length > 0 && (
@@ -154,7 +290,7 @@ export const DeviceConnectionView: React.FC = () => {
                 className="text-xs text-rose-900 bg-white/80 border border-rose-200/80 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2"
               >
                 <span>{alert.detail || alert.note}</span>
-                <span className="text-rose-700 font-mono">
+                <span className="text-rose-700 font-mono tabular-nums">
                   {formatBanglaDateTime(alert.createdAtMs)}
                 </span>
               </div>
@@ -178,10 +314,97 @@ export const DeviceConnectionView: React.FC = () => {
         </span>
       </div>
 
+      {/* State A: Active Pairing Token Card — visible ONLY while unused & unexpired, auto-hides on connect or expiry */}
+      {activePairingTokens.length > 0 && (
+        <div
+          className="bg-white rounded-2xl border border-teal-200 p-4 sm:p-5 space-y-3.5 transition-opacity duration-200"
+          data-testid="active-pairing-token-card"
+        >
+          {activePairingTokens.map((tok) => {
+            const remaining = Math.max(0, tok.expiresAtMs - nowMs);
+            const isWarning = remaining > 0 && remaining <= 120_000;
+            const isCopied = copiedActiveTokenId === tok.id;
+            return (
+              <div key={tok.id} className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-teal-600 animate-pulse motion-reduce:animate-none shrink-0" />
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                      সক্রিয় পেয়ারিং টোকেন
+                    </h2>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold font-mono tabular-nums whitespace-nowrap ${
+                      isWarning
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-teal-50 border-teal-200 text-teal-800'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{`বাকি ${formatCountdown(remaining)}`}</span>
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3">
+                  <div className="text-sm font-bold text-slate-900 truncate">
+                    {tok.deviceName || 'দোকানের ফোন'}
+                  </div>
+                  <code
+                    data-testid="active-pairing-token-code"
+                    className="font-mono font-bold text-sm sm:text-base tracking-wider text-slate-900 select-all tabular-nums"
+                  >
+                    {tok.code}
+                  </code>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="active-token-copy-btn"
+                    onClick={() => {
+                      void copyTextToClipboard(tok.code).then((ok) => {
+                        if (ok) {
+                          setCopiedActiveTokenId(tok.id);
+                          window.setTimeout(() => {
+                            setCopiedActiveTokenId((curr) => (curr === tok.id ? null : curr));
+                          }, 2000);
+                        }
+                      });
+                    }}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>কপি হয়েছে</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4 shrink-0" />
+                        <span>কোড কপি করুন</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="active-token-qr-btn"
+                    onClick={() => void handleReopenActiveTokenQr(tok)}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors"
+                  >
+                    <QrCode className="w-4 h-4 shrink-0" />
+                    <span>QR দেখুন</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         {/* ONE Unified Active Devices Section (each active device shown ONCE) */}
         <div
-          className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4"
+          className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 space-y-4"
           data-testid="connected-devices-section"
         >
           <h2 className="text-base font-bold text-slate-900">সংযুক্ত ডিভাইস</h2>
@@ -200,20 +423,29 @@ export const DeviceConnectionView: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-3">
-              {activeDevices.map((dev) => {
+              {activeDevices.map((dev, idx) => {
                 const freshness = evaluateDeviceFreshness(dev.lastSeenAtMs, nowMs);
                 const isCopied = copiedInstallId === dev.id;
+                const isHighlightedConnected = Boolean(
+                  justConnected &&
+                    (justConnected.deviceId === dev.id ||
+                      (!justConnected.deviceId && idx === 0))
+                );
                 return (
                   <div
                     key={dev.id}
                     data-testid={`active-device-card-${dev.id}`}
-                    className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3"
+                    className={`p-4 rounded-2xl border space-y-3 transition-colors duration-200 ${
+                      isHighlightedConnected
+                        ? 'bg-emerald-50/40 border-emerald-300'
+                        : 'bg-slate-50 border-slate-200/80'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div
                           className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                            freshness.status === 'fresh'
+                            isHighlightedConnected || freshness.status === 'fresh'
                               ? 'bg-emerald-100 text-emerald-700'
                               : 'bg-amber-100 text-amber-800'
                           }`}
@@ -245,7 +477,7 @@ export const DeviceConnectionView: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="text-xs text-slate-600 space-y-1">
+                    <div className="text-xs text-slate-600 space-y-1 tabular-nums">
                       <div>
                         যুক্ত হওয়ার সময়: {formatBanglaDateTime(dev.pairedAtMs ?? dev.createdAtMs)}
                       </div>
@@ -320,7 +552,7 @@ export const DeviceConnectionView: React.FC = () => {
         {/* Single-Use 10-Minute Pairing Token Form */}
         <form
           onSubmit={handleGenerate}
-          className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4"
+          className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 space-y-4"
         >
           <h2 className="text-base font-bold text-slate-900">নতুন এককালীন পেয়ারিং টোকেন</h2>
 
@@ -355,7 +587,7 @@ export const DeviceConnectionView: React.FC = () => {
             type="submit"
             disabled={generating || !pairCheck.allowed}
             data-testid="issue-pairing-token-btn"
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50 transition-colors"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50 transition-colors"
           >
             <KeyRound className="w-4 h-4 shrink-0" />
             <span>
@@ -365,149 +597,146 @@ export const DeviceConnectionView: React.FC = () => {
         </form>
       </div>
 
-      {/* Active Pairing Token (ONLY when an unused, unexpired token is currently live) */}
-      {activePairingTokens.length > 0 && (
-        <div
-          className="bg-white rounded-2xl border border-teal-200/80 p-5 shadow-xs space-y-3"
-          data-testid="active-pairing-token-card"
-        >
-          <h2 className="text-base font-bold text-slate-900">সক্রিয় পেয়ারিং টোকেন</h2>
-          {activePairingTokens.map((tok) => {
-            const remaining = Math.max(0, tok.expiresAtMs - nowMs);
-            const isCopied = copiedActiveTokenId === tok.id;
-            return (
-              <div
-                key={tok.id}
-                className="p-3.5 rounded-xl bg-teal-50/50 border border-teal-200/70 flex flex-wrap items-center justify-between gap-3 text-xs"
-              >
-                <div className="space-y-1 min-w-0">
-                  <div className="font-bold text-slate-900">
-                    {tok.deviceName || 'দোকানের ফোন'}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code className="px-2 py-0.5 rounded bg-white border border-teal-200 font-mono font-bold text-slate-900 select-all">
-                      {tok.code}
-                    </code>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-100 text-teal-900 font-semibold font-mono tabular-nums">
-                      <Clock className="w-3 h-3 shrink-0" />
-                      <span>{`বাকি ${formatCountdown(remaining)}`}</span>
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void copyTextToClipboard(tok.code).then((ok) => {
-                      if (ok) {
-                        setCopiedActiveTokenId(tok.id);
-                        window.setTimeout(() => {
-                          setCopiedActiveTokenId((curr) => (curr === tok.id ? null : curr));
-                        }, 2000);
-                      }
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 text-white font-semibold hover:bg-teal-700 shrink-0"
-                >
-                  {isCopied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 shrink-0" />
-                      <span>কপি হয়েছে</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 shrink-0" />
-                      <span>কোড কপি করুন</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Single-Use 10-Minute Pairing Token + QR Modal */}
-      {issuedToken && (
+      {/* Single-Use 10-Minute Pairing Token + QR Modal (State A waiting / State C expired; auto-closes in State B) */}
+      {liveModalToken && modalVisualState !== 'connected' && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
           data-testid="pairing-token-modal"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-5">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-slate-900">এককালীন পেয়ারিং কোড ও QR</h2>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                এককালীন পেয়ারিং কোড ও QR
+              </h2>
               <button
                 type="button"
-                onClick={() => setIssuedToken(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                onClick={() => {
+                  setOpenModalToken(null);
+                  setModalQrDataUrl('');
+                }}
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-900">
-              <span>একবার ব্যবহারযোগ্য টোকেন</span>
-              <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums">
-                <Clock className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {modalRemainingMs > 0
-                    ? `বাকি ${formatCountdown(modalRemainingMs)}`
-                    : 'মেয়াদ শেষ'}
-                </span>
-              </span>
-            </div>
+            {modalVisualState === 'expired' ? (
+              /* State C: Expired unused — replace dead QR with clear "মেয়াদ শেষ" and regenerate CTA */
+              <div className="space-y-4">
+                <div className="flex items-center justify-center">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>মেয়াদ শেষ</span>
+                  </span>
+                </div>
 
-            <div className="flex flex-col items-center">
-              <div className="p-3 rounded-2xl bg-white border border-slate-200 shadow-xs">
-                <img
-                  src={issuedToken.qrDataUrl}
-                  alt="এককালীন ফোন পেয়ারিং QR কোড"
-                  className="w-52 h-52 object-contain"
-                />
-              </div>
-              <div className="text-xs font-semibold text-slate-600 mt-2">
-                {issuedToken.token.deviceName || 'দোকানের ফোন'}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-slate-700">
-                এককালীন পেয়ারিং কোড
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={issuedToken.token.code}
-                  className="flex-1 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-sm font-bold tracking-wider text-slate-900"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleCopyCode()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 shrink-0"
+                <div
+                  data-testid="pairing-modal-expired-box"
+                  className="rounded-2xl bg-amber-50/70 border border-amber-200 p-6 text-center space-y-2"
                 >
-                  {copiedCode ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 shrink-0" />
-                      <span>কপি হয়েছে</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 shrink-0" />
-                      <span>কপি</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
+                  <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
+                    <Clock className="w-6 h-6" />
+                  </div>
+                  <div className="text-base font-bold text-amber-950">মেয়াদ শেষ</div>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => setIssuedToken(null)}
-              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800"
-            >
-              বন্ধ করুন
-            </button>
+                {pairCheck.allowed ? (
+                  <button
+                    type="button"
+                    disabled={generating}
+                    data-testid="regenerate-expired-token-btn"
+                    onClick={() =>
+                      void issueAndOpenTokenModal(liveModalToken.deviceName || 'দোকানের ফোন')
+                    }
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50 transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4 shrink-0" />
+                    <span>{generating ? 'টোকেন তৈরি হচ্ছে...' : 'নতুন কোড তৈরি করুন'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenModalToken(null);
+                      setModalQrDataUrl('');
+                    }}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50"
+                  >
+                    বন্ধ করুন
+                  </button>
+                )}
+              </div>
+            ) : (
+              /* State A: Waiting to connect — countdown pill, large centered QR, phone name, code + copy, live waiting indicator */
+              <>
+                <div className="flex justify-center">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold font-mono tabular-nums ${
+                      isModalExpiryWarning
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-teal-50 border-teal-200 text-teal-800'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{`বাকি ${formatCountdown(modalRemainingMs)}`}</span>
+                  </span>
+                </div>
+
+                <div className="flex flex-col items-center space-y-2.5">
+                  <div className="p-3.5 rounded-2xl bg-white border border-slate-200">
+                    {modalQrDataUrl ? (
+                      <img
+                        src={modalQrDataUrl}
+                        alt="এককালীন ফোন পেয়ারিং QR কোড"
+                        className="w-52 h-52 sm:w-56 sm:h-56 object-contain"
+                      />
+                    ) : (
+                      <div className="w-52 h-52 sm:w-56 sm:h-56 rounded-xl bg-slate-50" />
+                    )}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900">
+                    {liveModalToken.deviceName || 'দোকানের ফোন'}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={liveModalToken.code}
+                    aria-label="এককালীন পেয়ারিং কোড"
+                    className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-sm font-bold tracking-wider text-slate-900 tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    data-testid="modal-copy-code-btn"
+                    onClick={() => void handleCopyCode()}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 text-white text-xs sm:text-sm font-semibold hover:bg-teal-700 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>কপি হয়েছে</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4 shrink-0" />
+                        <span>কপি</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div
+                  data-testid="qr-modal-waiting-indicator"
+                  className="flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-teal-50/70 border border-teal-200/70 text-xs font-semibold text-teal-900"
+                >
+                  <span className="w-2 h-2 rounded-full bg-teal-600 animate-pulse motion-reduce:animate-none shrink-0" />
+                  <span>ফোনে স্ক্যানের অপেক্ষায় আছি...</span>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
