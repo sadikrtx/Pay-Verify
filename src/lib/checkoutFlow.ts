@@ -797,6 +797,82 @@ export function mapFailureReasonBn(
   };
 }
 
+export const MAX_LOGO_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_STORE_WEBSITE_LENGTH = 512;
+
+export interface StoreWebsiteValidationResult {
+  valid: boolean;
+  normalized: string;
+  displayHost: string;
+  errorBn: string | null;
+}
+
+/**
+ * Optional store website URL validator:
+ * - Blank is valid (returns empty normalized string).
+ * - Non-empty URL MUST use https:// with a valid domain host (max 512 chars).
+ */
+export function validateStoreWebsiteUrl(raw: string | null | undefined): StoreWebsiteValidationResult {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) {
+    return { valid: true, normalized: '', displayHost: '', errorBn: null };
+  }
+  if (trimmed.length > MAX_STORE_WEBSITE_LENGTH) {
+    return {
+      valid: false,
+      normalized: '',
+      displayHost: '',
+      errorBn: 'ওয়েবসাইট URL সর্বোচ্চ ৫১২ অক্ষরের মধ্যে হতে হবে।',
+    };
+  }
+  if (/\s/.test(trimmed) || !/^https:\/\//i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      displayHost: '',
+      errorBn: 'ওয়েবসাইট URL অবশ্যই https:// দিয়ে শুরু হতে হবে (যেমন: https://yourshop.com)।',
+    };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      !host ||
+      !host.includes('.') ||
+      host.startsWith('.') ||
+      host.endsWith('.')
+    ) {
+      return {
+        valid: false,
+        normalized: '',
+        displayHost: '',
+        errorBn: 'সঠিক ওয়েবসাইট ঠিকানা লিখুন (যেমন: https://yourshop.com)।',
+      };
+    }
+    const hasOnlyRoot = parsed.pathname === '/' && !parsed.search && !parsed.hash;
+    const normalized = (hasOnlyRoot ? parsed.origin : parsed.toString()).slice(
+      0,
+      MAX_STORE_WEBSITE_LENGTH
+    );
+    const displayHost = host.replace(/^www\./, '');
+    return { valid: true, normalized, displayHost, errorBn: null };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      displayHost: '',
+      errorBn: 'সঠিক ওয়েবসাইট ঠিকানা লিখুন (যেমন: https://yourshop.com)।',
+    };
+  }
+}
+
+export function formatStoreWebsiteDisplay(rawUrl: string | null | undefined): string {
+  const check = validateStoreWebsiteUrl(rawUrl);
+  if (check.valid && check.displayHost) return check.displayHost;
+  return '';
+}
+
 export function getStoreInitials(name: string, nameEn?: string): string {
   const source = (nameEn && nameEn.trim()) || name.trim();
   if (!source) return 'PV';
@@ -813,15 +889,27 @@ export function isValidLogoDataUrl(val: string): boolean {
   return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(val);
 }
 
+export function computeSquareCropRect(
+  width: number,
+  height: number
+): { sx: number; sy: number; side: number } {
+  const safeW = Math.max(1, Math.round(width || 1));
+  const safeH = Math.max(1, Math.round(height || 1));
+  const side = Math.min(safeW, safeH);
+  const sx = Math.floor((safeW - side) / 2);
+  const sy = Math.floor((safeH - side) / 2);
+  return { sx, sy, side };
+}
+
 /**
- * Resizes an uploaded image File in the browser into a compact square-fitted
+ * Center-crops an uploaded image File to a square and compresses it into a compact
  * PNG/WebP data URL (< 60KB) suitable for Firestore storage without broken URLs.
  */
 export async function compressLogoFileToDataUrl(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('শুধুমাত্র ইমেজ ফাইল (PNG, JPG, WebP) আপলোড করা যাবে।');
   }
-  if (file.size > 5 * 1024 * 1024) {
+  if (file.size > MAX_LOGO_FILE_BYTES) {
     throw new Error('ইমেজ ফাইল সর্বোচ্চ ৫ মেগাবাইট হতে পারবে।');
   }
 
@@ -839,20 +927,18 @@ export async function compressLogoFileToDataUrl(file: File): Promise<string> {
     image.src = rawDataUrl;
   });
 
-  const maxDim = 160;
-  const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-  const width = Math.max(1, Math.round(img.width * scale));
-  const height = Math.max(1, Math.round(img.height * scale));
+  const { sx, sy, side } = computeSquareCropRect(img.width || 1, img.height || 1);
+  const targetSide = Math.min(160, Math.max(1, side));
 
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = targetSide;
+  canvas.height = targetSide;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('ইমেজ প্রসেস করা যায়নি।');
   }
-  ctx.clearRect(0, 0, width, height);
-  ctx.drawImage(img, 0, 0, width, height);
+  ctx.clearRect(0, 0, targetSide, targetSide);
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, targetSide, targetSide);
 
   // Prefer WebP for crisp transparency + tiny payload; fall back to PNG then JPEG
   let out = canvas.toDataURL('image/webp', 0.85);

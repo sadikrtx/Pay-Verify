@@ -7,10 +7,11 @@ interface StoreBrandAvatarProps {
   logoUrl?: string;
   logoDataUrl?: string;
   size?: 'sm' | 'md' | 'lg';
+  testId?: string;
 }
 
 /**
- * Displays merchant's uploaded or linked logo cleanly.
+ * Displays merchant's uploaded (square-cropped) or linked logo cleanly.
  * If missing or if the image fails to load, falls back immediately to a styled
  * initial badge — never renders a broken image icon.
  */
@@ -20,8 +21,12 @@ export const StoreBrandAvatar: React.FC<StoreBrandAvatarProps> = ({
   logoUrl,
   logoDataUrl,
   size = 'md',
+  testId,
 }) => {
-  const src = (logoDataUrl && logoDataUrl.trim()) || (logoUrl && logoUrl.trim()) || '';
+  const uploadedSrc = (logoDataUrl && logoDataUrl.trim()) || '';
+  const linkedSrc = (logoUrl && logoUrl.trim()) || '';
+  const src = uploadedSrc || linkedSrc;
+  const isSquareUpload = Boolean(uploadedSrc);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   useEffect(() => {
@@ -41,12 +46,16 @@ export const StoreBrandAvatar: React.FC<StoreBrandAvatarProps> = ({
   if (showImage) {
     return (
       <div
-        className={`${dims} bg-white border border-slate-200/90 shadow-xs overflow-hidden flex items-center justify-center shrink-0 p-1`}
+        data-testid={testId}
+        data-avatar-mode="image"
+        className={`${dims} bg-white border border-slate-200/90 shadow-xs overflow-hidden flex items-center justify-center shrink-0 ${
+          isSquareUpload ? '' : 'p-1'
+        }`}
       >
         <img
           src={src}
           alt={name || nameEn || 'স্টোর লোগো'}
-          className="w-full h-full object-contain"
+          className={isSquareUpload ? 'w-full h-full object-cover' : 'w-full h-full object-contain'}
           onError={() => setFailedSrc(src)}
         />
       </div>
@@ -55,8 +64,10 @@ export const StoreBrandAvatar: React.FC<StoreBrandAvatarProps> = ({
 
   return (
     <div
+      data-testid={testId}
+      data-avatar-mode="initials"
       className={`${dims} bg-slate-900 text-white font-bold tracking-tight flex items-center justify-center shrink-0 shadow-xs select-none`}
-      aria-hidden="true"
+      aria-label={name || nameEn || initials}
     >
       {initials}
     </div>

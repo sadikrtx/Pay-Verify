@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
-import { storage } from '../lib/firebase';
+import { adminFirebaseRuntime } from '../lib/firebase';
 import { usePayVerify } from '../lib/store';
 import {
   formatFileSizeBn,
@@ -186,7 +186,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     }, 6500);
 
     try {
-      const refObj = storageRef(storage, storagePath);
+      const refObj = storageRef(adminFirebaseRuntime.storage, storagePath);
       const task = uploadBytesResumable(refObj, file, {
         contentType: 'application/vnd.android.package-archive',
       });

@@ -93,7 +93,9 @@ test('firestore.rules isolates merchant branding to store owners/co-owners and l
   );
   assert.match(storesBlock, /'nameEn'/);
   assert.match(storesBlock, /'logoDataUrl'/);
+  assert.match(storesBlock, /'websiteUrl'/);
   assert.match(storesBlock, /'paymentAccounts'/);
+  assert.match(rules, /data\.websiteUrl\.matches\('\^https:\/\/\.\+'\)/);
 
   // Staff stores.edit / merchants.edit on merchant stores can ONLY touch type, accountId, updatedAt (never branding or paymentAccounts)
   const updateBlock = storesBlock.slice(
@@ -108,6 +110,7 @@ test('firestore.rules isolates merchant branding to store owners/co-owners and l
   assert.ok(!staffStoreKeys.includes("'nameEn'"));
   assert.ok(!staffStoreKeys.includes("'logoUrl'"));
   assert.ok(!staffStoreKeys.includes("'logoDataUrl'"));
+  assert.ok(!staffStoreKeys.includes("'websiteUrl'"));
   assert.ok(!staffStoreKeys.includes("'paymentAccounts'"));
 
   // Activity allows owner branding_change audit entries
@@ -214,4 +217,16 @@ test('firestore.rules allows account owners to revoke Worker-paired payDevices w
   assert.match(devicesBlock, /!existing\(\)\.keys\(\)\.hasAny\(\['createdAt'\]\) \|\| incoming\(\)\.createdAt == existing\(\)\.createdAt/);
   assert.match(devicesBlock, /affectedKeys\(\)\.hasOnly\(\['active', 'keyHash'\]\)/);
 });
+
+test('firestore.rules isolates payUserSessions strictly to accountId == request.auth.uid with terminal revocation', () => {
+  assert.match(rules, /function isValidPayUserSession\(data\)/);
+  const sessionsBlock = rules.slice(rules.indexOf('match /payUserSessions/{sessionId}'));
+  assert.match(sessionsBlock, /allow get:[\s\S]*existing\(\)\.accountId == request\.auth\.uid/);
+  assert.match(sessionsBlock, /allow list:[\s\S]*resource\.data\.accountId == request\.auth\.uid/);
+  assert.match(sessionsBlock, /incoming\(\)\.status == 'active'/);
+  assert.match(sessionsBlock, /existing\(\)\.status == 'active'/);
+  assert.match(sessionsBlock, /incoming\(\)\.status == 'revoked'/);
+  assert.match(sessionsBlock, /affectedKeys\(\)\.hasOnly\(\['status', 'revokedAt', 'lastActiveAt'\]\)/);
+});
+
 

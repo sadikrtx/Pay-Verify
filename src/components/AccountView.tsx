@@ -7,14 +7,11 @@ import {
   CreditCard,
   Download,
   ExternalLink,
-  History,
   Layers,
   LogOut,
-  Monitor,
   PackagePlus,
   Printer,
   Receipt,
-  ShieldAlert,
   ShieldCheck,
   Tag,
   X,
@@ -43,6 +40,7 @@ import {
 } from '../types/payment';
 import { PaymentLogo } from './PaymentLogo';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
+import { UserSessionsSecurityCard } from './UserSessionsSecurityCard';
 
 function todayIsoDate(): string {
   const d = new Date();
@@ -77,6 +75,8 @@ export const AccountView: React.FC<AccountViewProps> = ({
     subscriptionReceipts,
     subscriptionSessions,
     loginHistory,
+    userSessions,
+    currentBrowserSessionId,
     accountActivities,
     authMetadata,
     newDeviceLoginAlert,
@@ -84,6 +84,8 @@ export const AccountView: React.FC<AccountViewProps> = ({
     lookupCouponForPreview,
     initiateSubscriptionCheckout,
     signOutUser,
+    revokeUserSession,
+    revokeOtherUserSessions,
     signOutAllSessions,
   } = usePayVerify();
 
@@ -111,10 +113,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
 
   // Printable Receipt Modal
   const [receiptTarget, setReceiptTarget] = useState<PaySessionDoc | null>(null);
-
-  // Sign out all sessions state
-  const [revokingSessions, setRevokingSessions] = useState(false);
-  const [revokeNotice, setRevokeNotice] = useState<string | null>(null);
 
   const nowMs = Date.now();
   const sessionsToday = useMemo(
@@ -258,22 +256,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     setExportNote(`${rowCount.toLocaleString('bn-BD')}টি পরিশোধিত পেমেন্ট CSV ডাউনলোড হয়েছে।`);
-  };
-
-  const handleSignOutAll = async () => {
-    setRevokingSessions(true);
-    setRevokeNotice(null);
-    try {
-      const res = await signOutAllSessions();
-      if (res.localSignedOut) {
-        setRevokeNotice(
-          'এই ডিভাইস থেকে সাইন আউট এবং সেশন বাতিলের সময় রেকর্ড করা হয়েছে। অন্যান্য ডিভাইসের সম্পূর্ণ রিফ্রেশ-টোকেন বাতিল Worker/Admin SDK সক্রিয় হলে কার্যকর হবে।'
-        );
-        onSignedOut?.();
-      }
-    } finally {
-      setRevokingSessions(false);
-    }
   };
 
   return (
@@ -539,132 +521,22 @@ export const AccountView: React.FC<AccountViewProps> = ({
       </div>
 
       {/* Login & Session Security */}
-      <div
-        className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-5"
-        data-testid="login-security-section"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <History className="w-4 h-4 text-indigo-700" />
-            <h2 className="text-base font-bold text-slate-900">লগইন ও সেশন নিরাপত্তা</h2>
-          </div>
-          <button
-            type="button"
-            disabled={revokingSessions}
-            onClick={() => void handleSignOutAll()}
-            data-testid="signout-all-btn"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            {revokingSessions ? 'লগআউট হচ্ছে...' : 'সব জায়গা থেকে লগআউট করুন'}
-          </button>
-        </div>
-
-        {newDeviceLoginAlert && (
-          <div className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-            <div className="flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <span>
-                নতুন ডিভাইস বা ব্রাউজার থেকে সাইন ইন শনাক্ত হয়েছে। এটি আপনি না হলে এখনই “সব জায়গা থেকে লগআউট করুন” চাপুন এবং পাসওয়ার্ড বদলান।
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={dismissNewDeviceLoginAlert}
-              className="text-amber-800 hover:text-amber-950 shrink-0"
-              aria-label="বিজ্ঞপ্তি সরান"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {revokeNotice && (
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
-            {revokeNotice}
-          </div>
-        )}
-
-        {/* Active Sessions & Firebase Auth Metadata */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
-            <div className="text-slate-500">বর্তমান সক্রিয় সেশন</div>
-            <div className="font-semibold text-slate-900 mt-1 flex items-center gap-1.5">
-              <Monitor className="w-3.5 h-3.5 text-emerald-600" />
-              <span>এই ব্রাউজার (সক্রিয়)</span>
-            </div>
-          </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
-            <div className="text-slate-500">সর্বশেষ সাইন ইন</div>
-            <div
-              className="font-semibold text-slate-900 mt-1"
-              data-testid="account-latest-signin"
-            >
-              {latestSignInMs ? formatBanglaDateTime(latestSignInMs) : '—'}
-            </div>
-          </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
-            <div className="text-slate-500">সব ডিভাইস থেকে লগআউট</div>
-            <div className="font-semibold text-slate-900 mt-1">
-              {account.tokensRevokedAtMs
-                ? formatBanglaDateTime(account.tokensRevokedAtMs)
-                : 'এখনো করা হয়নি'}
-            </div>
-          </div>
-        </div>
-
-        {/* Login History Table */}
-        <div className="space-y-2">
-          <div className="text-xs font-semibold text-slate-700">সাম্প্রতিক লগইন ইতিহাস</div>
-          {loginHistory.length === 0 ? (
-            <div className="text-xs text-slate-400 py-3">
-              এখনো কোনো অতিরিক্ত লগইন ইতিহাস রেকর্ড হয়নি
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {loginHistory.slice(0, 10).map((entry) => (
-                <div
-                  key={entry.id}
-                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs bg-white"
-                >
-                  <div className="space-y-0.5">
-                    <div className="font-semibold text-slate-800">
-                      {entry.deviceInfo || entry.detail}
-                    </div>
-                    {entry.ip && (
-                      <div className="text-[11px] text-slate-500 font-mono">IP: {entry.ip}</div>
-                    )}
-                  </div>
-                  <span className="text-slate-500">{formatBanglaDateTime(entry.createdAtMs)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Store Lifecycle Activity Log (Prompt 65) */}
-        <div className="space-y-2 pt-2 border-t border-slate-100" data-testid="merchant-store-lifecycle-log">
-          <div className="text-xs font-semibold text-slate-700">সাম্প্রতিক স্টোর কার্যক্রম</div>
-          {storeLifecycleLogs.length === 0 ? (
-            <div className="text-xs text-slate-400 py-2">
-              এখনো কোনো স্টোর কার্যক্রম রেকর্ড হয়নি
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {storeLifecycleLogs.map((entry) => (
-                <div
-                  key={entry.id}
-                  data-testid={`merchant-lifecycle-log-item-${entry.id}`}
-                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs bg-white"
-                >
-                  <span className="font-semibold text-slate-800">{entry.detail}</span>
-                  <span className="text-slate-500">{formatBanglaDateTime(entry.createdAtMs)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
+      <UserSessionsSecurityCard
+        userSessions={userSessions}
+        currentBrowserSessionId={currentBrowserSessionId}
+        loginHistory={loginHistory}
+        latestSignInMs={latestSignInMs}
+        tokensRevokedAtMs={account.tokensRevokedAtMs ?? null}
+        newDeviceLoginAlert={newDeviceLoginAlert}
+        onDismissNewDeviceLoginAlert={dismissNewDeviceLoginAlert}
+        onRevokeSession={revokeUserSession}
+        onRevokeOtherSessions={revokeOtherUserSessions}
+        onSignOutAll={async () => {
+          await signOutAllSessions();
+        }}
+        onSignedOut={onSignedOut}
+        storeLifecycleLogs={storeLifecycleLogs}
+      />
 
       {/* CSV Export of Selected Store's Paid Sessions */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">

@@ -1,14 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowUpRight, Eye, Lock, Settings } from 'lucide-react';
+import { ArrowUpRight, ExternalLink, Eye, Globe, Lock, Settings } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import {
   CHECKOUT_METHOD_BRANDS,
   CHECKOUT_METHODS,
   enforceEnabledRequiresSavedNumber,
+  formatStoreWebsiteDisplay,
   normalizePaymentAccounts,
   PAYMENT_ACTION_LABELS_BN,
   resolveStoreCheckoutOptions,
   toBanglaDigits,
+  validateStoreWebsiteUrl,
 } from '../lib/checkoutFlow';
 import { DEFAULT_STORE_ACCENT } from '../types/payment';
 import { isStoreOff, isStoreSuspended } from '../lib/storeSuspension';
@@ -116,6 +118,22 @@ export const PaymentPageSettingsView: React.FC<PaymentPageSettingsViewProps> = (
                 {selectedStore.nameEn?.trim() && (
                   <span className="text-slate-600 truncate">{selectedStore.nameEn.trim()}</span>
                 )}
+                {(() => {
+                  const w = validateStoreWebsiteUrl(selectedStore.websiteUrl);
+                  if (!w.valid || !w.normalized) return null;
+                  return (
+                    <a
+                      href={w.normalized}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-[#0F766E] hover:underline"
+                    >
+                      <Globe className="w-3 h-3 shrink-0" />
+                      <span>{formatStoreWebsiteDisplay(w.normalized) || w.normalized}</span>
+                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    </a>
+                  );
+                })()}
                 <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
                   <Lock className="w-3 h-3 shrink-0" />
                   <span>নিরাপদ পেমেন্ট</span>
@@ -231,6 +249,7 @@ export const PaymentPageSettingsView: React.FC<PaymentPageSettingsViewProps> = (
               storeNameEn: selectedStore.nameEn || '',
               logoUrl: selectedStore.logoUrl || '',
               logoDataUrl: selectedStore.logoDataUrl || '',
+              websiteUrl: selectedStore.websiteUrl || '',
               orderId: 'TEST-INV-2026',
               payablePaisa: 125000,
               sessionMinutes: selectedStore.sessionMinutes || 15,

@@ -366,7 +366,7 @@ service cloud.firestore {
           'accountId', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
           'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
-          'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+          'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
           'liveConfirmedManually', 'status', 'suspended', 'apiCredential', 'xadikConnector', 'createdAt', 'updatedAt'
         ])
         && (!data.keys().hasAny(['apiCredential']) || data.apiCredential == null || (
@@ -398,6 +398,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['lastWebhook']) || data.lastWebhook == null || data.lastWebhook is map)
         && (!data.keys().hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!data.keys().hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
+        && (!data.keys().hasAny(['websiteUrl']) || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
         && (!data.keys().hasAny(['accentColor']) || (data.accentColor is string && data.accentColor.size() <= 16))
         && (!data.keys().hasAny(['memberRoles']) || (data.memberRoles is map && data.memberRoles.size() <= 25))
         && (!data.keys().hasAny(['memberEmails']) || (data.memberEmails is map && data.memberEmails.size() <= 25))
@@ -677,6 +678,27 @@ service cloud.firestore {
         && (!data.keys().hasAny(['storeId']) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128));
     }
 
+    function isValidPayUserSession(data) {
+      return data.keys().hasAll([
+          'accountId', 'portal', 'deviceLabel', 'browser', 'os',
+          'deviceFingerprint', 'status', 'createdAt', 'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'portal', 'deviceLabel', 'browser', 'os',
+          'deviceFingerprint', 'status', 'createdAt', 'lastActiveAt', 'revokedAt'
+        ])
+        && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+        && data.portal in ['merchant', 'admin']
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 48
+        && data.os is string && data.os.size() >= 1 && data.os.size() <= 48
+        && data.deviceFingerprint is string && data.deviceFingerprint.size() <= 64
+        && data.status in ['active', 'revoked']
+        && data.createdAt is timestamp
+        && data.lastActiveAt is timestamp
+        && (!data.keys().hasAny(['revokedAt']) || data.revokedAt == null || data.revokedAt is timestamp);
+    }
+
     // ─── Collection Rules (Strict Multi-Tenant Isolation) ───────────────
 
     match /payPlatform/{docId} {
@@ -935,7 +957,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
-              'webhookSecretSet', 'logoUrl', 'logoDataUrl', 'accentColor',
+              'webhookSecretSet', 'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
           (storeId != 'store_platform_subscription'
@@ -951,7 +973,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
-              'logoUrl', 'logoDataUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
           (storeId != 'store_platform_subscription'
@@ -967,7 +989,7 @@ service cloud.firestore {
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
-              'logoUrl', 'logoDataUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
             ]))
         );
       allow delete: if isValidId(storeId) && isSignedIn()
@@ -1332,6 +1354,43 @@ service cloud.firestore {
       allow delete: if isValidId(noteId) && (
         isSuperAdmin() || hasStaffRule('merchant_notes', 'delete')
       );
+    }
+
+    // Per-tab & per-browser isolated web sessions: strictly self-owned (never shared across users)
+    match /payUserSessions/{sessionId} {
+      allow get: if isValidId(sessionId)
+        && isSignedIn()
+        && existing().accountId == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.accountId == request.auth.uid;
+      allow create: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidPayUserSession(incoming())
+        && incoming().accountId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().lastActiveAt == request.time
+        && (!incoming().keys().hasAny(['revokedAt']) || incoming().revokedAt == null);
+      allow update: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidPayUserSession(incoming())
+        && existing().accountId == request.auth.uid
+        && incoming().accountId == existing().accountId
+        && incoming().portal == existing().portal
+        && incoming().createdAt == existing().createdAt
+        && existing().status == 'active'
+        && (
+          (incoming().status == 'active'
+            && incoming().lastActiveAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt', 'deviceLabel', 'browser', 'os'])) ||
+          (incoming().status == 'revoked'
+            && incoming().revokedAt == request.time
+            && incoming().lastActiveAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAt', 'lastActiveAt']))
+        );
+      allow delete: if isValidId(sessionId)
+        && isSignedIn()
+        && existing().accountId == request.auth.uid;
     }
   }
 }

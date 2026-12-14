@@ -34,13 +34,14 @@ import {
 } from 'firebase/firestore';
 import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
-  auth,
-  db,
+  adminFirebaseRuntime,
+  createGoogleAuthProvider,
   firebaseProjectConfig,
-  googleProvider,
+  getPortalFirebaseRuntime,
   handleFirestoreError,
+  merchantFirebaseRuntime,
   OperationType,
-  storage,
+  type FirebasePortalScope,
 } from './firebase';
 import {
   generateDocId,
@@ -146,11 +147,22 @@ import { pickLatestPublishedRelease, validateVersionCode } from './appReleases';
 import {
   ADMIN_NO_PERMISSION_ERROR_BN,
   STAFF_USE_ADMIN_PORTAL_ERROR_BN,
+  clearLegacySharedPortalStorage,
   clearStoredPortalContext,
+  clearTabBrowserSessionId,
+  parseBrowserDeviceDetails,
   readStoredPortalContext,
+  readTabBrowserSessionId,
+  readTabSelectedStoreId,
+  resolvePortalFromPath,
   writeStoredPortalContext,
+  writeTabBrowserSessionId,
+  writeTabSelectedStoreId,
   type PortalContext,
 } from './portalSession';
+import {
+  mapBrowserSession,
+} from './storeMappers';
 import {
   buildStarterStaffRoles,
   checkAdminPermission,
@@ -183,6 +195,8 @@ import {
   type AddonKind,
   type AppReleaseDoc,
   type AppReleaseDraftInput,
+  type BrowserSessionDoc,
+  type BrowserSessionPortal,
   type ChatWidgetConfig,
   type ChatWidgetProvider,
   type LandingPageConfig,
@@ -228,9 +242,8 @@ import {
   normalizePaymentActionType,
   sanitizeCustomInstruction,
   syncLegacyNumbersFromAccounts,
+  validateStoreWebsiteUrl,
 } from './checkoutFlow';
-
-const SELECTED_STORE_KEY = 'payverify_bd_selected_store_id';
 
 export function getAutomatedTestRole(): 'superadmin' | 'merchant' | 'grace' | 'staff' | null {
   if (typeof window === 'undefined') return null;
@@ -291,6 +304,8 @@ interface PayVerifyContextValue {
   account: PayAccountDoc | null;
   currentStaff: StaffMemberDoc | null;
   portalContext: PortalContext | null;
+  routePortal: FirebasePortalScope;
+  setRoutePortalScope: (portal: FirebasePortalScope) => void;
   isAdminPortalUser: boolean;
   staffBlockedReason: string | null;
   clearStaffBlockedReason: () => void;
@@ -324,6 +339,8 @@ interface PayVerifyContextValue {
   pairingTokens: PairingTokenDoc[];
   accountActivities: PayActivityDoc[];
   loginHistory: PayActivityDoc[];
+  userSessions: BrowserSessionDoc[];
+  currentBrowserSessionId: string | null;
   deviceRejectedAlerts: PayActivityDoc[];
   newDeviceLoginAlert: boolean;
   dismissNewDeviceLoginAlert: () => void;
@@ -366,6 +383,8 @@ interface PayVerifyContextValue {
   }) => Promise<{ email: string; planName: string }>;
   reauthenticateUser: (password?: string) => Promise<void>;
   signOutUser: () => Promise<void>;
+  revokeUserSession: (sessionId: string) => Promise<void>;
+  revokeOtherUserSessions: () => Promise<number>;
   signOutAllSessions: () => Promise<{ localSignedOut: boolean; workerRevocationPending: boolean }>;
   markChangelogRead: () => Promise<void>;
   completeStaffFirstLoginPasswordChange: (
@@ -373,7 +392,9 @@ interface PayVerifyContextValue {
     currentTempPassword?: string
   ) => Promise<void>;
   // Stores
-  createStore: (name: string) => Promise<{ store: PayStoreDoc; rawStoreKey: string }>;
+  createStore: (
+    input: string | { name: string; logoDataUrl?: string; websiteUrl?: string }
+  ) => Promise<{ store: PayStoreDoc; rawStoreKey: string }>;
   saveStorePaymentMethods: (
     storeId: string,
     paymentAccounts: PaymentAccountsMap,
@@ -390,6 +411,7 @@ interface PayVerifyContextValue {
       sessionMinutes: number;
       logoUrl: string;
       logoDataUrl?: string;
+      websiteUrl?: string;
       accentColor: string;
       webhookUrl?: string;
       webhookSecret?: string;
@@ -596,6 +618,37 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isAutoTest = autoRole !== null;
   const loginLoggedUidRef = useRef<string | null>(null);
   const autoTestApiCredsRef = useRef<Map<string, StoreApiCredentialStatus>>(new Map());
+
+  const [routePortal, setRoutePortalState] = useState<FirebasePortalScope>(() =>
+    typeof window !== 'undefined' ? resolvePortalFromPath(window.location.pathname) : 'merchant'
+  );
+  const routePortalRef = useRef<FirebasePortalScope>(routePortal);
+  routePortalRef.current = routePortal;
+
+  const activeRuntime = useMemo(() => getPortalFirebaseRuntime(routePortal), [routePortal]);
+  const activeAuth = activeRuntime.auth;
+  const activeDb = activeRuntime.db;
+  const activeStorage = activeRuntime.storage;
+
+  const getDb = useCallback(() => getPortalFirebaseRuntime(routePortalRef.current).db, []);
+  const getPortalAuth = useCallback(
+    () => getPortalFirebaseRuntime(routePortalRef.current).auth,
+    []
+  );
+  const getPortalStorage = useCallback(
+    () => getPortalFirebaseRuntime(routePortalRef.current).storage,
+    []
+  );
+  const reportFirestoreError = useCallback(
+    (error: unknown, operationType: OperationType, path: string | null): never =>
+      handleFirestoreError(
+        error,
+        operationType,
+        path,
+        getPortalFirebaseRuntime(routePortalRef.current).auth
+      ),
+    []
+  );
 
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(isAutoTest);
@@ -858,12 +911,52 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
   const [sharedStores, setSharedStores] = useState<PayStoreDoc[]>([]);
   const [testHistoryClearedBeforeMs, setTestHistoryClearedBeforeMs] = useState<number>(0);
-  const [selectedStoreId, setSelectedStoreIdState] = useState<string | null>(() => {
-    try {
-      return window.localStorage.getItem(SELECTED_STORE_KEY);
-    } catch {
-      return null;
-    }
+  const [selectedStoreId, setSelectedStoreIdState] = useState<string | null>(null);
+  const [currentBrowserSessionId, setCurrentBrowserSessionId] = useState<string | null>(() =>
+    isAutoTest ? 'sess_autotest_current' : null
+  );
+  const [userSessions, setUserSessions] = useState<BrowserSessionDoc[]>(() => {
+    if (!isAutoTest) return [];
+    const testUid =
+      autoRole === 'staff'
+        ? 'staff_test_uid'
+        : account?.id || 'super_test_uid';
+    const testPortal: BrowserSessionPortal =
+      autoRole === 'staff' ||
+      (autoRole === 'superadmin' &&
+        typeof window !== 'undefined' &&
+        window.location.pathname.startsWith('/admin'))
+        ? 'admin'
+        : 'merchant';
+    const now = Date.now();
+    return [
+      {
+        id: 'sess_autotest_current',
+        accountId: testUid,
+        portal: testPortal,
+        deviceLabel: 'Chrome · Windows',
+        browser: 'Chrome',
+        os: 'Windows',
+        deviceFingerprint: 'autotest_fp_1',
+        status: 'active',
+        createdAtMs: now - 300_000,
+        lastActiveAtMs: now - 15_000,
+        revokedAtMs: null,
+      },
+      {
+        id: 'sess_autotest_other_browser',
+        accountId: testUid,
+        portal: testPortal,
+        deviceLabel: 'Chrome · Android',
+        browser: 'Chrome',
+        os: 'Android',
+        deviceFingerprint: 'autotest_fp_2',
+        status: 'active',
+        createdAtMs: now - 3_600_000,
+        lastActiveAtMs: now - 120_000,
+        revokedAtMs: null,
+      },
+    ];
   });
 
   const [ownedSessions, setOwnedSessions] = useState<PaySessionDoc[]>(() => {
@@ -1025,21 +1118,76 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearStaffBlockedReason = useCallback(() => setStaffBlockedReason(null), []);
 
-  const setSelectedStoreId = useCallback((storeId: string) => {
-    setSelectedStoreIdState(storeId);
-    try {
-      window.localStorage.setItem(SELECTED_STORE_KEY, storeId);
-    } catch {
-      // Ignore
-    }
+  const setRoutePortalScope = useCallback(
+    (nextPortal: FirebasePortalScope) => {
+      if (nextPortal === routePortalRef.current) return;
+      routePortalRef.current = nextPortal;
+      setRoutePortalState(nextPortal);
+      if (isAutoTest) return;
+      loginLoggedUidRef.current = null;
+      reattributedSmsIdsRef.current.clear();
+      setAuthReady(false);
+      setDataLoading(true);
+      setFbUser(null);
+      setPortalContext(null);
+      setAccount(null);
+      setCurrentStaff(null);
+      setUserSessions([]);
+      setCurrentBrowserSessionId(null);
+      setOwnedStores([]);
+      setSharedStores([]);
+      setOwnedSessions([]);
+      setSharedSessions([]);
+      setSubscriptionSessions([]);
+      setSmsList([]);
+      setDevices([]);
+      setPairingTokens([]);
+      setAccountActivities([]);
+      setNewDeviceLoginAlert(false);
+      setAllAccounts([]);
+      setAllStores([]);
+      clearPlatformPaymentSlices();
+      setAllDevices([]);
+      setActivityLog([]);
+      setSubscriptionPurchases([]);
+      setStaffRoles([]);
+      setStaffMembers([]);
+      setMerchantSupportNotes([]);
+      setAppReleases([]);
+      setAddons([]);
+      setCoupons([]);
+      setChangelog([]);
+    },
+    [isAutoTest, clearPlatformPaymentSlices]
+  );
+
+  useEffect(() => {
+    clearLegacySharedPortalStorage();
   }, []);
+
+  const activeAccountUidForStore = isAutoTest ? account?.id ?? null : fbUser?.uid ?? null;
+  useEffect(() => {
+    if (!activeAccountUidForStore) {
+      setSelectedStoreIdState(null);
+      return;
+    }
+    setSelectedStoreIdState(readTabSelectedStoreId(activeAccountUidForStore));
+  }, [activeAccountUidForStore]);
+
+  const setSelectedStoreId = useCallback(
+    (storeId: string) => {
+      setSelectedStoreIdState(storeId);
+      writeTabSelectedStoreId(fbUser?.uid ?? account?.id ?? null, storeId);
+    },
+    [fbUser?.uid, account?.id]
+  );
 
   // Public platform config listener (works even before portal sign-in so Steps 1-5 get live brand, support, landing & workerBaseUrl)
   useEffect(() => {
     if (isAutoTest) return;
     if (fbUser && portalContext) return; // Authenticated portal listener below takes over
     const unsub = onSnapshot(
-      doc(db, 'payPlatform', 'config'),
+      doc(activeDb, 'payPlatform', 'config'),
       (snap) => {
         if (snap.exists()) {
           const mapped = mapPlatformConfig(snap.data());
@@ -1054,7 +1202,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     );
     return unsub;
-  }, [isAutoTest, fbUser, portalContext]);
+  }, [isAutoTest, fbUser, portalContext, activeDb]);
 
   // Single unified source-of-truth listener for payPlans (NEVER tore down during auth/portal handoff)
   useEffect(() => {
@@ -1086,8 +1234,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const canReadArchivedPlans = Boolean(fbUser);
     const primaryQuery = canReadArchivedPlans
-      ? collection(db, 'payPlans')
-      : query(collection(db, 'payPlans'), where('archived', '==', false));
+      ? collection(activeDb, 'payPlans')
+      : query(collection(activeDb, 'payPlans'), where('archived', '==', false));
 
     const applySnapshotDocs = (docs: Array<{ id: string; data: () => Record<string, unknown> }>) => {
       if (cancelled) return;
@@ -1116,7 +1264,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       .catch(() => {
         // Fallback to visibleOnMarketing == true if unauthenticated archived==false query failed
         const fallbackQuery = query(
-          collection(db, 'payPlans'),
+          collection(activeDb, 'payPlans'),
           where('visibleOnMarketing', '==', true)
         );
         void getDocsFromServer(fallbackQuery)
@@ -1137,7 +1285,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       () => {
         if (cancelled) return;
         const fallbackQuery = query(
-          collection(db, 'payPlans'),
+          collection(activeDb, 'payPlans'),
           where('visibleOnMarketing', '==', true)
         );
         fallbackUnsub = onSnapshot(
@@ -1157,7 +1305,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsub();
       if (fallbackUnsub) fallbackUnsub();
     };
-  }, [isAutoTest, fbUser?.uid, plansReloadTick]);
+  }, [isAutoTest, fbUser?.uid, plansReloadTick, activeDb]);
 
   const [adminNotificationState, setAdminNotificationState] = useState<NotificationReadStateMap>({});
 
@@ -1203,7 +1351,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     if (isAutoTest) return;
     let settled = false;
-    const qPublished = query(collection(db, 'appReleases'), where('published', '==', true));
+    const qPublished = query(collection(activeDb, 'appReleases'), where('published', '==', true));
 
     // Immediate one-shot fetch so /download shows "শীঘ্রই আসছে" or live APK immediately without waiting for WebChannel stream handshake
     void getDocs(qPublished)
@@ -1248,11 +1396,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       window.clearTimeout(timer);
       unsub();
     };
-  }, [isAutoTest]);
+  }, [isAutoTest, activeDb]);
 
   useEffect(() => {
     if (isAutoTest) return;
-    const unsub = onAuthStateChanged(auth, (u) => {
+    const unsub = onAuthStateChanged(activeAuth, (u) => {
       // During Step 4 account creation or portal-entry verification, hold auth transition
       // so the buyer never skips Step 5 and a non-admin never enters /admin.
       if (
@@ -1264,10 +1412,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       if (u) {
-        const storedPortal = readStoredPortalContext(u.uid);
+        const storedPortal = readStoredPortalContext(u.uid, routePortal);
         setPortalContext(storedPortal);
       } else {
-        clearStoredPortalContext();
+        clearStoredPortalContext(routePortal);
+        clearTabBrowserSessionId(routePortal);
         setPortalContext(null);
       }
       setFbUser(u);
@@ -1278,6 +1427,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setDataLoading(false);
         setAccount(null);
         setCurrentStaff(null);
+        setUserSessions([]);
+        setCurrentBrowserSessionId(null);
         setOwnedStores([]);
         setSharedStores([]);
         setOwnedSessions([]);
@@ -1304,7 +1455,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     });
     return unsub;
-  }, [isAutoTest, clearPlatformPaymentSlices]);
+  }, [isAutoTest, activeAuth, routePortal, clearPlatformPaymentSlices]);
 
   // Bootstrap account or staff profile, run idempotent migrations, record login event, and attach listeners
   useEffect(() => {
@@ -1366,10 +1517,112 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const isBootstrappedSuperAdmin =
         isSuperAdminEmail(emailLower) && fbUser.emailVerified === true;
 
+      const attachUserSessionMonitor = async (
+        targetUid: string,
+        activePortal: PortalContext
+      ): Promise<boolean> => {
+        const devInfo = parseBrowserDeviceDetails();
+        const fp = (await sha256Hex(devInfo.fingerprintSeed)).slice(0, 32);
+        let sessionId = readTabBrowserSessionId(activePortal, targetUid);
+
+        if (sessionId) {
+          try {
+            const existingSnap = await getDoc(doc(activeDb, 'payUserSessions', sessionId));
+            if (cancelled) return false;
+            if (existingSnap.exists()) {
+              const mapped = mapBrowserSession(existingSnap.id, existingSnap.data());
+              if (mapped.accountId !== targetUid || mapped.portal !== activePortal) {
+                sessionId = null;
+              } else if (mapped.status === 'revoked') {
+                clearStoredPortalContext(activePortal);
+                clearTabBrowserSessionId(activePortal);
+                setPortalContext(null);
+                setCurrentBrowserSessionId(null);
+                await signOut(activeAuth).catch(() => {});
+                return false;
+              } else {
+                await updateDoc(doc(activeDb, 'payUserSessions', sessionId), {
+                  lastActiveAt: serverTimestamp(),
+                  deviceLabel: devInfo.deviceLabel.slice(0, 120),
+                  browser: devInfo.browser.slice(0, 48),
+                  os: devInfo.os.slice(0, 48),
+                }).catch(() => {});
+              }
+            } else {
+              sessionId = null;
+            }
+          } catch {
+            // Keep existing sessionId or fall back cleanly
+          }
+        }
+
+        if (!sessionId) {
+          const freshSessionId = generateDocId('websess');
+          try {
+            await setDoc(doc(activeDb, 'payUserSessions', freshSessionId), {
+              accountId: targetUid,
+              portal: activePortal,
+              deviceLabel: devInfo.deviceLabel.slice(0, 120),
+              browser: devInfo.browser.slice(0, 48),
+              os: devInfo.os.slice(0, 48),
+              deviceFingerprint: fp,
+              status: 'active',
+              revokedAt: null,
+              createdAt: serverTimestamp(),
+              lastActiveAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal if offline/rules reject; tab stays locally tracked
+          }
+          sessionId = freshSessionId;
+          writeTabBrowserSessionId(activePortal, targetUid, freshSessionId);
+        }
+
+        if (cancelled) return false;
+        setCurrentBrowserSessionId(sessionId);
+        const activeTabSessionId = sessionId;
+
+        const uUserSessions = onSnapshot(
+          query(collection(activeDb, 'payUserSessions'), where('accountId', '==', targetUid)),
+          (snap) => {
+            if (cancelled) return;
+            const mapped = snap.docs
+              .map((d) => mapBrowserSession(d.id, d.data()))
+              .sort((a, b) => b.lastActiveAtMs - a.lastActiveAtMs || b.createdAtMs - a.createdAtMs);
+            setUserSessions(mapped);
+            const selfSession = mapped.find((s) => s.id === activeTabSessionId);
+            if (selfSession && selfSession.status === 'revoked') {
+              clearStoredPortalContext(activePortal);
+              clearTabBrowserSessionId(activePortal);
+              setPortalContext(null);
+              setCurrentBrowserSessionId(null);
+              void signOut(activeAuth).catch(() => {});
+            }
+          },
+          () => {}
+        );
+
+        const uSelfAccountActivity = onSnapshot(
+          query(collection(activeDb, 'payActivity'), where('accountId', '==', targetUid)),
+          (snap) => {
+            if (cancelled) return;
+            setAccountActivities(
+              snap.docs
+                .map((d) => mapActivity(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            );
+          },
+          () => {}
+        );
+
+        unsubs.push(uUserSessions, uSelfAccountActivity);
+        return true;
+      };
+
       // 0. Check if this user is a Staff account (/staff/{uid}) ONLY when in Admin Portal
       if (isAdminSession && !isBootstrappedSuperAdmin) {
         try {
-          const staffRef = doc(db, 'staff', uid);
+          const staffRef = doc(activeDb, 'staff', uid);
           const staffSnap = await getDoc(staffRef);
           if (cancelled) return;
           if (staffSnap.exists()) {
@@ -1380,7 +1633,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               );
               setCurrentStaff(null);
               setDataLoading(false);
-              await signOut(auth).catch(() => {});
+              clearStoredPortalContext('admin');
+              clearTabBrowserSessionId('admin');
+              await signOut(activeAuth).catch(() => {});
+              return;
+            }
+
+            const sessionAllowed = await attachUserSessionMonitor(uid, 'admin');
+            if (!sessionAllowed || cancelled) {
+              setDataLoading(false);
               return;
             }
 
@@ -1402,8 +1663,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
               try {
                 const dev = getBrowserDeviceInfo();
+                const fp = (await sha256Hex(dev.fingerprintSeed)).slice(0, 32);
                 const loginActId = generateDocId('login');
-                await setDoc(doc(db, 'payActivity', loginActId), {
+                await setDoc(doc(activeDb, 'payActivity', loginActId), {
                   actorAccountId: uid,
                   actorEmail: emailLower,
                   actorName: staffDoc.name,
@@ -1416,6 +1678,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   targetId: uid,
                   detail: `স্টাফ লগইন: ${staffDoc.name} (${staffDoc.roleName})`,
                   note: dev.label,
+                  deviceInfo: dev.label,
+                  deviceFingerprint: fp,
                   createdAt: serverTimestamp(),
                 });
               } catch {
@@ -1424,7 +1688,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
 
             const uPlatform = onSnapshot(
-              doc(db, 'payPlatform', 'config'),
+              doc(activeDb, 'payPlatform', 'config'),
               (snap) => {
                 if (snap.exists()) {
                   const cfg = mapPlatformConfig(snap.data());
@@ -1440,7 +1704,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 if (!snap.exists()) {
                   setCurrentStaff(null);
                   setStaffBlockedReason('আপনার স্টাফ অ্যাকাউন্টের অ্যাক্সেস বাতিল করা হয়েছে।');
-                  void signOut(auth).catch(() => {});
+                  clearStoredPortalContext('admin');
+                  clearTabBrowserSessionId('admin');
+                  void signOut(activeAuth).catch(() => {});
                   return;
                 }
                 const updatedStaff = mapStaffMember(snap.id, snap.data());
@@ -1449,7 +1715,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   setStaffBlockedReason(
                     'আপনার স্টাফ অ্যাকাউন্টটি বন্ধ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
                   );
-                  void signOut(auth).catch(() => {});
+                  clearStoredPortalContext('admin');
+                  clearTabBrowserSessionId('admin');
+                  void signOut(activeAuth).catch(() => {});
                   return;
                 }
                 setCurrentStaff(updatedStaff);
@@ -1457,7 +1725,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               () => {}
             );
 
-            unsubs = [uPlatform, uStaffSelf];
+            unsubs.push(uPlatform, uStaffSelf);
             return;
           }
         } catch {
@@ -1467,8 +1735,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       setCurrentStaff(null);
 
+      // 0b. Track per-tab / per-browser session in payUserSessions
+      const sessionAllowed = await attachUserSessionMonitor(
+        uid,
+        isAdminSession ? 'admin' : 'merchant'
+      );
+      if (!sessionAllowed || cancelled) {
+        setDataLoading(false);
+        return;
+      }
+
       // 1. Ensure payAccounts/{uid} exists
-      const accountRef = doc(db, 'payAccounts', uid);
+      const accountRef = doc(activeDb, 'payAccounts', uid);
       let isSuperAdminFlag = isBootstrappedSuperAdmin;
       try {
         const accSnap = await getDoc(accountRef);
@@ -1478,7 +1756,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           let resolvedDailySessionCap = 200;
           if (!isBootstrappedSuperAdmin) {
             try {
-              const cfgSnap = await getDoc(doc(db, 'payPlatform', 'config'));
+              const cfgSnap = await getDoc(doc(activeDb, 'payPlatform', 'config'));
               if (cfgSnap.exists()) {
                 const cfg = mapPlatformConfig(cfgSnap.data());
                 resolvedTrialPlanId = cfg.trialPlanId ? cfg.trialPlanId : null;
@@ -1486,7 +1764,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 resolvedTrialPlanId = DEFAULT_PLATFORM_CONFIG.trialPlanId || null;
               }
               if (resolvedTrialPlanId) {
-                const tPlanSnap = await getDoc(doc(db, 'payPlans', resolvedTrialPlanId));
+                const tPlanSnap = await getDoc(doc(activeDb, 'payPlans', resolvedTrialPlanId));
                 if (tPlanSnap.exists()) {
                   const mappedTPlan = mapPlan(tPlanSnap.id, tPlanSnap.data());
                   if (!mappedTPlan.archived && mappedTPlan.dailySessionCap > 0) {
@@ -1522,7 +1800,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       } catch (err) {
         if (cancelled) return;
-        handleFirestoreError(err, OperationType.WRITE, `payAccounts/${uid}`);
+        handleFirestoreError(err, OperationType.WRITE, `payAccounts/${uid}`, activeAuth);
       }
 
       // 2. Background zero-PII payDirectory upsert (non-blocking so real-time listeners attach immediately)
@@ -1530,7 +1808,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         void (async () => {
           try {
             const dirHash = await hashEmailForDirectory(emailLower);
-            await setDoc(doc(db, 'payDirectory', dirHash), {
+            await setDoc(doc(activeDb, 'payDirectory', dirHash), {
               accountId: uid,
               displayName,
             });
@@ -1548,14 +1826,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const dev = getBrowserDeviceInfo();
             const fp = (await sha256Hex(dev.fingerprintSeed)).slice(0, 32);
             const priorSnap = await getDocs(
-              query(collection(db, 'payActivity'), where('accountId', '==', uid))
+              query(collection(activeDb, 'payActivity'), where('accountId', '==', uid))
             );
             const priorActs = priorSnap.docs.map((d) => mapActivity(d.id, d.data()));
             if (!cancelled && detectNewLoginDevice(fp, priorActs)) {
               setNewDeviceLoginAlert(true);
             }
             const loginActId = generateDocId('login');
-            await setDoc(doc(db, 'payActivity', loginActId), {
+            await setDoc(doc(activeDb, 'payActivity', loginActId), {
               actorAccountId: uid,
               actorEmail: emailLower,
               actorName: displayName,
@@ -1566,7 +1844,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               action: 'login',
               targetType: 'account',
               targetId: uid,
-              detail: sanitizeActivityText(`সাইন ইন: ${dev.label}`),
+              detail: sanitizeActivityText(
+                `সাইন ইন (${isAdminSession ? 'অ্যাডমিন পোর্টাল' : 'মার্চেন্ট পোর্টাল'}): ${dev.label}`
+              ),
               note: sanitizeActivityNote(dev.label, { action: 'login', targetType: 'account' }),
               ip: null,
               deviceInfo: dev.label,
@@ -1584,9 +1864,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try {
           // 4a. A1 legacy paySettings/main migration
           const [legacySnap, migratedStoreSnap, platformSnap] = await Promise.all([
-            getDoc(doc(db, 'paySettings', 'main')),
-            getDoc(doc(db, 'payStores', LEGACY_MIGRATED_STORE_ID)),
-            getDoc(doc(db, 'payPlatform', 'config')),
+            getDoc(doc(activeDb, 'paySettings', 'main')),
+            getDoc(doc(activeDb, 'payStores', LEGACY_MIGRATED_STORE_ID)),
+            getDoc(doc(activeDb, 'payPlatform', 'config')),
           ]);
           if (cancelled) return;
 
@@ -1605,7 +1885,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           if (migrationPlan.createStore) {
             const s = migrationPlan.createStore;
-            await setDoc(doc(db, 'payStores', s.id), {
+            await setDoc(doc(activeDb, 'payStores', s.id), {
               accountId: s.accountId,
               name: s.name,
               type: s.type,
@@ -1630,7 +1910,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           if (migrationPlan.upsertPlatformConfig) {
             await setDoc(
-              doc(db, 'payPlatform', 'config'),
+              doc(activeDb, 'payPlatform', 'config'),
               {
                 ...migrationPlan.upsertPlatformConfig,
                 trialPlanId: existingPlatform.trialPlanId || SEEDED_PLAN_IDS.standard,
@@ -1642,9 +1922,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           if (legacySettings || migratedStoreSnap.exists() || migrationPlan.createStore) {
             const [sessAllSnap, devAllSnap, smsAllSnap] = await Promise.all([
-              getDocs(collection(db, 'paySessions')),
-              getDocs(collection(db, 'payDevices')),
-              getDocs(collection(db, 'paySms')),
+              getDocs(collection(activeDb, 'paySessions')),
+              getDocs(collection(activeDb, 'payDevices')),
+              getDocs(collection(activeDb, 'paySms')),
             ]);
 
             const sessionPatches = planCollectionBackfill({
@@ -1678,15 +1958,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             });
 
             if (sessionPatches.length + devicePatches.length + smsPatches.length > 0) {
-              const batch = writeBatch(db);
+              const batch = writeBatch(activeDb);
               for (const p of sessionPatches.slice(0, 150)) {
-                batch.update(doc(db, 'paySessions', p.id), p.patch);
+                batch.update(doc(activeDb, 'paySessions', p.id), p.patch);
               }
               for (const p of devicePatches.slice(0, 150)) {
-                batch.update(doc(db, 'payDevices', p.id), p.patch);
+                batch.update(doc(activeDb, 'payDevices', p.id), p.patch);
               }
               for (const p of smsPatches.slice(0, 150)) {
-                batch.update(doc(db, 'paySms', p.id), p.patch);
+                batch.update(doc(activeDb, 'paySms', p.id), p.patch);
               }
               await batch.commit();
             }
@@ -1694,18 +1974,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           // 4b. A2 Idempotent Plan Seeding (3 plans ONCE if payPlans empty) + Account planId Migration
           const [plansSnap, accountsSnap, rolesSnap] = await Promise.all([
-            getDocs(collection(db, 'payPlans')),
-            getDocs(collection(db, 'payAccounts')),
-            getDocs(collection(db, 'roles')),
+            getDocs(collection(activeDb, 'payPlans')),
+            getDocs(collection(activeDb, 'payAccounts')),
+            getDocs(collection(activeDb, 'roles')),
           ]);
           if (cancelled) return;
 
           // Seed the two built-in starter roles ("মডারেটর" and "সাপোর্ট স্টাফ") if /roles is empty
           if (rolesSnap.empty) {
             const starterRoles = buildStarterStaffRoles();
-            const roleBatch = writeBatch(db);
+            const roleBatch = writeBatch(activeDb);
             for (const sr of starterRoles) {
-              roleBatch.set(doc(db, 'roles', sr.id), {
+              roleBatch.set(doc(activeDb, 'roles', sr.id), {
                 name: sr.name,
                 rules: sr.rules,
                 isStarter: true,
@@ -1731,9 +2011,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             a2Plan.accountPlanPatches.length > 0 ||
             a2Plan.defaultTrialPlanIdToSet
           ) {
-            const batch = writeBatch(db);
+            const batch = writeBatch(activeDb);
             for (const p of a2Plan.seedPlans) {
-              batch.set(doc(db, 'payPlans', p.id), {
+              batch.set(doc(activeDb, 'payPlans', p.id), {
                 name: p.name,
                 priceMonthly: p.priceMonthly ?? 0,
                 priceYearly: p.priceYearly ?? 0,
@@ -1751,14 +2031,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               });
             }
             for (const patch of a2Plan.accountPlanPatches.slice(0, 200)) {
-              batch.update(doc(db, 'payAccounts', patch.accountId), {
+              batch.update(doc(activeDb, 'payAccounts', patch.accountId), {
                 planId: patch.planId,
                 updatedAt: serverTimestamp(),
               });
             }
             if (a2Plan.defaultTrialPlanIdToSet || a2Plan.seedPlans.length > 0) {
               batch.set(
-                doc(db, 'payPlatform', 'config'),
+                doc(activeDb, 'payPlatform', 'config'),
                 {
                   workerBaseUrl: existingPlatform.workerBaseUrl || '',
                   migratedFromSettingsMain: existingPlatform.migratedFromSettingsMain,
@@ -1779,16 +2059,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       // 4c. Prompt 49: Idempotent Platform-Owned Subscription Store ('store_platform_subscription')
-      // Runs whenever the Super Admin account is authenticated so Firestore always has:
-      // 1) payStores/store_platform_subscription (accountId: 'platform', type: 'platform') with live settings migrated from store_b87236c9bb6d092a6b9c
-      // 2) payStores/store_b87236c9bb6d092a6b9c normalized to ordinary merchant store (type: 'customer')
-      // 3) payPlatform/config.subscriptionStoreId permanently set to 'store_platform_subscription'
       if (isSuperAdminFlag) {
         try {
           const [platformStoreSnap, legacyMerchantSubSnap, platformCfgSnap] = await Promise.all([
-            getDoc(doc(db, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID)),
-            getDoc(doc(db, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID)),
-            getDoc(doc(db, 'payPlatform', 'config')),
+            getDoc(doc(activeDb, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID)),
+            getDoc(doc(activeDb, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID)),
+            getDoc(doc(activeDb, 'payPlatform', 'config')),
           ]);
           if (!cancelled) {
             const legacyRaw = legacyMerchantSubSnap.exists() ? legacyMerchantSubSnap.data() : null;
@@ -1839,7 +2115,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 platformStorePayload.apiCredential = legacyRaw.apiCredential;
               }
               await setDoc(
-                doc(db, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID),
+                doc(activeDb, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID),
                 platformStorePayload
               );
             } else {
@@ -1848,7 +2124,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 existingData.accountId !== PLATFORM_STORE_ACCOUNT_ID ||
                 existingData.type !== 'platform'
               ) {
-                await updateDoc(doc(db, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID), {
+                await updateDoc(doc(activeDb, 'payStores', PLATFORM_SUBSCRIPTION_STORE_ID), {
                   accountId: PLATFORM_STORE_ACCOUNT_ID,
                   type: 'platform',
                   memberRoles: {},
@@ -1860,7 +2136,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
 
             if (legacyMerchantSubSnap.exists() && legacyRaw && legacyRaw.type !== 'customer') {
-              await updateDoc(doc(db, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID), {
+              await updateDoc(doc(activeDb, 'payStores', LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID), {
                 type: 'customer',
                 updatedAt: serverTimestamp(),
               });
@@ -1874,7 +2150,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 ? mapPlatformConfig(platformCfgSnap.data())
                 : DEFAULT_PLATFORM_CONFIG;
               await setDoc(
-                doc(db, 'payPlatform', 'config'),
+                doc(activeDb, 'payPlatform', 'config'),
                 {
                   workerBaseUrl: existingCfg.workerBaseUrl || '',
                   migratedFromSettingsMain: existingCfg.migratedFromSettingsMain,
@@ -1897,7 +2173,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       // 5. Attach real-time tenant-scoped listeners
       const uPlatform = onSnapshot(
-        doc(db, 'payPlatform', 'config'),
+        doc(activeDb, 'payPlatform', 'config'),
         (snap) => {
           if (snap.exists()) {
             const cfg = mapPlatformConfig(snap.data());
@@ -1916,13 +2192,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
           setDataLoading(false);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `payAccounts/${uid}`)
+        (err) => handleFirestoreError(err, OperationType.GET, `payAccounts/${uid}`, activeAuth)
       );
 
       const addonsQuery =
         isSuperAdminFlag && isAdminSession
-          ? collection(db, 'payAddons')
-          : query(collection(db, 'payAddons'), where('active', '==', true));
+          ? collection(activeDb, 'payAddons')
+          : query(collection(activeDb, 'payAddons'), where('active', '==', true));
       const uAddons = onSnapshot(
         addonsQuery,
         (snap) => {
@@ -1936,7 +2212,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       );
 
       const uChangelog = onSnapshot(
-        query(collection(db, 'payChangelog'), where('createdAt', '!=', null)),
+        query(collection(activeDb, 'payChangelog'), where('createdAt', '!=', null)),
         (snap) => {
           setChangelog(
             snap.docs
@@ -1947,11 +2223,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         () => {}
       );
 
-      unsubs = [uPlatform, uAccount, uAddons, uChangelog];
+      unsubs.push(uPlatform, uAccount, uAddons, uChangelog);
 
       if (!isAdminSession) {
         const uOwnedStores = onSnapshot(
-          query(collection(db, 'payStores'), where('accountId', '==', uid)),
+          query(collection(activeDb, 'payStores'), where('accountId', '==', uid)),
           (snap) => {
             setOwnedStores(
               filterMerchantVisibleStores(
@@ -1961,11 +2237,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               )
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores', activeAuth)
         );
 
         const uSharedStores = onSnapshot(
-          query(collection(db, 'payStores'), where('memberUids', 'array-contains', uid)),
+          query(collection(activeDb, 'payStores'), where('memberUids', 'array-contains', uid)),
           (snap) => {
             setSharedStores(
               filterMerchantVisibleStores(
@@ -1975,11 +2251,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               )
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(shared)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(shared)', activeAuth)
         );
 
         const uOwnedSessions = onSnapshot(
-          query(collection(db, 'paySessions'), where('accountId', '==', uid)),
+          query(collection(activeDb, 'paySessions'), where('accountId', '==', uid)),
           (snap) => {
             setOwnedSessions(
               snap.docs
@@ -1987,11 +2263,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions', activeAuth)
         );
 
         const uSharedSessions = onSnapshot(
-          query(collection(db, 'paySessions'), where('memberUids', 'array-contains', uid)),
+          query(collection(activeDb, 'paySessions'), where('memberUids', 'array-contains', uid)),
           (snap) => {
             setSharedSessions(
               snap.docs
@@ -1999,11 +2275,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(shared)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(shared)', activeAuth)
         );
 
         const uReceipts = onSnapshot(
-          query(collection(db, 'paySessions'), where('subscriptionRefAccountId', '==', uid)),
+          query(collection(activeDb, 'paySessions'), where('subscriptionRefAccountId', '==', uid)),
           (snap) => {
             setSubscriptionSessions(
               snap.docs
@@ -2015,7 +2291,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
 
         const uSms = onSnapshot(
-          query(collection(db, 'paySms'), where('accountId', '==', uid)),
+          query(collection(activeDb, 'paySms'), where('accountId', '==', uid)),
           (snap) => {
             setSmsList(
               snap.docs
@@ -2023,11 +2299,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'paySms')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySms', activeAuth)
         );
 
         const uDevices = onSnapshot(
-          query(collection(db, 'payDevices'), where('accountId', '==', uid)),
+          query(collection(activeDb, 'payDevices'), where('accountId', '==', uid)),
           (snap) => {
             setDevices(
               snap.docs
@@ -2035,27 +2311,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payDevices')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payDevices', activeAuth)
         );
 
         const uTokens = onSnapshot(
-          query(collection(db, 'pairingTokens'), where('accountId', '==', uid)),
+          query(collection(activeDb, 'pairingTokens'), where('accountId', '==', uid)),
           (snap) => {
             setPairingTokens(
               snap.docs
                 .map((d) => mapPairingToken(d.id, d.data()))
-                .sort((a, b) => b.createdAtMs - a.createdAtMs)
-            );
-          },
-          () => {}
-        );
-
-        const uAccountActivity = onSnapshot(
-          query(collection(db, 'payActivity'), where('accountId', '==', uid)),
-          (snap) => {
-            setAccountActivities(
-              snap.docs
-                .map((d) => mapActivity(d.id, d.data()))
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
@@ -2070,15 +2334,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           uReceipts,
           uSms,
           uDevices,
-          uTokens,
-          uAccountActivity
+          uTokens
         );
       }
 
       // 6. Super Admin platform-wide monitors (ONLY attached when entered via /admin)
       if (isSuperAdminFlag && isAdminSession) {
         const uAllAccounts = onSnapshot(
-          collection(db, 'payAccounts'),
+          collection(activeDb, 'payAccounts'),
           (snap) => {
             setAllAccounts(
               snap.docs
@@ -2086,11 +2349,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payAccounts(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payAccounts(admin)', activeAuth)
         );
 
         const uAllStores = onSnapshot(
-          collection(db, 'payStores'),
+          collection(activeDb, 'payStores'),
           (snap) => {
             const mapped = snap.docs
               .map((d) => mapStore(d.id, d.data()))
@@ -2102,12 +2365,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
             setAllStores(mapped);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(admin)', activeAuth)
         );
 
         // Strictly query-scoped to the platform store only — NEVER pulls other merchants' paySessions
         const uPlatformDirectSessions = onSnapshot(
-          query(collection(db, 'paySessions'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
+          query(collection(activeDb, 'paySessions'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
           (snap) => {
             setPlatformDirectSessions(
               snap.docs
@@ -2115,11 +2378,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(platform)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'paySessions(platform)', activeAuth)
         );
 
         const uPlatformSubTypeSessions = onSnapshot(
-          query(collection(db, 'paySessions'), where('subscriptionItemType', 'in', ['plan', 'addon'])),
+          query(collection(activeDb, 'paySessions'), where('subscriptionItemType', 'in', ['plan', 'addon'])),
           (snap) => {
             setPlatformSubscriptionTypeSessions(
               snap.docs
@@ -2132,7 +2395,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         // Strictly query-scoped to platform-store SMS only — NEVER pulls other merchants' paySms
         const uPlatformSmsByStore = onSnapshot(
-          query(collection(db, 'paySms'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
+          query(collection(activeDb, 'paySms'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
           (snap) => {
             setPlatformStoreSmsByStore(
               snap.docs
@@ -2144,7 +2407,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
 
         const uPlatformSmsByAccount = onSnapshot(
-          query(collection(db, 'paySms'), where('accountId', '==', PLATFORM_STORE_ACCOUNT_ID)),
+          query(collection(activeDb, 'paySms'), where('accountId', '==', PLATFORM_STORE_ACCOUNT_ID)),
           (snap) => {
             setPlatformStoreSmsByAccount(
               snap.docs
@@ -2156,7 +2419,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
 
         const uAllDevices = onSnapshot(
-          collection(db, 'payDevices'),
+          collection(activeDb, 'payDevices'),
           (snap) => {
             setAllDevices(
               snap.docs
@@ -2164,11 +2427,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payDevices(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payDevices(admin)', activeAuth)
         );
 
         const uActivity = onSnapshot(
-          collection(db, 'payActivity'),
+          collection(activeDb, 'payActivity'),
           (snap) => {
             const mapped = snap.docs
               .map((d) => mapActivity(d.id, d.data()))
@@ -2195,9 +2458,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (dirtyDocs.length > 0) {
               void (async () => {
                 try {
-                  const batch = writeBatch(db);
+                  const batch = writeBatch(activeDb);
                   for (const item of dirtyDocs.slice(0, 40)) {
-                    batch.update(doc(db, 'payActivity', item.id), {
+                    batch.update(doc(activeDb, 'payActivity', item.id), {
                       detail: item.detail,
                       note: item.note,
                     });
@@ -2209,11 +2472,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               })();
             }
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payActivity')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payActivity', activeAuth)
         );
 
         const uCoupons = onSnapshot(
-          collection(db, 'payCoupons'),
+          collection(activeDb, 'payCoupons'),
           (snap) => {
             setCoupons(
               snap.docs
@@ -2225,7 +2488,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
 
         const uPurchases = onSnapshot(
-          collection(db, 'paySubscriptionPurchases'),
+          collection(activeDb, 'paySubscriptionPurchases'),
           (snap) => {
             setSubscriptionPurchases(
               snap.docs
@@ -2237,7 +2500,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
 
         const uAppReleases = onSnapshot(
-          collection(db, 'appReleases'),
+          collection(activeDb, 'appReleases'),
           (snap) => {
             setAppReleases(
               snap.docs
@@ -2246,11 +2509,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             );
             setAppReleasesLoaded(true);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'appReleases(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'appReleases(admin)', activeAuth)
         );
 
         const uStaffRoles = onSnapshot(
-          collection(db, 'roles'),
+          collection(activeDb, 'roles'),
           (snap) => {
             setStaffRoles(
               snap.docs
@@ -2258,11 +2521,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => a.createdAtMs - b.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'roles(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'roles(admin)', activeAuth)
         );
 
         const uStaffMembers = onSnapshot(
-          collection(db, 'staff'),
+          collection(activeDb, 'staff'),
           (snap) => {
             setStaffMembers(
               snap.docs
@@ -2270,11 +2533,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 .sort((a, b) => b.createdAtMs - a.createdAtMs)
             );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'staff(admin)')
+          (err) => handleFirestoreError(err, OperationType.LIST, 'staff(admin)', activeAuth)
         );
 
         const uMerchantNotes = onSnapshot(
-          collection(db, 'merchantSupportNotes'),
+          collection(activeDb, 'merchantSupportNotes'),
           (snap) => {
             setMerchantSupportNotes(
               snap.docs
@@ -2310,7 +2573,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       cancelled = true;
       for (const u of unsubs) u();
     };
-  }, [isAutoTest, authReady, fbUser, portalContext, clearPlatformPaymentSlices]);
+  }, [isAutoTest, authReady, fbUser, portalContext, activeDb, activeAuth, clearPlatformPaymentSlices]);
 
   // Query-scoped listener for historical platform subscription sessions referenced by paySubscriptionPurchases
   // (e.g. pre-Prompt-49 subscription funnel sessions). Uses documentId() `in` chunks so NO non-subscription
@@ -2351,7 +2614,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const unsubs = chunks.map((chunk, idx) =>
       onSnapshot(
-        query(collection(db, 'paySessions'), where(documentId(), 'in', chunk)),
+        query(collection(activeDb, 'paySessions'), where(documentId(), 'in', chunk)),
         (snap) => {
           chunkResults.set(
             idx,
@@ -2366,7 +2629,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isAutoTest, authReady, fbUser, portalContext, subscriptionPurchases]);
+  }, [isAutoTest, authReady, fbUser, portalContext, subscriptionPurchases, activeDb]);
 
   // Dynamic permission-scoped listeners for active Staff Member (Admin Portal ONLY)
   useEffect(() => {
@@ -2388,7 +2651,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (rules.merchants.view || rules.reports.view || rules.notifications.view) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'payAccounts'),
+          collection(activeDb, 'payAccounts'),
           (snap) => {
             setAllAccounts(
               snap.docs
@@ -2412,7 +2675,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'payStores'),
+          collection(activeDb, 'payStores'),
           (snap) => {
             const mapped = snap.docs
               .map((d) => mapStore(d.id, d.data()))
@@ -2434,7 +2697,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (rules.notifications.view || rules.reports.view) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'payDevices'),
+          collection(activeDb, 'payDevices'),
           (snap) => {
             setAllDevices(
               snap.docs
@@ -2453,7 +2716,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Strictly query-scoped to platform store sessions & SMS only (never merchant sessions)
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'paySessions'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
+          query(collection(activeDb, 'paySessions'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
           (snap) => {
             setPlatformDirectSessions(
               snap.docs
@@ -2464,7 +2727,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           () => {}
         ),
         onSnapshot(
-          query(collection(db, 'paySessions'), where('subscriptionItemType', 'in', ['plan', 'addon'])),
+          query(collection(activeDb, 'paySessions'), where('subscriptionItemType', 'in', ['plan', 'addon'])),
           (snap) => {
             setPlatformSubscriptionTypeSessions(
               snap.docs
@@ -2475,7 +2738,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           () => {}
         ),
         onSnapshot(
-          query(collection(db, 'paySms'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
+          query(collection(activeDb, 'paySms'), where('storeId', '==', PLATFORM_SUBSCRIPTION_STORE_ID)),
           (snap) => {
             setPlatformStoreSmsByStore(
               snap.docs
@@ -2486,7 +2749,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           () => {}
         ),
         onSnapshot(
-          query(collection(db, 'paySms'), where('accountId', '==', PLATFORM_STORE_ACCOUNT_ID)),
+          query(collection(activeDb, 'paySms'), where('accountId', '==', PLATFORM_STORE_ACCOUNT_ID)),
           (snap) => {
             setPlatformStoreSmsByAccount(
               snap.docs
@@ -2497,7 +2760,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           () => {}
         ),
         onSnapshot(
-          collection(db, 'paySubscriptionPurchases'),
+          collection(activeDb, 'paySubscriptionPurchases'),
           (snap) => {
             setSubscriptionPurchases(
               snap.docs
@@ -2516,7 +2779,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (rules.staff.view || rules.reports.view) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'roles'),
+          collection(activeDb, 'roles'),
           (snap) => {
             setStaffRoles(
               snap.docs
@@ -2527,7 +2790,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           () => {}
         ),
         onSnapshot(
-          collection(db, 'staff'),
+          collection(activeDb, 'staff'),
           (snap) => {
             setStaffMembers(
               snap.docs
@@ -2546,7 +2809,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (rules.app_updates.view) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'appReleases'),
+          collection(activeDb, 'appReleases'),
           (snap) => {
             setAppReleases(
               snap.docs
@@ -2565,7 +2828,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (rules.merchant_notes.view) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'merchantSupportNotes'),
+          collection(activeDb, 'merchantSupportNotes'),
           (snap) => {
             setMerchantSupportNotes(
               snap.docs
@@ -2582,7 +2845,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'payActivity'),
+        collection(activeDb, 'payActivity'),
         (snap) => {
           setActivityLog(
             snap.docs
@@ -2604,6 +2867,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     portalContext,
     currentStaff,
     account?.isSuperAdmin,
+    activeDb,
     clearPlatformPaymentSlices,
   ]);
 
@@ -2612,7 +2876,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (isAutoTest || !fbUser || !account?.planId || account.isSuperAdmin) return;
     if (plans.some((p) => p.id === account.planId)) return;
     let cancelled = false;
-    void getDoc(doc(db, 'payPlans', account.planId))
+    void getDoc(doc(activeDb, 'payPlans', account.planId))
       .then((snap) => {
         if (cancelled || !snap.exists()) return;
         const fetched = mapPlan(snap.id, snap.data());
@@ -2622,7 +2886,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       cancelled = true;
     };
-  }, [isAutoTest, fbUser, account, plans]);
+  }, [isAutoTest, fbUser, account, plans, activeDb]);
 
   const canAdmin = useCallback(
     (area: StaffAreaKey, action: StaffActionKey): boolean =>
@@ -2764,16 +3028,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     void (async () => {
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(activeDb);
         for (const patch of planned.slice(0, 40)) {
-          batch.update(doc(db, 'paySms', patch.smsId), { storeId: patch.storeId });
+          batch.update(doc(activeDb, 'paySms', patch.smsId), { storeId: patch.storeId });
         }
         await batch.commit();
       } catch {
         // If offline or rules temporarily block backfill, in-memory attribution via storeSmsPartition still applies
       }
     })();
-  }, [isAutoTest, account?.id, fbUser?.uid, ownedStores, smsList, accountSessions]);
+  }, [isAutoTest, account?.id, fbUser?.uid, ownedStores, smsList, accountSessions, activeDb]);
 
   const activeUser = useMemo(() => {
     if (isAutoTest) {
@@ -2849,13 +3113,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return newestMs > account.lastChangelogReadAtMs;
   }, [account, changelog]);
 
-  // ─── Auth & Security Mutations ─────────────────────────────────────────
+  // ─── Auth & Security Mutations (strictly isolated per portal runtime) ───
   const verifyAdminPortalAuthorization = useCallback(async (signedInUser: User): Promise<void> => {
+    const adminDb = adminFirebaseRuntime.db;
+    const adminAuth = adminFirebaseRuntime.auth;
     const emailLower = (signedInUser.email || '').trim().toLowerCase();
     let authorized = isSuperAdminEmail(emailLower);
     if (!authorized) {
       try {
-        const accSnap = await getDoc(doc(db, 'payAccounts', signedInUser.uid));
+        const accSnap = await getDoc(doc(adminDb, 'payAccounts', signedInUser.uid));
         if (accSnap.exists() && Boolean(accSnap.data().isSuperAdmin)) {
           authorized = true;
         }
@@ -2865,13 +3131,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     if (!authorized) {
       try {
-        const staffSnap = await getDoc(doc(db, 'staff', signedInUser.uid));
+        const staffSnap = await getDoc(doc(adminDb, 'staff', signedInUser.uid));
         if (staffSnap.exists()) {
           const staffData = mapStaffMember(staffSnap.id, staffSnap.data());
           if (staffData.status === 'disabled') {
-            clearStoredPortalContext();
-            setPortalContext(null);
-            await signOut(auth).catch(() => {});
+            clearStoredPortalContext('admin');
+            clearTabBrowserSessionId('admin');
+            if (routePortalRef.current === 'admin') {
+              setPortalContext(null);
+            }
+            await signOut(adminAuth).catch(() => {});
             throw new Error(
               'আপনার স্টাফ অ্যাকাউন্টটি বর্তমানে বন্ধ আছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
             );
@@ -2886,25 +3155,33 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
     if (!authorized) {
-      clearStoredPortalContext();
-      setPortalContext(null);
-      await signOut(auth).catch(() => {});
+      clearStoredPortalContext('admin');
+      clearTabBrowserSessionId('admin');
+      if (routePortalRef.current === 'admin') {
+        setPortalContext(null);
+      }
+      await signOut(adminAuth).catch(() => {});
       throw new Error(ADMIN_NO_PERMISSION_ERROR_BN);
     }
   }, []);
 
   const verifyMerchantPortalAuthorization = useCallback(async (signedInUser: User): Promise<void> => {
+    const merchantDb = merchantFirebaseRuntime.db;
+    const merchantAuth = merchantFirebaseRuntime.auth;
     const emailLower = (signedInUser.email || '').trim().toLowerCase();
     if (isSuperAdminEmail(emailLower)) return;
     try {
       const [accSnap, staffSnap] = await Promise.all([
-        getDoc(doc(db, 'payAccounts', signedInUser.uid)),
-        getDoc(doc(db, 'staff', signedInUser.uid)),
+        getDoc(doc(merchantDb, 'payAccounts', signedInUser.uid)),
+        getDoc(doc(merchantDb, 'staff', signedInUser.uid)),
       ]);
       if (!accSnap.exists() && staffSnap.exists()) {
-        clearStoredPortalContext();
-        setPortalContext(null);
-        await signOut(auth).catch(() => {});
+        clearStoredPortalContext('merchant');
+        clearTabBrowserSessionId('merchant');
+        if (routePortalRef.current === 'merchant') {
+          setPortalContext(null);
+        }
+        await signOut(merchantAuth).catch(() => {});
         throw new Error(STAFF_USE_ADMIN_PORTAL_ERROR_BN);
       }
     } catch (err) {
@@ -2920,13 +3197,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (portal === 'admin') {
         adminPortalCheckingRef.current = true;
         try {
-          const cred = await signInWithPopup(auth, googleProvider);
+          const cred = await signInWithPopup(
+            adminFirebaseRuntime.auth,
+            createGoogleAuthProvider()
+          );
           await verifyAdminPortalAuthorization(cred.user);
           writeStoredPortalContext(cred.user.uid, 'admin');
-          setPortalContext('admin');
           adminPortalCheckingRef.current = false;
-          setFbUser(cred.user);
-          setAuthReady(true);
+          if (routePortalRef.current === 'admin') {
+            setPortalContext('admin');
+            setFbUser(cred.user);
+            setAuthReady(true);
+          }
         } catch (err) {
           adminPortalCheckingRef.current = false;
           const msg = err instanceof Error ? err.message : String(err);
@@ -2939,13 +3221,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       buyerPortalCheckingRef.current = true;
       try {
-        const cred = await signInWithPopup(auth, googleProvider);
+        const cred = await signInWithPopup(
+          merchantFirebaseRuntime.auth,
+          createGoogleAuthProvider()
+        );
         await verifyMerchantPortalAuthorization(cred.user);
         writeStoredPortalContext(cred.user.uid, 'merchant');
-        setPortalContext('merchant');
         buyerPortalCheckingRef.current = false;
-        setFbUser(cred.user);
-        setAuthReady(true);
+        if (routePortalRef.current === 'merchant') {
+          setPortalContext('merchant');
+          setFbUser(cred.user);
+          setAuthReady(true);
+        }
       } catch (err) {
         buyerPortalCheckingRef.current = false;
         const msg = err instanceof Error ? err.message : String(err);
@@ -2964,13 +3251,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (portal === 'admin') {
         adminPortalCheckingRef.current = true;
         try {
-          const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+          const cred = await signInWithEmailAndPassword(
+            adminFirebaseRuntime.auth,
+            email.trim(),
+            password
+          );
           await verifyAdminPortalAuthorization(cred.user);
           writeStoredPortalContext(cred.user.uid, 'admin');
-          setPortalContext('admin');
           adminPortalCheckingRef.current = false;
-          setFbUser(cred.user);
-          setAuthReady(true);
+          if (routePortalRef.current === 'admin') {
+            setPortalContext('admin');
+            setFbUser(cred.user);
+            setAuthReady(true);
+          }
         } catch (err) {
           adminPortalCheckingRef.current = false;
           throw err;
@@ -2979,13 +3272,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       buyerPortalCheckingRef.current = true;
       try {
-        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        const cred = await signInWithEmailAndPassword(
+          merchantFirebaseRuntime.auth,
+          email.trim(),
+          password
+        );
         await verifyMerchantPortalAuthorization(cred.user);
         writeStoredPortalContext(cred.user.uid, 'merchant');
-        setPortalContext('merchant');
         buyerPortalCheckingRef.current = false;
-        setFbUser(cred.user);
-        setAuthReady(true);
+        if (routePortalRef.current === 'merchant') {
+          setPortalContext('merchant');
+          setFbUser(cred.user);
+          setAuthReady(true);
+        }
       } catch (err) {
         buyerPortalCheckingRef.current = false;
         throw err;
@@ -2997,7 +3296,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const signUpWithEmail = useCallback(
     async (email: string, password: string, displayName: string) => {
       if (isAutoTest) return;
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const cred = await createUserWithEmailAndPassword(
+        merchantFirebaseRuntime.auth,
+        email.trim(),
+        password
+      );
       const cleanName = displayName.trim().slice(0, 80);
       if (cleanName) {
         await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
@@ -3008,11 +3311,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   /**
    * Step 4 Funnel Account Creation:
-   * - Paid path: creates Firebase Auth user, redeems single-use server-issued claimToken via Worker
-   *   (Worker atomically activates paid plan & burns token), then signs out immediately so the buyer
-   *   always completes Step 5 (/login) with their new email.
-   * - Trial path: verifies trialPlanId is configured, creates Firebase Auth user & trial payAccounts/{uid},
-   *   then signs out immediately so the buyer completes Step 5 (/login).
+   * - Paid path: creates Firebase Auth user on merchant runtime, redeems single-use server-issued claimToken via Worker
+   *   (Worker atomically activates paid plan & burns token), then signs out merchant runtime so buyer completes Step 5 (/login).
+   * - Trial path: creates Firebase Auth user & trial payAccounts/{uid} on merchant runtime, then signs out merchant runtime.
    */
   const signUpFunnelAccount = useCallback(
     async (input: {
@@ -3040,13 +3341,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         funnelSignupInProgressRef.current = true;
         try {
-          const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+          const cred = await createUserWithEmailAndPassword(
+            merchantFirebaseRuntime.auth,
+            cleanEmail,
+            input.password
+          );
           try {
             if (cleanName) {
               await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
             }
             const trialEnd = Timestamp.fromMillis(Date.now() + TRIAL_DURATION_MS);
-            await setDoc(doc(db, 'payAccounts', cred.user.uid), {
+            await setDoc(doc(merchantFirebaseRuntime.db, 'payAccounts', cred.user.uid), {
               email: cleanEmail,
               displayName: cleanName,
               isSuperAdmin: false,
@@ -3065,7 +3370,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               updatedAt: serverTimestamp(),
             });
             const dirHash = await hashEmailForDirectory(cleanEmail);
-            await setDoc(doc(db, 'payDirectory', dirHash), {
+            await setDoc(doc(merchantFirebaseRuntime.db, 'payDirectory', dirHash), {
               accountId: cred.user.uid,
               displayName: cleanName,
             }).catch(() => {});
@@ -3073,7 +3378,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             await cred.user.delete().catch(() => {});
             throw setupErr;
           } finally {
-            await signOut(auth).catch(() => {});
+            await signOut(merchantFirebaseRuntime.auth).catch(() => {});
           }
           return { email: cleanEmail, planName: trialPlan.name };
         } finally {
@@ -3095,7 +3400,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       funnelSignupInProgressRef.current = true;
       try {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+        const cred = await createUserWithEmailAndPassword(
+          merchantFirebaseRuntime.auth,
+          cleanEmail,
+          input.password
+        );
         try {
           if (cleanName) {
             await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
@@ -3107,7 +3416,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             displayName: cleanName,
           });
           const dirHash = await hashEmailForDirectory(cleanEmail);
-          await setDoc(doc(db, 'payDirectory', dirHash), {
+          await setDoc(doc(merchantFirebaseRuntime.db, 'payDirectory', dirHash), {
             accountId: cred.user.uid,
             displayName: cleanName,
           }).catch(() => {});
@@ -3118,7 +3427,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           throw claimErr;
         } finally {
           // NEVER auto-login after Step 4; buyer proceeds cleanly to Step 5 (/login)
-          await signOut(auth).catch(() => {});
+          await signOut(merchantFirebaseRuntime.auth).catch(() => {});
         }
       } finally {
         funnelSignupInProgressRef.current = false;
@@ -3145,41 +3454,181 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const cred = EmailAuthProvider.credential(fbUser.email, password);
         await reauthenticateWithCredential(fbUser, cred);
       } else {
-        await reauthenticateWithPopup(fbUser, googleProvider);
+        await reauthenticateWithPopup(fbUser, createGoogleAuthProvider());
       }
     },
     [isAutoTest, fbUser]
   );
 
   const signOutUser = useCallback(async () => {
-    clearStoredPortalContext();
+    const targetPortal = routePortalRef.current;
+    const targetDb = getDb();
+    const targetAuth = getPortalAuth();
+    const sessionIdToRevoke = currentBrowserSessionId;
+    clearStoredPortalContext(targetPortal);
+    clearTabBrowserSessionId(targetPortal);
     setPortalContext(null);
-    if (isAutoTest) return;
-    await signOut(auth);
-  }, [isAutoTest]);
+    setCurrentBrowserSessionId(null);
+    if (isAutoTest) {
+      if (sessionIdToRevoke) {
+        const now = Date.now();
+        setUserSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionIdToRevoke
+              ? { ...s, status: 'revoked', revokedAtMs: now, lastActiveAtMs: now }
+              : s
+          )
+        );
+      }
+      return;
+    }
+    if (sessionIdToRevoke && targetAuth.currentUser) {
+      try {
+        await updateDoc(doc(targetDb, 'payUserSessions', sessionIdToRevoke), {
+          status: 'revoked',
+          revokedAt: serverTimestamp(),
+          lastActiveAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+    await signOut(targetAuth);
+  }, [currentBrowserSessionId, getDb, getPortalAuth, isAutoTest]);
 
-  const signOutAllSessions = useCallback(async () => {
-    if (!account) return { localSignedOut: false, workerRevocationPending: true };
+  const revokeUserSession = useCallback(
+    async (sessionId: string) => {
+      const now = Date.now();
+      const isSelf = sessionId === currentBrowserSessionId;
+      if (isAutoTest) {
+        setUserSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? { ...s, status: 'revoked', revokedAtMs: now, lastActiveAtMs: now }
+              : s
+          )
+        );
+        if (isSelf) {
+          const targetPortal = routePortalRef.current;
+          clearStoredPortalContext(targetPortal);
+          clearTabBrowserSessionId(targetPortal);
+          setPortalContext(null);
+          setCurrentBrowserSessionId(null);
+        }
+        return;
+      }
+      const targetDb = getDb();
+      try {
+        await updateDoc(doc(targetDb, 'payUserSessions', sessionId), {
+          status: 'revoked',
+          revokedAt: serverTimestamp(),
+          lastActiveAt: serverTimestamp(),
+        });
+      } catch (err) {
+        reportFirestoreError(err, OperationType.UPDATE, `payUserSessions/${sessionId}`);
+      }
+      if (isSelf) {
+        const targetPortal = routePortalRef.current;
+        const targetAuth = getPortalAuth();
+        clearStoredPortalContext(targetPortal);
+        clearTabBrowserSessionId(targetPortal);
+        setPortalContext(null);
+        setCurrentBrowserSessionId(null);
+        await signOut(targetAuth).catch(() => {});
+      }
+    },
+    [currentBrowserSessionId, getDb, getPortalAuth, isAutoTest, reportFirestoreError]
+  );
+
+  const revokeOtherUserSessions = useCallback(async (): Promise<number> => {
+    const others = userSessions.filter(
+      (s) => s.status === 'active' && s.id !== currentBrowserSessionId
+    );
+    if (others.length === 0) return 0;
     const now = Date.now();
     if (isAutoTest) {
-      clearStoredPortalContext();
-      setPortalContext(null);
-      setAccount((prev) => (prev ? { ...prev, tokensRevokedAtMs: now } : prev));
-      return { localSignedOut: true, workerRevocationPending: true };
+      const otherIds = new Set(others.map((o) => o.id));
+      setUserSessions((prev) =>
+        prev.map((s) =>
+          otherIds.has(s.id)
+            ? { ...s, status: 'revoked', revokedAtMs: now, lastActiveAtMs: now }
+            : s
+        )
+      );
+      return others.length;
+    }
+    const targetDb = getDb();
+    const batch = writeBatch(targetDb);
+    for (const target of others.slice(0, 100)) {
+      batch.update(doc(targetDb, 'payUserSessions', target.id), {
+        status: 'revoked',
+        revokedAt: serverTimestamp(),
+        lastActiveAt: serverTimestamp(),
+      });
     }
     try {
-      await updateDoc(doc(db, 'payAccounts', account.id), {
-        tokensRevokedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // Proceed to local signOut even if timestamp write fails
+      await batch.commit();
+    } catch (err) {
+      reportFirestoreError(err, OperationType.UPDATE, 'payUserSessions(revoke_others)');
     }
-    clearStoredPortalContext();
+    return others.length;
+  }, [userSessions, currentBrowserSessionId, getDb, isAutoTest, reportFirestoreError]);
+
+  const signOutAllSessions = useCallback(async () => {
+    const targetPortal = routePortalRef.current;
+    const targetDb = getDb();
+    const targetAuth = getPortalAuth();
+    const uid = account?.id || currentStaff?.id || targetAuth.currentUser?.uid || null;
+    if (!uid) return { localSignedOut: false, workerRevocationPending: true };
+    const now = Date.now();
+    if (isAutoTest) {
+      clearStoredPortalContext(targetPortal);
+      clearTabBrowserSessionId(targetPortal);
+      setPortalContext(null);
+      setCurrentBrowserSessionId(null);
+      setUserSessions((prev) =>
+        prev.map((s) =>
+          s.status === 'active'
+            ? { ...s, status: 'revoked', revokedAtMs: now, lastActiveAtMs: now }
+            : s
+        )
+      );
+      setAccount((prev) => (prev ? { ...prev, tokensRevokedAtMs: now } : prev));
+      return { localSignedOut: true, workerRevocationPending: false };
+    }
+    const activeToRevoke = userSessions.filter((s) => s.status === 'active');
+    if (activeToRevoke.length > 0) {
+      try {
+        const batch = writeBatch(targetDb);
+        for (const s of activeToRevoke.slice(0, 100)) {
+          batch.update(doc(targetDb, 'payUserSessions', s.id), {
+            status: 'revoked',
+            revokedAt: serverTimestamp(),
+            lastActiveAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      } catch {
+        // Proceed even if partial batch fails
+      }
+    }
+    if (account) {
+      try {
+        await updateDoc(doc(targetDb, 'payAccounts', account.id), {
+          tokensRevokedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Proceed to local signOut even if timestamp write fails
+      }
+    }
+    clearStoredPortalContext(targetPortal);
+    clearTabBrowserSessionId(targetPortal);
     setPortalContext(null);
-    await signOut(auth);
-    return { localSignedOut: true, workerRevocationPending: true };
-  }, [account, isAutoTest]);
+    setCurrentBrowserSessionId(null);
+    await signOut(targetAuth);
+    return { localSignedOut: true, workerRevocationPending: false };
+  }, [account, currentStaff?.id, getDb, getPortalAuth, isAutoTest, userSessions]);
 
   const markChangelogRead = useCallback(async () => {
     if (!account) return;
@@ -3189,7 +3638,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
     try {
-      await updateDoc(doc(db, 'payAccounts', account.id), {
+      await updateDoc(doc(getDb(), 'payAccounts', account.id), {
         lastChangelogReadAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -3200,10 +3649,25 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // ─── Store Mutations ──────────────────────────────────────────────────
   const createStore = useCallback(
-    async (rawName: string): Promise<{ store: PayStoreDoc; rawStoreKey: string }> => {
+    async (
+      input: string | { name: string; logoDataUrl?: string; websiteUrl?: string }
+    ): Promise<{ store: PayStoreDoc; rawStoreKey: string }> => {
       if (!activeUser || !account || !effectivePlan) throw new Error('সাইন ইন করুন।');
+      const rawName = typeof input === 'string' ? input : input.name;
       const name = rawName.trim().slice(0, 80);
       if (!name) throw new Error('স্টোরের নাম লিখুন।');
+
+      const logoDataUrl = typeof input === 'string' ? '' : (input.logoDataUrl || '').trim();
+      if (logoDataUrl && !isValidLogoDataUrl(logoDataUrl)) {
+        throw new Error('আপলোড করা লোগো ফাইলটি সঠিক নয় বা আকার অনেক বড়।');
+      }
+      const websiteCheck = validateStoreWebsiteUrl(
+        typeof input === 'string' ? '' : input.websiteUrl
+      );
+      if (!websiteCheck.valid) {
+        throw new Error(websiteCheck.errorBn || 'সঠিক ওয়েবসাইট ঠিকানা লিখুন।');
+      }
+      const websiteUrl = websiteCheck.normalized;
 
       const check = canCreateStoreUnderPlan(account, effectivePlan, ownedStores.length, Date.now());
       if (!check.allowed) {
@@ -3237,6 +3701,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         webhookUpdatedAtMs: null,
         lastWebhook: null,
         logoUrl: '',
+        logoDataUrl,
+        websiteUrl,
         accentColor: DEFAULT_STORE_ACCENT,
         memberRoles: {},
         memberEmails: {},
@@ -3254,7 +3720,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await setDoc(doc(db, 'payStores', id), {
+        await setDoc(doc(getDb(), 'payStores', id), {
           accountId: account.id,
           name,
           type: storeType,
@@ -3272,6 +3738,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           webhookSecretSet: false,
           lastWebhook: null,
           logoUrl: '',
+          logoDataUrl,
+          websiteUrl,
           accentColor: DEFAULT_STORE_ACCENT,
           memberRoles: {},
           memberEmails: {},
@@ -3281,7 +3749,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         setSelectedStoreId(id);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `payStores/${id}`);
+        reportFirestoreError(err, OperationType.CREATE, `payStores/${id}`);
       }
 
       return { store: newStore, rawStoreKey: rawKey };
@@ -3336,7 +3804,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'payStores', storeId), {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
           paymentAccounts: cleanedAccounts,
           numbers: syncedNumbers,
           numberEnabled: nextEnabled,
@@ -3351,7 +3819,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -3378,6 +3846,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes: number;
         logoUrl: string;
         logoDataUrl?: string;
+        websiteUrl?: string;
         accentColor: string;
         webhookUrl?: string;
         webhookSecret?: string;
@@ -3426,6 +3895,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (logoDataUrl && !isValidLogoDataUrl(logoDataUrl)) {
         throw new Error('আপলোড করা লোগো ফাইলটি সঠিক নয় বা আকার অনেক বড়।');
       }
+      let websiteUrl = target.websiteUrl || '';
+      if (input.websiteUrl !== undefined) {
+        const websiteCheck = validateStoreWebsiteUrl(input.websiteUrl);
+        if (!websiteCheck.valid) {
+          throw new Error(websiteCheck.errorBn || 'সঠিক ওয়েবসাইট ঠিকানা লিখুন।');
+        }
+        websiteUrl = websiteCheck.normalized;
+      }
       const accentColor = isValidHexColor(input.accentColor)
         ? input.accentColor.trim()
         : DEFAULT_STORE_ACCENT;
@@ -3449,6 +3926,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes,
         logoUrl,
         logoDataUrl,
+        websiteUrl,
         accentColor,
         webhookUrl,
       };
@@ -3477,6 +3955,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 sessionMinutes,
                 logoUrl,
                 logoDataUrl,
+                websiteUrl,
                 accentColor,
                 webhookUrl,
                 webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
@@ -3500,12 +3979,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'payStores', storeId), {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
           ...patch,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -3651,7 +4130,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'payStores', storeId), {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
           name,
           nameEn,
           logoUrl,
@@ -3662,13 +4141,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
 
       // Log owner-side branding change in payActivity (non-blocking if rules reject)
       try {
         const entryId = `brand_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        await setDoc(doc(db, 'payActivity', entryId), {
+        await setDoc(doc(getDb(), 'payActivity', entryId), {
           actorAccountId: activeUser.uid,
           actorEmail: activeUser.email,
           accountId: activeUser.uid,
@@ -3768,12 +4247,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'payStores', storeId), {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
           ...patch,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -3823,14 +4302,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'payStores', storeId), {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
           storeKeyHash: keyHash,
           storeKeyLegacy: false,
           storeKeyCreatedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
       return rawKey;
     },
@@ -4127,12 +4606,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       try {
-        await updateDoc(doc(db, 'payStores', storeId), {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
           liveConfirmedManually: true,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [activeUser, account, isAutoTest]
@@ -4178,7 +4657,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const dirHash = await hashEmailForDirectory(emailLower);
-      const dirSnap = await getDoc(doc(db, 'payDirectory', dirHash));
+      const dirSnap = await getDoc(doc(getDb(), 'payDirectory', dirHash));
       if (!dirSnap.exists()) {
         throw new Error('এই ইমেইলে কোনো PayVerify BD অ্যাকাউন্ট পাওয়া যায়নি। প্রথমে তাদের সাইন আপ করতে বলুন।');
       }
@@ -4192,8 +4671,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const nextUids = Array.from(new Set([...target.memberUids, memberUid])).slice(0, 25);
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payStores', storeId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payStores', storeId), {
           memberRoles: nextRoles,
           memberEmails: nextEmails,
           memberUids: nextUids,
@@ -4202,12 +4681,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (target.accountId === account.id) {
           const ownStoreSessions = ownedSessions.filter((s) => s.storeId === storeId).slice(0, 200);
           for (const sess of ownStoreSessions) {
-            batch.update(doc(db, 'paySessions', sess.id), { memberUids: nextUids });
+            batch.update(doc(getDb(), 'paySessions', sess.id), { memberUids: nextUids });
           }
         }
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [activeUser, account, effectivePlan, accessibleStores, allStores, ownedSessions, isAutoTest]
@@ -4240,8 +4719,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payStores', storeId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payStores', storeId), {
           memberRoles: nextRoles,
           memberEmails: nextEmails,
           memberUids: nextUids,
@@ -4250,12 +4729,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (target.accountId === account.id) {
           const ownStoreSessions = ownedSessions.filter((s) => s.storeId === storeId).slice(0, 200);
           for (const sess of ownStoreSessions) {
-            batch.update(doc(db, 'paySessions', sess.id), { memberUids: nextUids });
+            batch.update(doc(getDb(), 'paySessions', sess.id), { memberUids: nextUids });
           }
         }
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [activeUser, account, accessibleStores, allStores, ownedSessions, isAutoTest]
@@ -4299,13 +4778,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payStores', storeId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payStores', storeId), {
           status: nextStatus,
           suspended: false,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           actorAccountId: account.id,
           actorEmail: account.email || '',
           actorName: account.displayName || null,
@@ -4323,7 +4802,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setAllStores((prev) => prev.map(applyLocal));
         setAccountActivities((prev) => [auditEntry, ...prev.filter((a) => a.id !== auditEntry.id)]);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [activeUser, account, ownedStores, isAutoTest]
@@ -4420,9 +4899,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'payStores', storeId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'payStores', storeId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           actorAccountId: account.id,
           actorEmail: account.email || '',
           actorName: account.displayName || null,
@@ -4443,7 +4922,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setSelectedStoreId(remainingOwned[0].id);
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.DELETE, `payStores/${storeId}`);
       }
     },
     [
@@ -4519,9 +4998,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       try {
-        await updateDoc(doc(db, 'paySessions', sessionId), { status: 'cancelled' });
+        await updateDoc(doc(getDb(), 'paySessions', sessionId), { status: 'cancelled' });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `paySessions/${sessionId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `paySessions/${sessionId}`);
       }
     },
     [activeUser, isAutoTest]
@@ -4546,14 +5025,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       try {
-        await updateDoc(doc(db, 'paySessions', sessionId), {
+        await updateDoc(doc(getDb(), 'paySessions', sessionId), {
           status: 'paid',
           paidAt: serverTimestamp(),
           manual: true,
           manualNote: trimmedNote,
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `paySessions/${sessionId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `paySessions/${sessionId}`);
       }
     },
     [activeUser, isAutoTest]
@@ -4609,8 +5088,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'paySessions', sessionId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'paySessions', sessionId), {
           status: 'paid',
           source: 'manual',
           manual: true,
@@ -4618,7 +5097,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           sender: sms.sender,
           paidAt: serverTimestamp(),
         });
-        batch.update(doc(db, 'paySms', sms.id), {
+        batch.update(doc(getDb(), 'paySms', sms.id), {
           matchResult: 'matched',
           matched: true,
           sessionId,
@@ -4626,7 +5105,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `paySms/${sms.id}`);
+        reportFirestoreError(err, OperationType.WRITE, `paySms/${sms.id}`);
       }
     },
     [activeUser, accountSessions, accessibleStores, allStores, isAutoTest]
@@ -4640,9 +5119,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       try {
-        await updateDoc(doc(db, 'paySms', smsId), { dismissed: true });
+        await updateDoc(doc(getDb(), 'paySms', smsId), { dismissed: true });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `paySms/${smsId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `paySms/${smsId}`);
       }
     },
     [activeUser, isAutoTest]
@@ -4780,7 +5259,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (!persistedByWorker) {
         try {
-          await setDoc(doc(db, 'paySessions', sessionId), {
+          await setDoc(doc(getDb(), 'paySessions', sessionId), {
             accountId: targetStore.accountId,
             storeId: targetStore.id,
             orderId,
@@ -4807,7 +5286,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             webhookFired: false,
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `paySessions/${sessionId}`);
+          reportFirestoreError(err, OperationType.CREATE, `paySessions/${sessionId}`);
         }
       }
 
@@ -4984,8 +5463,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (!handledByWorker) {
         try {
-          const batch = writeBatch(db);
-          batch.update(doc(db, 'paySessions', targetSession.id), {
+          const batch = writeBatch(getDb());
+          batch.update(doc(getDb(), 'paySessions', targetSession.id), {
             status: nextSession.status,
             trxId: nextSession.trxId,
             sender: nextSession.sender,
@@ -4997,7 +5476,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             receivedAmountPaisa: nextSession.receivedAmountPaisa ?? sampleSms.amountPaisa,
             webhookFired: false,
           });
-          batch.set(doc(db, 'paySms', smsDocId), {
+          batch.set(doc(getDb(), 'paySms', smsDocId), {
             accountId: targetSession.accountId,
             storeId: targetSession.storeId,
             ...(targetSession.number ? { receiverNumber: targetSession.number } : {}),
@@ -5016,7 +5495,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
           await batch.commit();
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `paySessions/${targetSession.id}`);
+          reportFirestoreError(err, OperationType.WRITE, `paySessions/${targetSession.id}`);
         }
       }
 
@@ -5066,7 +5545,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await setDoc(doc(db, 'pairingTokens', id), {
+        await setDoc(doc(getDb(), 'pairingTokens', id), {
           code,
           accountId: account.id,
           deviceName: cleanName,
@@ -5075,7 +5554,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `pairingTokens/${id}`);
+        reportFirestoreError(err, OperationType.CREATE, `pairingTokens/${id}`);
       }
 
       return { token, qrPayload };
@@ -5097,12 +5576,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'payDevices', deviceId), {
+        await updateDoc(doc(getDb(), 'payDevices', deviceId), {
           active: false,
           keyHash: rotatedHash,
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payDevices/${deviceId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payDevices/${deviceId}`);
       }
     },
     [activeUser, isAutoTest]
@@ -5117,7 +5596,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return coupons.find((c) => c.code === code) || null;
       }
       try {
-        const snap = await getDoc(doc(db, 'payCoupons', code));
+        const snap = await getDoc(doc(getDb(), 'payCoupons', code));
         if (!snap.exists()) return null;
         return mapCoupon(snap.id, snap.data());
       } catch {
@@ -5349,7 +5828,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         const configPayload: Record<string, unknown> = {
           updatedAt: serverTimestamp(),
         };
@@ -5379,8 +5858,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (input.chatWidget !== undefined) {
           configPayload.chatWidget = nextChatWidget;
         }
-        batch.set(doc(db, 'payPlatform', 'config'), configPayload, { merge: true });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payPlatform', 'config'), configPayload, { merge: true });
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'update_platform_config',
@@ -5392,7 +5871,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'payPlatform/config');
+        reportFirestoreError(err, OperationType.WRITE, 'payPlatform/config');
       }
     },
     [account, canAdmin, getAdminActorMeta, platformConfig, selectedStore, isAutoTest]
@@ -5540,12 +6019,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payAccounts', targetAccountId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payAccounts', targetAccountId), {
           ...patch,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: targetAccountId,
           type: 'admin_action',
@@ -5558,7 +6037,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payAccounts/${targetAccountId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payAccounts/${targetAccountId}`);
       }
     },
     [canAdmin, getAdminActorMeta, allAccounts, isAutoTest]
@@ -5600,9 +6079,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'payAccounts', targetAccountId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'payAccounts', targetAccountId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: targetAccountId,
           type: 'admin_action',
@@ -5615,7 +6094,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `payAccounts/${targetAccountId}`);
+        reportFirestoreError(err, OperationType.DELETE, `payAccounts/${targetAccountId}`);
       }
     },
     [canAdmin, getAdminActorMeta, allAccounts, isAutoTest]
@@ -5659,13 +6138,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payStores', storeId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payStores', storeId), {
           suspended,
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: store.accountId,
           type: 'admin_action',
@@ -5682,7 +6161,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSharedStores((prev) => prev.map(applyLocal));
         setActivityLog((prev) => [auditEntry, ...prev.filter((a) => a.id !== auditEntry.id)]);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [canAdmin, getAdminActorMeta, allStores, ownedStores, sharedStores, isAutoTest]
@@ -5793,11 +6272,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         try {
-          const batch = writeBatch(db);
+          const batch = writeBatch(getDb());
           if (cleanPlan.highlight) {
             for (const other of plans) {
               if (other.id !== id && other.highlight) {
-                batch.update(doc(db, 'payPlans', other.id), {
+                batch.update(doc(getDb(), 'payPlans', other.id), {
                   highlight: false,
                   updatedAt: serverTimestamp(),
                 });
@@ -5820,14 +6299,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             updatedAt: serverTimestamp(),
           };
           if (isEdit) {
-            batch.update(doc(db, 'payPlans', id), payload);
+            batch.update(doc(getDb(), 'payPlans', id), payload);
           } else {
-            batch.set(doc(db, 'payPlans', id), {
+            batch.set(doc(getDb(), 'payPlans', id), {
               ...payload,
               createdAt: serverTimestamp(),
             });
           }
-          batch.set(doc(db, 'payActivity', actId), {
+          batch.set(doc(getDb(), 'payActivity', actId), {
             ...actor,
             type: 'plan_change',
             action: isEdit ? 'update_plan' : 'create_plan',
@@ -5840,7 +6319,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           await batch.commit();
           applyLocalPlanSave();
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `payPlans/${id}`);
+          reportFirestoreError(err, OperationType.WRITE, `payPlans/${id}`);
         }
         return cleanPlan;
       };
@@ -5913,16 +6392,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payPlans', firstPlanId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payPlans', firstPlanId), {
           sortOrder: cleanFirstOrder,
           updatedAt: serverTimestamp(),
         });
-        batch.update(doc(db, 'payPlans', secondPlanId), {
+        batch.update(doc(getDb(), 'payPlans', secondPlanId), {
           sortOrder: cleanSecondOrder,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'plan_change',
           action: 'reorder_plan',
@@ -5935,7 +6414,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await batch.commit();
         applyLocal();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `payPlans/${firstPlanId}`);
+        reportFirestoreError(err, OperationType.WRITE, `payPlans/${firstPlanId}`);
       }
     },
     [canAdmin, getAdminActorMeta, plans, isAutoTest]
@@ -5987,13 +6466,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payPlans', planId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payPlans', planId), {
           archived,
           visibleOnMarketing: archived ? false : target.visibleOnMarketing,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'plan_change',
           action: archived ? 'archive_plan' : 'unarchive_plan',
@@ -6006,7 +6485,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await batch.commit();
         applyLocalArchive();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payPlans/${planId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payPlans/${planId}`);
       }
     },
     [canAdmin, getAdminActorMeta, plans, isAutoTest]
@@ -6044,9 +6523,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'payPlans', planId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'payPlans', planId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'plan_change',
           action: 'delete_plan',
@@ -6059,7 +6538,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await batch.commit();
         setPlans((prev) => prev.filter((p) => p.id !== planId));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `payPlans/${planId}`);
+        reportFirestoreError(err, OperationType.DELETE, `payPlans/${planId}`);
       }
     },
     [canAdmin, getAdminActorMeta, plans, isAutoTest]
@@ -6114,7 +6593,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         const payload = {
           name: cleanAddon.name,
           kind: cleanAddon.kind,
@@ -6125,11 +6604,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         };
         if (isEdit) {
-          batch.update(doc(db, 'payAddons', id), payload);
+          batch.update(doc(getDb(), 'payAddons', id), payload);
         } else {
-          batch.set(doc(db, 'payAddons', id), { ...payload, createdAt: serverTimestamp() });
+          batch.set(doc(getDb(), 'payAddons', id), { ...payload, createdAt: serverTimestamp() });
         }
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: isEdit ? 'update_addon' : 'create_addon',
@@ -6141,7 +6620,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `payAddons/${id}`);
+        reportFirestoreError(err, OperationType.WRITE, `payAddons/${id}`);
       }
       return cleanAddon;
     },
@@ -6201,7 +6680,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         const payload = {
           percentOff: cleanCoupon.percentOff,
           expiresAt:
@@ -6215,15 +6694,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         };
         if (isEdit) {
-          batch.update(doc(db, 'payCoupons', id), payload);
+          batch.update(doc(getDb(), 'payCoupons', id), payload);
         } else {
-          batch.set(doc(db, 'payCoupons', id), {
+          batch.set(doc(getDb(), 'payCoupons', id), {
             code: cleanCoupon.code,
             ...payload,
             createdAt: serverTimestamp(),
           });
         }
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: isEdit ? 'update_coupon' : 'create_coupon',
@@ -6235,7 +6714,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `payCoupons/${id}`);
+        reportFirestoreError(err, OperationType.WRITE, `payCoupons/${id}`);
       }
       return cleanCoupon;
     },
@@ -6272,12 +6751,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'payCoupons', couponId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payCoupons', couponId), {
           active,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: active ? 'enable_coupon' : 'disable_coupon',
@@ -6289,7 +6768,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `payCoupons/${couponId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `payCoupons/${couponId}`);
       }
     },
     [account, coupons, getAdminActorMeta, isAutoTest]
@@ -6324,9 +6803,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'payCoupons', couponId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'payCoupons', couponId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'delete_coupon',
@@ -6338,7 +6817,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `payCoupons/${couponId}`);
+        reportFirestoreError(err, OperationType.DELETE, `payCoupons/${couponId}`);
       }
     },
     [account, coupons, getAdminActorMeta, isAutoTest]
@@ -6385,14 +6864,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         if (isEdit) {
-          await updateDoc(doc(db, 'payChangelog', id), {
+          await updateDoc(doc(getDb(), 'payChangelog', id), {
             title,
             body,
             date,
             updatedAt: serverTimestamp(),
           });
         } else {
-          await setDoc(doc(db, 'payChangelog', id), {
+          await setDoc(doc(getDb(), 'payChangelog', id), {
             title,
             body,
             date,
@@ -6401,7 +6880,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `payChangelog/${id}`);
+        reportFirestoreError(err, OperationType.WRITE, `payChangelog/${id}`);
       }
       return entry;
     },
@@ -6418,9 +6897,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       try {
-        await deleteDoc(doc(db, 'payChangelog', entryId));
+        await deleteDoc(doc(getDb(), 'payChangelog', entryId));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `payChangelog/${entryId}`);
+        reportFirestoreError(err, OperationType.DELETE, `payChangelog/${entryId}`);
       }
     },
     [canAdmin, isAutoTest]
@@ -6525,11 +7004,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         if (published) {
           for (const other of appReleases) {
             if (other.id !== id && other.published) {
-              batch.update(doc(db, 'appReleases', other.id), {
+              batch.update(doc(getDb(), 'appReleases', other.id), {
                 published: false,
                 updatedAt: serverTimestamp(),
               });
@@ -6556,15 +7035,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
 
         if (isEdit) {
-          batch.update(doc(db, 'appReleases', id), payload);
+          batch.update(doc(getDb(), 'appReleases', id), payload);
         } else {
-          batch.set(doc(db, 'appReleases', id), {
+          batch.set(doc(getDb(), 'appReleases', id), {
             ...payload,
             createdAt: serverTimestamp(),
           });
         }
 
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: actAction,
@@ -6577,7 +7056,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `appReleases/${id}`);
+        reportFirestoreError(err, OperationType.WRITE, `appReleases/${id}`);
       }
 
       return savedRelease;
@@ -6636,23 +7115,23 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         if (publish) {
           for (const other of appReleases) {
             if (other.id !== releaseId && other.published) {
-              batch.update(doc(db, 'appReleases', other.id), {
+              batch.update(doc(getDb(), 'appReleases', other.id), {
                 published: false,
                 updatedAt: serverTimestamp(),
               });
             }
           }
         }
-        batch.update(doc(db, 'appReleases', releaseId), {
+        batch.update(doc(getDb(), 'appReleases', releaseId), {
           published: publish,
           publishedAt: publish ? serverTimestamp() : null,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: publish ? 'publish_app_release' : 'unpublish_app_release',
@@ -6664,7 +7143,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `appReleases/${releaseId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `appReleases/${releaseId}`);
       }
     },
     [canAdmin, getAdminActorMeta, appReleases, isAutoTest]
@@ -6702,15 +7181,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       if (target?.storagePath) {
         try {
-          await deleteObject(storageRef(storage, target.storagePath));
+          await deleteObject(storageRef(getPortalStorage(), target.storagePath));
         } catch {
           // Ignore if Storage object was already deleted or stored via local fallback
         }
       }
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'appReleases', releaseId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'appReleases', releaseId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'delete_app_release',
@@ -6722,7 +7201,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `appReleases/${releaseId}`);
+        reportFirestoreError(err, OperationType.DELETE, `appReleases/${releaseId}`);
       }
     },
     [canAdmin, getAdminActorMeta, appReleases, isAutoTest]
@@ -6748,7 +7227,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await updateDoc(doc(db, 'appReleases', releaseId), {
+        await updateDoc(doc(getDb(), 'appReleases', releaseId), {
           downloadCount: nextCount,
         });
       } catch {
@@ -6824,7 +7303,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         const patch: Record<string, unknown> = {
           status: nextStatus,
           trxId: nextTrxId,
@@ -6834,8 +7313,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (nextStatus === 'paid' && !target.paidAtMs) {
           patch.paidAt = serverTimestamp();
         }
-        batch.update(doc(db, 'paySessions', sessionId), patch);
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.update(doc(getDb(), 'paySessions', sessionId), patch);
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: target.accountId,
           type: 'admin_action',
@@ -6848,7 +7327,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `paySessions/${sessionId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `paySessions/${sessionId}`);
       }
     },
     [canAdmin, getAdminActorMeta, allSessions, isAutoTest]
@@ -6891,9 +7370,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'paySessions', sessionId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'paySessions', sessionId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: target?.accountId || PLATFORM_STORE_ACCOUNT_ID,
           type: 'admin_action',
@@ -6906,7 +7385,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `paySessions/${sessionId}`);
+        reportFirestoreError(err, OperationType.DELETE, `paySessions/${sessionId}`);
       }
     },
     [canAdmin, getAdminActorMeta, allSessions, isAutoTest]
@@ -6955,8 +7434,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'paySessions', sessionId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'paySessions', sessionId), {
           status: 'paid',
           manual: true,
           manualNote: note,
@@ -6964,12 +7443,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           sender: sms.sender,
           paidAt: serverTimestamp(),
         });
-        batch.update(doc(db, 'paySms', sms.id), {
+        batch.update(doc(getDb(), 'paySms', sms.id), {
           matchResult: 'matched',
           matched: true,
           sessionId,
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: target.accountId || PLATFORM_STORE_ACCOUNT_ID,
           type: 'admin_action',
@@ -6982,7 +7461,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `paySms/${sms.id}`);
+        reportFirestoreError(err, OperationType.WRITE, `paySms/${sms.id}`);
       }
     },
     [canAdmin, getAdminActorMeta, platformStoreSessions, isAutoTest]
@@ -7001,9 +7480,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       try {
-        await updateDoc(doc(db, 'paySms', smsId), { dismissed: true });
+        await updateDoc(doc(getDb(), 'paySms', smsId), { dismissed: true });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `paySms/${smsId}`);
+        reportFirestoreError(err, OperationType.UPDATE, `paySms/${smsId}`);
       }
     },
     [canAdmin, isAutoTest]
@@ -7075,7 +7554,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         const payload = {
           merchantAccountId: savedNote.merchantAccountId,
           merchantEmail: savedNote.merchantEmail,
@@ -7087,14 +7566,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         };
         if (isEdit) {
-          batch.update(doc(db, 'merchantSupportNotes', id), payload);
+          batch.update(doc(getDb(), 'merchantSupportNotes', id), payload);
         } else {
-          batch.set(doc(db, 'merchantSupportNotes', id), {
+          batch.set(doc(getDb(), 'merchantSupportNotes', id), {
             ...payload,
             createdAt: serverTimestamp(),
           });
         }
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: merchantAccountId,
           type: 'admin_action',
@@ -7107,7 +7586,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `merchantSupportNotes/${id}`);
+        reportFirestoreError(err, OperationType.WRITE, `merchantSupportNotes/${id}`);
       }
 
       return savedNote;
@@ -7146,9 +7625,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'merchantSupportNotes', noteId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'merchantSupportNotes', noteId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           accountId: target?.merchantAccountId || null,
           type: 'admin_action',
@@ -7161,7 +7640,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `merchantSupportNotes/${noteId}`);
+        reportFirestoreError(err, OperationType.DELETE, `merchantSupportNotes/${noteId}`);
       }
     },
     [canAdmin, getAdminActorMeta, merchantSupportNotes, isAutoTest]
@@ -7195,7 +7674,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        await setDoc(doc(db, 'payActivity', actId), {
+        await setDoc(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'export_report',
@@ -7274,13 +7753,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'staff', currentStaff.id), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'staff', currentStaff.id), {
           mustChangePassword: false,
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           actorAccountId: currentStaff.id,
           actorEmail: currentStaff.email,
           actorName: currentStaff.name,
@@ -7296,7 +7775,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `staff/${currentStaff.id}`);
+        reportFirestoreError(err, OperationType.UPDATE, `staff/${currentStaff.id}`);
       }
     },
     [currentStaff, fbUser, isAutoTest]
@@ -7386,7 +7865,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
+        const batch = writeBatch(getDb());
         const rolePayload = {
           name: savedRole.name,
           rules: savedRole.rules,
@@ -7394,9 +7873,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         };
         if (isEdit) {
-          batch.update(doc(db, 'roles', id), rolePayload);
+          batch.update(doc(getDb(), 'roles', id), rolePayload);
         } else {
-          batch.set(doc(db, 'roles', id), {
+          batch.set(doc(getDb(), 'roles', id), {
             ...rolePayload,
             createdAt: serverTimestamp(),
           });
@@ -7410,7 +7889,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               member.hasCustomOverride,
               member.overrideRules
             );
-            batch.update(doc(db, 'staff', member.id), {
+            batch.update(doc(getDb(), 'staff', member.id), {
               roleName: cleanName,
               effectiveRules: nextEffective,
               updatedAt: serverTimestamp(),
@@ -7418,7 +7897,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
 
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: isEdit ? 'update_staff_role' : 'create_staff_role',
@@ -7430,7 +7909,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `roles/${id}`);
+        reportFirestoreError(err, OperationType.WRITE, `roles/${id}`);
       }
 
       return savedRole;
@@ -7502,9 +7981,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'roles', roleId));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'roles', roleId));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'delete_staff_role',
@@ -7516,7 +7995,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `roles/${roleId}`);
+        reportFirestoreError(err, OperationType.DELETE, `roles/${roleId}`);
       }
     },
     [canAdmin, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
@@ -7665,8 +8144,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       // Note: Plain-text temporary password is NEVER stored in Firestore (Part G)
       try {
-        const batch = writeBatch(db);
-        batch.set(doc(db, 'staff', newStaffUid), {
+        const batch = writeBatch(getDb());
+        batch.set(doc(getDb(), 'staff', newStaffUid), {
           name: createdStaff.name,
           email: createdStaff.email,
           phone: createdStaff.phone,
@@ -7681,7 +8160,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'create_staff_account',
@@ -7693,7 +8172,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `staff/${newStaffUid}`);
+        reportFirestoreError(err, OperationType.CREATE, `staff/${newStaffUid}`);
       }
 
       return createdStaff;
@@ -7779,8 +8258,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'staff', staffUid), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'staff', staffUid), {
           name: cleanName,
           phone: cleanPhone,
           roleId: role.id,
@@ -7790,7 +8269,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           effectiveRules,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'update_staff_member',
@@ -7802,7 +8281,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
+        reportFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
     [canAdmin, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
@@ -7845,12 +8324,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'staff', staffUid), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'staff', staffUid), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'payActivity', actId), {
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: nextStatus === 'active' ? 'activate_staff' : 'disable_staff',
@@ -7862,7 +8341,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
+        reportFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
     [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
@@ -7898,9 +8377,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
-      await sendPasswordResetEmail(auth, target.email);
+      await sendPasswordResetEmail(getPortalAuth(), target.email);
       try {
-        await setDoc(doc(db, 'payActivity', actId), {
+        await setDoc(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'reset_staff_password_email',
@@ -7949,9 +8428,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'staff', staffUid));
-        batch.set(doc(db, 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.delete(doc(getDb(), 'staff', staffUid));
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'remove_staff_member',
@@ -7963,7 +8442,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `staff/${staffUid}`);
+        reportFirestoreError(err, OperationType.DELETE, `staff/${staffUid}`);
       }
     },
     [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
@@ -8017,6 +8496,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       account,
       currentStaff,
       portalContext,
+      routePortal,
+      setRoutePortalScope,
       isAdminPortalUser,
       staffBlockedReason,
       clearStaffBlockedReason,
@@ -8050,6 +8531,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pairingTokens,
       accountActivities,
       loginHistory,
+      userSessions,
+      currentBrowserSessionId,
       deviceRejectedAlerts,
       newDeviceLoginAlert,
       dismissNewDeviceLoginAlert,
@@ -8078,6 +8561,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       signUpFunnelAccount,
       reauthenticateUser,
       signOutUser,
+      revokeUserSession,
+      revokeOtherUserSessions,
       signOutAllSessions,
       markChangelogRead,
       completeStaffFirstLoginPasswordChange,
@@ -8155,6 +8640,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       account,
       currentStaff,
       portalContext,
+      routePortal,
+      setRoutePortalScope,
       isAdminPortalUser,
       staffBlockedReason,
       clearStaffBlockedReason,
@@ -8187,6 +8674,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pairingTokens,
       accountActivities,
       loginHistory,
+      userSessions,
+      currentBrowserSessionId,
       deviceRejectedAlerts,
       newDeviceLoginAlert,
       dismissNewDeviceLoginAlert,
@@ -8215,6 +8704,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       signUpFunnelAccount,
       reauthenticateUser,
       signOutUser,
+      revokeUserSession,
+      revokeOtherUserSessions,
       signOutAllSessions,
       markChangelogRead,
       completeStaffFirstLoginPasswordChange,

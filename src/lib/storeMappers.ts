@@ -6,6 +6,7 @@ import {
   isValidLogoDataUrl,
   normalizePaymentAccounts,
   syncLegacyNumbersFromAccounts,
+  validateStoreWebsiteUrl,
 } from './checkoutFlow';
 import { cloneDefaultLandingConfig, normalizeLandingConfig } from './landingConfig';
 import { normalizeStaffRuleMatrix } from './staffRoles';
@@ -22,6 +23,7 @@ import {
   TRIAL_DURATION_MS,
   type AccountActivationSource,
   type AddonKind,
+  type BrowserSessionDoc,
   type LastWebhookInfo,
   type MerchantSupportNoteDoc,
   type OwnedAddonEntry,
@@ -407,6 +409,7 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
         : null,
     logoUrl: String(d.logoUrl || ''),
     logoDataUrl: isValidLogoDataUrl(rawLogoDataUrl) ? rawLogoDataUrl : '',
+    websiteUrl: validateStoreWebsiteUrl(typeof d.websiteUrl === 'string' ? d.websiteUrl : '').normalized,
     accentColor:
       typeof d.accentColor === 'string' && isValidHexColor(d.accentColor)
         ? d.accentColor
@@ -525,6 +528,7 @@ export function buildPlatformSubscriptionStoreSeed(
     lastWebhook: mappedLegacy?.lastWebhook || null,
     logoUrl: mappedLegacy?.logoUrl || '',
     logoDataUrl: mappedLegacy?.logoDataUrl || '',
+    websiteUrl: mappedLegacy?.websiteUrl || '',
     accentColor: mappedLegacy?.accentColor || DEFAULT_STORE_ACCENT,
     memberRoles: {},
     memberEmails: {},
@@ -777,6 +781,23 @@ export function mapMerchantSupportNote(id: string, d: DocumentData): MerchantSup
     authorRoleName: String(d.authorRoleName || '').trim(),
     createdAtMs: parseTimestampMs(d.createdAt) ?? Date.now(),
     updatedAtMs: parseTimestampMs(d.updatedAt),
+  };
+}
+
+export function mapBrowserSession(id: string, d: DocumentData): BrowserSessionDoc {
+  const createdAtMs = parseTimestampMs(d.createdAt) ?? Date.now();
+  return {
+    id,
+    accountId: String(d.accountId || '').trim(),
+    portal: d.portal === 'admin' ? 'admin' : 'merchant',
+    deviceLabel: String(d.deviceLabel || 'ব্রাউজার · ডিভাইস').trim(),
+    browser: String(d.browser || 'ব্রাউজার').trim(),
+    os: String(d.os || 'ডিভাইস').trim(),
+    deviceFingerprint: String(d.deviceFingerprint || '').trim(),
+    status: d.status === 'revoked' ? 'revoked' : 'active',
+    createdAtMs,
+    lastActiveAtMs: parseTimestampMs(d.lastActiveAt) ?? createdAtMs,
+    revokedAtMs: parseTimestampMs(d.revokedAt),
   };
 }
 

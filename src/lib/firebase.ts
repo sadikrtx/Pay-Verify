@@ -1,20 +1,93 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
-  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
+  initializeAuth,
   setPersistence,
+  type Auth,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => undefined);
-export const storage = getStorage(app);
-export const googleProvider = new GoogleAuthProvider();
+export type FirebasePortalScope = 'merchant' | 'admin';
+
+export const MERCHANT_FIREBASE_APP_NAME = 'payverify-merchant';
+export const ADMIN_FIREBASE_APP_NAME = 'payverify-admin';
+
+export interface PortalFirebaseRuntime {
+  portal: FirebasePortalScope;
+  appName: string;
+  persistenceKey: string;
+  app: FirebaseApp;
+  auth: Auth;
+  db: Firestore;
+  storage: FirebaseStorage;
+}
+
+function getOrCreateNamedApp(appName: string): FirebaseApp {
+  const existing = getApps().find((candidate) => candidate.name === appName);
+  if (existing) return existing;
+  return initializeApp(firebaseConfig, appName);
+}
+
+function initSessionScopedAuth(app: FirebaseApp): Auth {
+  try {
+    return initializeAuth(app, {
+      persistence: browserSessionPersistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    // Already initialized (e.g. module re-evaluation) — enforce sessionStorage persistence
+    const existingAuth = getAuth(app);
+    void setPersistence(existingAuth, browserSessionPersistence).catch(() => undefined);
+    return existingAuth;
+  }
+}
+
+function createPortalRuntime(
+  portal: FirebasePortalScope,
+  appName: string
+): PortalFirebaseRuntime {
+  const app = getOrCreateNamedApp(appName);
+  const authInstance = initSessionScopedAuth(app);
+  const dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  const storageInstance = getStorage(app);
+  return {
+    portal,
+    appName,
+    persistenceKey: `firebase:authUser:${firebaseConfig.apiKey}:${appName}`,
+    app,
+    auth: authInstance,
+    db: dbInstance,
+    storage: storageInstance,
+  };
+}
+
+// Completely separate Firebase App + Auth + Firestore + Storage instances per portal.
+// Both use browserSessionPersistence (window.sessionStorage) with distinct persistence keys so:
+// 1. Merchant (/login) and Super Admin (/admin) NEVER share auth state or log each other out (even same Gmail).
+// 2. Two tabs of the same browser NEVER overwrite each other's auth state.
+export const merchantFirebaseRuntime = createPortalRuntime('merchant', MERCHANT_FIREBASE_APP_NAME);
+export const adminFirebaseRuntime = createPortalRuntime('admin', ADMIN_FIREBASE_APP_NAME);
+
+export function getPortalFirebaseRuntime(portal: FirebasePortalScope): PortalFirebaseRuntime {
+  return portal === 'admin' ? adminFirebaseRuntime : merchantFirebaseRuntime;
+}
+
+export function createGoogleAuthProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
+
+// Default exports for public read-only helpers (e.g. hosted payment page config)
+export const db = merchantFirebaseRuntime.db;
+export const auth = merchantFirebaseRuntime.auth;
+export const storage = merchantFirebaseRuntime.storage;
+export const googleProvider = createGoogleAuthProvider();
 export const firebaseProjectConfig = firebaseConfig;
 
 export enum OperationType {
@@ -43,21 +116,33 @@ export interface FirestoreErrorInfo {
   };
 }
 
+function resolveDefaultAuthForError(): Auth {
+  if (typeof window !== 'undefined') {
+    const clean = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (clean === '/admin' || clean.startsWith('/admin/')) {
+      return adminFirebaseRuntime.auth;
+    }
+  }
+  return merchantFirebaseRuntime.auth;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  path: string | null,
+  authInstance?: Auth
 ): never {
+  const activeAuth = authInstance ?? resolveDefaultAuthForError();
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: activeAuth.currentUser?.uid,
+      email: activeAuth.currentUser?.email,
+      emailVerified: activeAuth.currentUser?.emailVerified,
+      isAnonymous: activeAuth.currentUser?.isAnonymous,
+      tenantId: activeAuth.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        activeAuth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -71,7 +156,7 @@ export function handleFirestoreError(
 
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(merchantFirebaseRuntime.db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');

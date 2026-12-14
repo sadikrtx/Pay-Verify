@@ -8,7 +8,9 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  ExternalLink,
   FlaskConical,
+  Globe,
   Loader2,
   Lock,
   RefreshCw,
@@ -34,6 +36,7 @@ import {
   formatAccountTypeLabel,
   formatBanglaTaka,
   formatCopyableAmount,
+  formatStoreWebsiteDisplay,
   mapFailureReasonBn,
   normalizePaymentActionType,
   parseCustomInstructionLines,
@@ -41,12 +44,14 @@ import {
   resolveSessionCheckoutOptions,
   toBanglaDigits,
   validateSenderPhone,
+  validateStoreWebsiteUrl,
   validateTrxId,
   type CheckoutMethodOption,
   type MerchantReturnStatus,
 } from '../lib/checkoutFlow';
 import type { WalletMethod, WorkerSessionStatusResponse } from '../types/payment';
 import { STORE_CLOSED_HOSTED_PAGE_MSG_BN } from '../lib/storeSuspension';
+import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { PaymentLogo } from './PaymentLogo';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 
@@ -55,6 +60,7 @@ export interface PreviewCheckoutConfig {
   storeNameEn?: string;
   logoUrl?: string;
   logoDataUrl?: string;
+  websiteUrl?: string;
   orderId?: string;
   payablePaisa?: number;
   sessionMinutes?: number;
@@ -238,6 +244,16 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   // Derived merchant & session view model (strictly from previewConfig OR sessionData)
   const storeName = previewConfig ? previewConfig.storeName : sessionData?.storeName || '';
+  const storeNameEn = previewConfig ? previewConfig.storeNameEn || '' : sessionData?.storeNameEn || '';
+  const logoUrl = previewConfig ? previewConfig.logoUrl || '' : sessionData?.logoUrl || '';
+  const logoDataUrl = previewConfig ? previewConfig.logoDataUrl || '' : sessionData?.logoDataUrl || '';
+  const storeWebsiteCheck = validateStoreWebsiteUrl(
+    previewConfig ? previewConfig.websiteUrl : sessionData?.websiteUrl
+  );
+  const storeWebsiteUrl = storeWebsiteCheck.valid ? storeWebsiteCheck.normalized : '';
+  const storeWebsiteDisplay = storeWebsiteUrl
+    ? formatStoreWebsiteDisplay(storeWebsiteUrl) || storeWebsiteUrl
+    : '';
   const orderId = previewConfig
     ? previewConfig.orderId || 'TEST-ORD-1024'
     : sessionData?.orderId || sessionId;
@@ -519,9 +535,16 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
         </div>
         <div className="w-full max-w-[460px] bg-white rounded-2xl border border-[#E6DEC8] shadow-xs p-7 sm:p-8 text-center space-y-4">
           {storeName && (
-            <p className="text-xs font-semibold text-[#556B68]">
-              {storeName}
-            </p>
+            <div className="flex items-center justify-center gap-2.5">
+              <StoreBrandAvatar
+                name={storeName}
+                nameEn={storeNameEn}
+                logoUrl={logoUrl}
+                logoDataUrl={logoDataUrl}
+                size="sm"
+              />
+              <p className="text-sm font-semibold text-[#556B68]">{storeName}</p>
+            </div>
           )}
           <h1
             className="text-lg font-bold text-[#142523]"
@@ -718,16 +741,42 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
             </div>
           )}
 
-          {/* SESSION HEADER CARD — Strictly: store name small at top, amount 28px semibold + locked chip, slim Marigold progress bar + time right, 12px muted monospace orderId */}
+          {/* SESSION HEADER CARD — Merchant avatar + name + optional website, amount + locked chip, slim Marigold progress bar + time right, 12px muted monospace orderId */}
           <header
             className="bg-white rounded-2xl border border-[#E8DEC8] shadow-xs p-5 space-y-3"
             data-testid="checkout-session-header-card"
           >
-            <div
-              className="text-xs font-medium text-[#556B68] truncate"
-              data-testid="checkout-merchant-name"
-            >
-              {storeName}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <StoreBrandAvatar
+                name={storeName}
+                nameEn={storeNameEn}
+                logoUrl={logoUrl}
+                logoDataUrl={logoDataUrl}
+                size="sm"
+                testId="checkout-merchant-avatar"
+              />
+              <div className="min-w-0 flex-1">
+                <div
+                  className="text-sm font-semibold text-[#142523] truncate"
+                  data-testid="checkout-merchant-name"
+                >
+                  {storeName}
+                </div>
+                {storeWebsiteUrl && (
+                  <a
+                    href={storeWebsiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="checkout-merchant-website"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E] hover:underline max-w-full"
+                    title={storeWebsiteUrl}
+                  >
+                    <Globe className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{storeWebsiteDisplay}</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                  </a>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">

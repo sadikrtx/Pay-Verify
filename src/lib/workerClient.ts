@@ -12,6 +12,7 @@ import {
   isValidLogoDataUrl,
   normalizePaymentActionType,
   sanitizeCustomInstruction,
+  validateStoreWebsiteUrl,
 } from './checkoutFlow';
 import { isSafeHttpUrl } from './crypto';
 import { parseTimestampMs } from './money';
@@ -247,6 +248,14 @@ export async function fetchSessionStatus(
     : null;
   const rawBuyerEmail = typeof data.buyerEmail === 'string' ? data.buyerEmail.trim().toLowerCase() : '';
 
+  const rawWebsiteCandidate =
+    typeof data.websiteUrl === 'string'
+      ? data.websiteUrl
+      : typeof data.storeWebsiteUrl === 'string'
+        ? data.storeWebsiteUrl
+        : '';
+  const validatedWebsite = validateStoreWebsiteUrl(rawWebsiteCandidate);
+
   return {
     status: String(data.status || 'waiting') as WorkerSessionStatusResponse['status'],
     method: parsedMethod,
@@ -263,6 +272,7 @@ export async function fetchSessionStatus(
     logoUrl:
       typeof data.logoUrl === 'string' ? (sanitizeRedirectUrl(data.logoUrl) ?? undefined) : undefined,
     logoDataUrl: rawLogoDataUrl && isValidLogoDataUrl(rawLogoDataUrl) ? rawLogoDataUrl : undefined,
+    websiteUrl: validatedWebsite.valid && validatedWebsite.normalized ? validatedWebsite.normalized : undefined,
     accentColor: typeof data.accentColor === 'string' ? data.accentColor : undefined,
     orderId: typeof data.orderId === 'string' ? data.orderId : undefined,
     amountPaisa: typeof data.amountPaisa === 'number' ? Math.trunc(data.amountPaisa) : undefined,

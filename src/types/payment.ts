@@ -308,6 +308,7 @@ export interface PayStoreDoc {
   lastWebhook: LastWebhookInfo | null;
   logoUrl: string;
   logoDataUrl?: string;
+  websiteUrl?: string;
   accentColor: string;
   memberRoles: Record<string, StoreMemberRole>;
   memberEmails: Record<string, string>;
@@ -536,6 +537,23 @@ export interface PayDeviceDoc {
   active: boolean;
 }
 
+export type BrowserSessionPortal = 'merchant' | 'admin';
+export type BrowserSessionStatus = 'active' | 'revoked';
+
+export interface BrowserSessionDoc {
+  id: string;
+  accountId: string;
+  portal: BrowserSessionPortal;
+  deviceLabel: string;
+  browser: string;
+  os: string;
+  deviceFingerprint: string;
+  status: BrowserSessionStatus;
+  createdAtMs: number;
+  lastActiveAtMs: number;
+  revokedAtMs: number | null;
+}
+
 export interface WorkerSessionStatusResponse {
   status: SessionStatus;
   method: WalletMethod | null;
@@ -551,6 +569,7 @@ export interface WorkerSessionStatusResponse {
   storeNameEn?: string;
   logoUrl?: string;
   logoDataUrl?: string;
+  websiteUrl?: string;
   accentColor?: string;
   orderId?: string;
   amountPaisa?: number;

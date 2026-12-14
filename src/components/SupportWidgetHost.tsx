@@ -11,7 +11,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { getPortalFirebaseRuntime, type FirebasePortalScope } from '../lib/firebase';
 import { buildPublicKnowledgePayload } from '../lib/publicKnowledge';
 import {
   generateSupportChatReply,
@@ -29,6 +29,7 @@ import type { PayPlanDoc, PayPlatformConfig } from '../types/payment';
 
 export interface SupportWidgetHostProps {
   mode: Exclude<SupportWidgetMode, 'none'>;
+  portalScope?: FirebasePortalScope;
   plans: PayPlanDoc[];
   platformConfig: PayPlatformConfig;
   /** True on public landing page where mobile has a sticky bottom CTA bar */
@@ -63,11 +64,21 @@ function createInitialMessages(
 
 export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
   mode,
+  portalScope,
   plans,
   platformConfig,
   hasMobileStickyBar = false,
   insideContext,
 }) => {
+  const portalAuth = useMemo(() => {
+    const resolvedScope: FirebasePortalScope =
+      portalScope ??
+      (typeof window !== 'undefined' &&
+      (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/'))
+        ? 'admin'
+        : 'merchant');
+    return getPortalFirebaseRuntime(resolvedScope).auth;
+  }, [portalScope]);
   const [panelOpen, setPanelOpen] = useState(false);
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
@@ -139,7 +150,7 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
         return { ok: false, error: 'login_expired' };
       }
 
-      const currentUser = auth.currentUser;
+      const currentUser = portalAuth.currentUser;
       if (!currentUser) {
         setInsideAuthStatus('expired');
         return { ok: false, error: 'login_expired' };
@@ -170,7 +181,7 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
         return { ok: false, error: 'login_expired' };
       }
     },
-    [mode]
+    [mode, portalAuth]
   );
 
   // Watch Firebase ID token lifecycle strictly in inside mode
@@ -186,7 +197,7 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
     };
 
     runCheck();
-    const unsub = onIdTokenChanged(auth, (nextUser) => {
+    const unsub = onIdTokenChanged(portalAuth, (nextUser) => {
       if (cancelled) return;
       if (!nextUser) {
         setInsideAuthStatus('expired');
@@ -202,7 +213,7 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
       unsub();
       window.clearInterval(intervalId);
     };
-  }, [mode, verifyInsideAuthToken]);
+  }, [mode, portalAuth, verifyInsideAuthToken]);
 
   // Re-verify login token each time the merchant opens the inside-mode panel
   useEffect(() => {

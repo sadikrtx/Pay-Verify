@@ -1,14 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
-  ImagePlus,
+  ExternalLink,
+  Globe,
   Palette,
   Save,
-  Store,
   Trash2,
   UserPlus,
   Users,
@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { compressLogoFileToDataUrl } from '../lib/checkoutFlow';
+import { formatStoreWebsiteDisplay, validateStoreWebsiteUrl } from '../lib/checkoutFlow';
 import { getMerchantStoreRoleLabel } from '../lib/merchantTruth';
 import {
   buildStoreSettingsTabUrl,
@@ -31,8 +31,10 @@ import {
 } from '../lib/storeSuspension';
 import { DEFAULT_STORE_ACCENT, type StoreMemberRole } from '../types/payment';
 import { PaymentMethodsManager } from './PaymentMethodsManager';
+import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
 import { StoreApiKeyCard } from './StoreApiKeyCard';
+import { StoreLogoUploader } from './StoreLogoUploader';
 import { StoreWebhookCard } from './StoreWebhookCard';
 import { StoreStatusPill } from './WalletBadge';
 
@@ -62,14 +64,14 @@ export const StoreSettingsView: React.FC = () => {
   const [sessionMinutes, setSessionMinutes] = useState(15);
   const [logoUrl, setLogoUrl] = useState('');
   const [logoDataUrl, setLogoDataUrl] = useState('');
-  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [websiteUrl, setWebsiteUrl] = useState('');
   const [accentColor, setAccentColor] = useState(DEFAULT_STORE_ACCENT);
-  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [copiedStoreId, setCopiedStoreId] = useState(false);
+  const [copiedWebsite, setCopiedWebsite] = useState(false);
 
   // Team Member Form
   const [memberEmail, setMemberEmail] = useState('');
@@ -121,6 +123,7 @@ export const StoreSettingsView: React.FC = () => {
     setSessionMinutes(selectedStore.sessionMinutes);
     setLogoUrl(selectedStore.logoUrl);
     setLogoDataUrl(selectedStore.logoDataUrl || '');
+    setWebsiteUrl(selectedStore.websiteUrl || '');
     setAccentColor(selectedStore.accentColor || DEFAULT_STORE_ACCENT);
     setError(null);
     setSavedNotice(false);
@@ -143,25 +146,14 @@ export const StoreSettingsView: React.FC = () => {
   const canEdit = selectedStorePermissions.canEditSettings && !isSettingsLocked;
   const merchantRoleLabel = getMerchantStoreRoleLabel(selectedStorePermissions.roleLabelBn);
 
-  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setUploadingLogo(true);
-    try {
-      const dataUrl = await compressLogoFileToDataUrl(file);
-      setLogoDataUrl(dataUrl);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'লোগো আপলোড করা যায়নি।');
-    } finally {
-      setUploadingLogo(false);
-      if (logoFileInputRef.current) logoFileInputRef.current.value = '';
-    }
-  };
-
   const persistStoreSettings = async () => {
     setError(null);
     setSavedNotice(false);
+    const websiteCheck = validateStoreWebsiteUrl(websiteUrl);
+    if (!websiteCheck.valid) {
+      setError(websiteCheck.errorBn || 'সঠিক ওয়েবসাইট ঠিকানা লিখুন।');
+      return;
+    }
     setSaving(true);
     try {
       await saveStoreSettings(selectedStore.id, {
@@ -171,8 +163,10 @@ export const StoreSettingsView: React.FC = () => {
         sessionMinutes,
         logoUrl,
         logoDataUrl,
+        websiteUrl: websiteCheck.normalized,
         accentColor,
       });
+      setWebsiteUrl(websiteCheck.normalized);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 3000);
     } catch (err) {
@@ -334,9 +328,14 @@ export const StoreSettingsView: React.FC = () => {
             className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
           >
         <div className="flex items-start gap-3.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
-            <Store className="w-5 h-5" />
-          </div>
+          <StoreBrandAvatar
+            name={selectedStore.name}
+            nameEn={selectedStore.nameEn}
+            logoUrl={selectedStore.logoUrl}
+            logoDataUrl={selectedStore.logoDataUrl}
+            size="md"
+            testId="store-settings-avatar"
+          />
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="text-base sm:text-lg font-bold text-slate-900 break-words">
@@ -361,6 +360,46 @@ export const StoreSettingsView: React.FC = () => {
                 {selectedStore.id}
               </code>
             </div>
+            {(() => {
+              const websiteCheck = validateStoreWebsiteUrl(selectedStore.websiteUrl);
+              if (!websiteCheck.valid || !websiteCheck.normalized) return null;
+              const displayWebsite =
+                formatStoreWebsiteDisplay(websiteCheck.normalized) || websiteCheck.normalized;
+              return (
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={websiteCheck.normalized}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="store-settings-card-website"
+                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F766E] hover:underline"
+                  >
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span className="break-all">{displayWebsite}</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyTextToClipboard(websiteCheck.normalized).then((ok) => {
+                        if (ok) {
+                          setCopiedWebsite(true);
+                          window.setTimeout(() => setCopiedWebsite(false), 2000);
+                        }
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    {copiedWebsite ? (
+                      <Check className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedWebsite ? 'কপি হয়েছে' : 'কপি'}</span>
+                  </button>
+                </div>
+              );
+            })()}
             <p className="text-[15px] leading-relaxed text-slate-700 break-words">
               API ডকুমেন্টেশন বা সংযুক্ত অ্যাপে এই স্টোর যুক্ত করতে Store ID-টি কপি করুন।
             </p>
@@ -440,42 +479,46 @@ export const StoreSettingsView: React.FC = () => {
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-[15px] font-semibold text-slate-800 mb-1.5">
-                লোগো আপলোড (ঐচ্ছিক)
+                স্টোর লোগো (ঐচ্ছিক)
               </label>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <input
-                  ref={logoFileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  onChange={(e) => void handleLogoFileChange(e)}
-                  disabled={!canEdit || uploadingLogo}
-                  className="hidden"
-                  id="store-settings-logo-upload"
-                />
-                <label
-                  htmlFor="store-settings-logo-upload"
-                  className={`inline-flex items-center gap-2 min-h-[46px] px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-sm font-semibold text-slate-800 cursor-pointer transition-colors ${
-                    !canEdit || uploadingLogo ? 'opacity-50 pointer-events-none' : ''
-                  }`}
-                >
-                  <ImagePlus className="w-4 h-4 text-[#0F766E] shrink-0" />
-                  <span>{uploadingLogo ? 'প্রসেস হচ্ছে…' : 'ইমেজ বাছাই করুন'}</span>
-                </label>
+              <StoreLogoUploader
+                name={name}
+                nameEn={nameEn}
+                logoDataUrl={logoDataUrl}
+                logoUrl={logoUrl}
+                disabled={!canEdit}
+                onChangeLogoDataUrl={setLogoDataUrl}
+                onRemoveLogo={() => {
+                  setLogoDataUrl('');
+                  setLogoUrl('');
+                }}
+                testIdPrefix="settings-store-logo"
+              />
+            </div>
 
-                {Boolean(logoDataUrl.trim()) && canEdit && (
-                  <button
-                    type="button"
-                    data-testid="remove-uploaded-logo-btn"
-                    onClick={() => setLogoDataUrl('')}
-                    className="inline-flex items-center gap-1 min-h-[42px] px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                  >
-                    <X className="w-3.5 h-3.5 shrink-0" />
-                    <span>আপলোড সরান</span>
-                  </button>
-                )}
-              </div>
+            <div>
+              <label
+                htmlFor="store-settings-website-input"
+                className="block text-[15px] font-semibold text-slate-800 mb-1.5"
+              >
+                ওয়েবসাইট URL (ঐচ্ছিক)
+              </label>
+              <input
+                id="store-settings-website-input"
+                data-testid="store-settings-website-input"
+                type="url"
+                disabled={!canEdit}
+                maxLength={512}
+                value={websiteUrl}
+                onChange={(e) => setWebsiteUrl(e.target.value)}
+                placeholder="https://your-shop.com"
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+              />
+              <p className="text-xs text-slate-500 mt-1">
+                অবশ্যই https:// দিয়ে শুরু হতে হবে — চেকআউট পেজে ক্রেতা দেখতে পাবেন।
+              </p>
             </div>
 
             <div>

@@ -7,10 +7,12 @@ import {
   buildEmptyPaymentAccounts,
   buildMerchantReturnUrl,
   buildTrxIdHintBn,
+  computeSquareCropRect,
   deleteMethodNumberRow,
   enforceEnabledRequiresSavedNumber,
   formatBanglaTaka,
   formatCopyableAmount,
+  formatStoreWebsiteDisplay,
   getStoreInitials,
   hasSavedNumberForMethod,
   isValidLogoDataUrl,
@@ -25,8 +27,10 @@ import {
   toggleStoreMethodEnabled,
   validateSenderPhone,
   validateStoreWalletNumber,
+  validateStoreWebsiteUrl,
   validateTrxId,
 } from './checkoutFlow.ts';
+import { mapStore } from './storeMappers.ts';
 import { buildWorkerStoreCheckoutPayload } from '../../worker/payment-worker.js';
 import type { PayStoreDoc, WorkerSessionStatusResponse } from '../types/payment.ts';
 
@@ -482,6 +486,52 @@ describe('checkoutFlow pure logic', () => {
       ['bkash', 'nagad']
     );
     assert.equal(restoredOptions[0].number, '01711223344');
+  });
+
+  it('validates optional https website URLs, computes square crop rects, and maps store branding', () => {
+    // Blank website is valid and optional
+    const blank = validateStoreWebsiteUrl('   ');
+    assert.equal(blank.valid, true);
+    assert.equal(blank.normalized, '');
+
+    // Root URL normalized without trailing slash
+    const rootOk = validateStoreWebsiteUrl(' https://www.myshop.com.bd/ ');
+    assert.equal(rootOk.valid, true);
+    assert.equal(rootOk.normalized, 'https://www.myshop.com.bd');
+    assert.equal(formatStoreWebsiteDisplay(rootOk.normalized), 'myshop.com.bd');
+
+    // Deep path preserved
+    const pathOk = validateStoreWebsiteUrl('https://shop.example.com/deals?ref=1');
+    assert.equal(pathOk.valid, true);
+    assert.equal(pathOk.normalized, 'https://shop.example.com/deals?ref=1');
+
+    // Non-https, spaces, and invalid host rejected
+    assert.equal(validateStoreWebsiteUrl('http://myshop.com').valid, false);
+    assert.equal(validateStoreWebsiteUrl('javascript:alert(1)').valid, false);
+    assert.equal(validateStoreWebsiteUrl('https://localhost').valid, false);
+    assert.equal(validateStoreWebsiteUrl('https://bad domain.com').valid, false);
+
+    // Square crop centers landscape and portrait dimensions
+    assert.deepEqual(computeSquareCropRect(400, 200), { sx: 100, sy: 0, side: 200 });
+    assert.deepEqual(computeSquareCropRect(180, 300), { sx: 0, sy: 60, side: 180 });
+    assert.deepEqual(computeSquareCropRect(160, 160), { sx: 0, sy: 0, side: 160 });
+
+    // Store mapper preserves logoDataUrl & validated https websiteUrl, drops invalid websiteUrl
+    const mappedValid = mapStore('st_logo_1', {
+      accountId: 'acc_1',
+      name: 'টেস্ট শপ',
+      logoDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      websiteUrl: 'https://testshop.example.com/',
+    });
+    assert.equal(mappedValid.logoDataUrl, 'data:image/png;base64,iVBORw0KGgo=');
+    assert.equal(mappedValid.websiteUrl, 'https://testshop.example.com');
+
+    const mappedInvalidWeb = mapStore('st_logo_2', {
+      accountId: 'acc_1',
+      name: 'টেস্ট শপ ২',
+      websiteUrl: 'http://insecure.example.com',
+    });
+    assert.equal(mappedInvalidWeb.websiteUrl, '');
   });
 });
 

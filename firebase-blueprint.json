@@ -198,6 +198,7 @@
         "lastWebhook": { "type": "object" },
         "logoUrl": { "type": "string", "maxLength": 512 },
         "logoDataUrl": { "type": "string", "maxLength": 65000 },
+        "websiteUrl": { "type": "string", "maxLength": 512 },
         "accentColor": { "type": "string", "maxLength": 16 },
         "memberRoles": { "type": "object" },
         "memberEmails": { "type": "object" },
@@ -460,6 +461,34 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PayUserSession": {
+      "title": "PayUserSession",
+      "description": "Per-tab and per-browser active web session record scoped strictly to a single Firebase Auth user for independent multi-device login and targeted revocation.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "portal": { "type": "string", "enum": ["merchant", "admin"] },
+        "deviceLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "browser": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "os": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "deviceFingerprint": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountId",
+        "portal",
+        "deviceLabel",
+        "browser",
+        "os",
+        "deviceFingerprint",
+        "status",
+        "createdAt",
+        "lastActiveAt"
+      ]
     }
   },
   "firestore": {
@@ -542,6 +571,10 @@
     "/merchantSupportNotes/{noteId}": {
       "schema": { "$ref": "#/entities/MerchantSupportNote" },
       "description": "Merchant support comments/notes managed by Super Admin and staff with merchant_notes view/create/edit/delete permissions."
+    },
+    "/payUserSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PayUserSession" },
+      "description": "Per-tab/per-browser isolated login sessions strictly owned by request.auth.uid for multi-browser access and per-session revocation."
     }
   }
 }

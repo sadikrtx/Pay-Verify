@@ -12,12 +12,13 @@ import { MerchantPortalShell } from './components/MerchantPortalShell';
 import { SupportWidgetHost } from './components/SupportWidgetHost';
 import { CustomChatWidgetInjector } from './components/CustomChatWidgetInjector';
 import { PublicPaymentPageWidgetMount } from './components/PublicPaymentPageWidgetMount';
-import { PayVerifyProvider, usePayVerify } from './lib/store';
+import { getAutomatedTestRole, PayVerifyProvider, usePayVerify } from './lib/store';
 import {
   resolveAppScreenMode,
   resolveRouteFromPath,
   type PublicRoute,
 } from './lib/portalSession';
+import type { FirebasePortalScope } from './lib/firebase';
 import { resolveSupportWidgetMode } from './lib/supportWidget';
 import { resolvePublicChatWidgetRenderState } from './lib/chatWidget';
 import type { PayPlanDoc } from './types/payment';
@@ -48,6 +49,8 @@ const PortalRouterShell: React.FC = () => {
     retryLoadPlans,
     account,
     currentStaff,
+    routePortal,
+    setRoutePortalScope,
     isAdminPortalUser,
     staffBlockedReason,
     clearStaffBlockedReason,
@@ -58,9 +61,16 @@ const PortalRouterShell: React.FC = () => {
     signOutUser,
   } = usePayVerify();
 
+  const isAutoTestMode = useMemo(() => getAutomatedTestRole() !== null, []);
+
   const [publicRoute, setPublicRoute] = useState<PublicRoute>(() =>
     typeof window !== 'undefined' ? resolveRouteFromPath(window.location.pathname) : 'landing'
   );
+  const expectedPortal: FirebasePortalScope = publicRoute === 'admin' ? 'admin' : 'merchant';
+
+  useEffect(() => {
+    setRoutePortalScope(expectedPortal);
+  }, [expectedPortal, setRoutePortalScope]);
   const [selectedCheckoutPlan, setSelectedCheckoutPlan] = useState<{
     plan: PayPlanDoc;
     billingCycle: 'monthly' | 'yearly';
@@ -171,6 +181,7 @@ const PortalRouterShell: React.FC = () => {
     return (
       <SupportWidgetHost
         mode={widgetMode}
+        portalScope={screenMode === 'admin_portal' ? 'admin' : 'merchant'}
         plans={plans}
         platformConfig={platformConfig}
         hasMobileStickyBar={hasMobileStickyBar}
@@ -197,7 +208,11 @@ const PortalRouterShell: React.FC = () => {
     );
   };
 
-  if ((!authReady && publicRoute !== 'app_download') || isLoadingMatchingPortalSession) {
+  if (
+    (!isAutoTestMode && routePortal !== expectedPortal && publicRoute !== 'app_download') ||
+    (!authReady && publicRoute !== 'app_download') ||
+    isLoadingMatchingPortalSession
+  ) {
     return (
       <div className="min-h-screen bg-[#FFF9EC] flex flex-col items-center justify-center gap-4 p-6">
         <PayVerifyBrandMark mode="icon" size="lg" />

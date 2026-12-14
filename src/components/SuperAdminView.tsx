@@ -77,9 +77,11 @@ import { SuperAdminAppUpdatesTab } from './SuperAdminAppUpdatesTab';
 import { SuperAdminPlatformStoreTab } from './SuperAdminPlatformStoreTab';
 import { SuperAdminStaffTab } from './SuperAdminStaffTab';
 import { PlatformStoreActivitySection } from './PlatformStoreActivitySection';
+import { resolveLatestSignInMs } from '../lib/merchantTruth';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { BanglaDateInput } from './BanglaDateInput';
 import { StoreStatusPill } from './WalletBadge';
+import { UserSessionsSecurityCard } from './UserSessionsSecurityCard';
 
 export type AdminTab = AdminSectionTabId | 'chat_widget';
 
@@ -230,6 +232,15 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     markAdminNotificationRead,
     markAllAdminNotificationsRead,
     dismissAdminNotification,
+    authMetadata,
+    loginHistory,
+    userSessions,
+    currentBrowserSessionId,
+    newDeviceLoginAlert,
+    dismissNewDeviceLoginAlert,
+    revokeUserSession,
+    revokeOtherUserSessions,
+    signOutAllSessions,
     signOutUser,
     completeStaffFirstLoginPasswordChange,
     adminSaveWorkerBaseUrl,
@@ -240,6 +251,11 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     deleteMerchantSupportNote,
     logAdminReportExport,
   } = usePayVerify();
+
+  const adminLatestSignInMs = useMemo(
+    () => resolveLatestSignInMs(loginHistory, authMetadata.lastSignInTime),
+    [loginHistory, authMetadata.lastSignInTime]
+  );
 
   const isSuperAdmin = Boolean(account?.isSuperAdmin);
 
@@ -1143,6 +1159,23 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
               </div>
             )}
           </div>
+
+          <UserSessionsSecurityCard
+            testId="admin-login-security-section"
+            userSessions={userSessions}
+            currentBrowserSessionId={currentBrowserSessionId}
+            loginHistory={loginHistory}
+            latestSignInMs={adminLatestSignInMs}
+            tokensRevokedAtMs={account?.tokensRevokedAtMs ?? null}
+            newDeviceLoginAlert={newDeviceLoginAlert}
+            onDismissNewDeviceLoginAlert={dismissNewDeviceLoginAlert}
+            onRevokeSession={revokeUserSession}
+            onRevokeOtherSessions={revokeOtherUserSessions}
+            onSignOutAll={async () => {
+              await signOutAllSessions();
+            }}
+            onSignedOut={onSignedOut}
+          />
         </div>
       )}
 

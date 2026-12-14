@@ -4,13 +4,17 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
+  Globe,
   MoreHorizontal,
   Plus,
+  Share2,
   Store,
   X,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
+import { formatStoreWebsiteDisplay, validateStoreWebsiteUrl } from '../lib/checkoutFlow';
 import { formatBanglaDateTime, formatBdt } from '../lib/money';
 import { getStorePermissions } from '../lib/platformLogic';
 import {
@@ -23,6 +27,8 @@ import {
   type StoreDeleteEligibilityResult,
 } from '../lib/storeSuspension';
 import type { PayStoreDoc } from '../types/payment';
+import { StoreBrandAvatar } from './PaymentMethodMarks';
+import { StoreLogoUploader } from './StoreLogoUploader';
 import { StoreStatusPill } from './WalletBadge';
 
 interface MyStoresViewProps {
@@ -47,6 +53,8 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
 
   const [showCreate, setShowCreate] = useState(false);
   const [storeName, setStoreName] = useState('');
+  const [newLogoDataUrl, setNewLogoDataUrl] = useState('');
+  const [newWebsiteUrl, setNewWebsiteUrl] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdKeyModal, setCreatedKeyModal] = useState<{
@@ -55,6 +63,10 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedStoreId, setCopiedStoreId] = useState<string | null>(null);
+  const [websiteActionFeedback, setWebsiteActionFeedback] = useState<{
+    storeId: string;
+    kind: 'copy' | 'share';
+  } | null>(null);
 
   // Prompt 65: Three-dot store lifecycle menu & modals
   const [openMenuStoreId, setOpenMenuStoreId] = useState<string | null>(null);
@@ -103,13 +115,29 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
     return canCreateStoreUnderPlan(account, effectivePlan, ownedStores.length, nowMs);
   }, [account, effectivePlan, ownedStores.length, nowMs]);
 
+  const resetCreateForm = () => {
+    setStoreName('');
+    setNewLogoDataUrl('');
+    setNewWebsiteUrl('');
+    setError(null);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const websiteCheck = validateStoreWebsiteUrl(newWebsiteUrl);
+    if (!websiteCheck.valid) {
+      setError(websiteCheck.errorBn || 'সঠিক ওয়েবসাইট ঠিকানা লিখুন।');
+      return;
+    }
     setCreating(true);
     try {
-      const { store, rawStoreKey } = await createStore(storeName);
-      setStoreName('');
+      const { store, rawStoreKey } = await createStore({
+        name: storeName,
+        logoDataUrl: newLogoDataUrl,
+        websiteUrl: websiteCheck.normalized,
+      });
+      resetCreateForm();
       setShowCreate(false);
       setCreatedKeyModal({ storeName: store.name, rawKey: rawStoreKey });
       setCopiedKey(false);
@@ -117,6 +145,37 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       setError(err instanceof Error ? err.message : 'নতুন স্টোর তৈরি করা যায়নি।');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleCopyWebsite = async (storeId: string, url: string) => {
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      setWebsiteActionFeedback({ storeId, kind: 'copy' });
+      window.setTimeout(() => {
+        setWebsiteActionFeedback((curr) => (curr?.storeId === storeId ? null : curr));
+      }, 2000);
+    }
+  };
+
+  const handleShareWebsite = async (store: PayStoreDoc, url: string) => {
+    let shared = false;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: store.name, url });
+        shared = true;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    if (!shared) {
+      shared = await copyTextToClipboard(url);
+    }
+    if (shared) {
+      setWebsiteActionFeedback({ storeId: store.id, kind: 'share' });
+      window.setTimeout(() => {
+        setWebsiteActionFeedback((curr) => (curr?.storeId === store.id ? null : curr));
+      }, 2000);
     }
   };
 
@@ -214,7 +273,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
         <button
           type="button"
           onClick={() => {
-            setError(null);
+            resetCreateForm();
             setShowCreate(true);
           }}
           data-testid="new-store-btn"
@@ -290,40 +349,50 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                 }`}
               >
                 <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h2 className="text-base font-bold text-slate-900 truncate">
-                          {store.name}
-                        </h2>
-                        <StoreStatusPill
-                          status={menuCtrl.status}
-                          testId={`my-store-status-pill-${store.id}`}
-                        />
-                      </div>
-                      <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                            store.type === 'own'
-                              ? 'bg-slate-100 text-slate-800 border-slate-200'
-                              : 'bg-slate-100 text-slate-700 border-slate-200'
-                          }`}
-                        >
-                          {store.type === 'own' ? 'নিজের' : 'কাস্টমার'}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20">
-                          {merchantRoleLabel}
-                        </span>
-                        {isSelected && (
-                          <span className="px-2 py-0.5 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold">
-                            নির্বাচিত
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1 flex items-start gap-3">
+                      <StoreBrandAvatar
+                        name={store.name}
+                        nameEn={store.nameEn}
+                        logoUrl={store.logoUrl}
+                        logoDataUrl={store.logoDataUrl}
+                        size="md"
+                        testId={`store-card-avatar-${store.id}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h2 className="text-base font-bold text-slate-900 truncate">
+                            {store.name}
+                          </h2>
+                          <StoreStatusPill
+                            status={menuCtrl.status}
+                            testId={`my-store-status-pill-${store.id}`}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                              store.type === 'own'
+                                ? 'bg-slate-100 text-slate-800 border-slate-200'
+                                : 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {store.type === 'own' ? 'নিজের' : 'কাস্টমার'}
                           </span>
-                        )}
-                        {isPaused && (
-                          <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#FFF9EC] text-slate-800 border border-[#F2A007]/50">
-                            প্ল্যান লিমিটের বাইরে — পজ
+                          <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20">
+                            {merchantRoleLabel}
                           </span>
-                        )}
+                          {isSelected && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold">
+                              নির্বাচিত
+                            </span>
+                          )}
+                          {isPaused && (
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#FFF9EC] text-slate-800 border border-[#F2A007]/50">
+                              প্ল্যান লিমিটের বাইরে — পজ
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -410,6 +479,78 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                       {menuCtrl.lockedNoteBn}
                     </div>
                   )}
+
+                  {/* Website Link + Copy / Share (if configured) */}
+                  {(() => {
+                    const websiteCheck = validateStoreWebsiteUrl(store.websiteUrl);
+                    if (!websiteCheck.valid || !websiteCheck.normalized) return null;
+                    const displayWebsite =
+                      formatStoreWebsiteDisplay(websiteCheck.normalized) || websiteCheck.normalized;
+                    const isWebsiteCopied =
+                      websiteActionFeedback?.storeId === store.id &&
+                      websiteActionFeedback.kind === 'copy';
+                    const isWebsiteShared =
+                      websiteActionFeedback?.storeId === store.id &&
+                      websiteActionFeedback.kind === 'share';
+
+                    return (
+                      <div
+                        data-testid={`store-card-website-row-${store.id}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80"
+                      >
+                        <a
+                          href={websiteCheck.normalized}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid={`store-card-website-link-${store.id}`}
+                          className="min-w-0 flex items-center gap-1.5 text-[11px] font-medium text-[#0F766E] hover:text-[#0B3B36] hover:underline"
+                          title={websiteCheck.normalized}
+                        >
+                          <Globe className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{displayWebsite}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+                        </a>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`copy-store-website-${store.id}`}
+                            aria-label="ওয়েবসাইট লিংক কপি করুন"
+                            onClick={() => void handleCopyWebsite(store.id, websiteCheck.normalized)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                              isWebsiteCopied
+                                ? 'bg-[#0F766E]/10 border-[#0F766E]/30 text-[#0F766E]'
+                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isWebsiteCopied ? (
+                              <Check className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Copy className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>{isWebsiteCopied ? 'কপি হয়েছে' : 'কপি'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`share-store-website-${store.id}`}
+                            aria-label="ওয়েবসাইট লিংক শেয়ার করুন"
+                            onClick={() => void handleShareWebsite(store, websiteCheck.normalized)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                              isWebsiteShared
+                                ? 'bg-[#0F766E]/10 border-[#0F766E]/30 text-[#0F766E]'
+                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isWebsiteShared ? (
+                              <Check className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Share2 className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>{isWebsiteShared ? 'শেয়ার হয়েছে' : 'শেয়ার'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Store ID + Copy */}
                   <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80">
@@ -661,13 +802,22 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
 
       {/* + New Store Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          data-testid="create-store-modal"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-slate-900">নতুন স্টোর তৈরি করুন</h2>
               <button
                 type="button"
-                onClick={() => setShowCreate(false)}
+                aria-label="বন্ধ করুন"
+                onClick={() => {
+                  resetCreateForm();
+                  setShowCreate(false);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
@@ -693,39 +843,85 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleCreate} className="space-y-4">
+              <form onSubmit={handleCreate} noValidate className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label
+                    htmlFor="create-store-name-input"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
                     স্টোরের নাম
                   </label>
                   <input
+                    id="create-store-name-input"
+                    data-testid="create-store-name-input"
                     type="text"
                     required
                     maxLength={80}
                     value={storeName}
                     onChange={(e) => setStoreName(e.target.value)}
                     placeholder="যেমন: আমার অনলাইন শপ"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   />
                 </div>
 
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    স্টোর লোগো (ঐচ্ছিক)
+                  </label>
+                  <StoreLogoUploader
+                    name={storeName}
+                    logoDataUrl={newLogoDataUrl}
+                    onChangeLogoDataUrl={setNewLogoDataUrl}
+                    testIdPrefix="create-store-logo"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-store-website-input"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    ওয়েবসাইট URL (ঐচ্ছিক)
+                  </label>
+                  <input
+                    id="create-store-website-input"
+                    data-testid="create-store-website-input"
+                    type="url"
+                    maxLength={512}
+                    value={newWebsiteUrl}
+                    onChange={(e) => setNewWebsiteUrl(e.target.value)}
+                    placeholder="https://your-shop.com"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    ক্রেতা যাতে স্টোরটি চিনতে পারেন — অবশ্যই https:// দিয়ে শুরু হবে।
+                  </p>
+                </div>
+
                 {error && (
-                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  <div
+                    data-testid="create-store-error"
+                    className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700"
+                  >
                     {error}
                   </div>
                 )}
 
-                <div className="flex justify-end gap-2">
+                <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setShowCreate(false)}
-                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+                    onClick={() => {
+                      resetCreateForm();
+                      setShowCreate(false);
+                    }}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50"
                   >
                     বাতিল
                   </button>
                   <button
                     type="submit"
                     disabled={creating}
+                    data-testid="create-store-submit-btn"
                     className="px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0D665F] disabled:opacity-50"
                   >
                     {creating ? 'তৈরি হচ্ছে...' : 'স্টোর তৈরি করুন'}
