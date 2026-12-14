@@ -41,6 +41,7 @@ const PortalRouterShell: React.FC = () => {
     user,
     authReady,
     dataLoading,
+    storesLoaded,
     portalContext,
     platformConfig,
     plans,
@@ -120,10 +121,11 @@ const PortalRouterShell: React.FC = () => {
 
   const isLoadingMatchingPortalSession = Boolean(
     user &&
-      dataLoading &&
       publicRoute !== 'app_download' &&
-      ((publicRoute === 'admin' && portalContext === 'admin') ||
-        (publicRoute !== 'admin' && portalContext === 'merchant'))
+      ((publicRoute === 'admin' && portalContext === 'admin' && dataLoading) ||
+        (publicRoute !== 'admin' &&
+          portalContext === 'merchant' &&
+          (dataLoading || (!isAutoTestMode && !storesLoaded))))
   );
 
   const screenMode = resolveAppScreenMode({
@@ -270,7 +272,7 @@ const PortalRouterShell: React.FC = () => {
       );
     }
 
-    if (publicRoute === 'login') {
+    if (publicRoute === 'login' || publicRoute === 'merchant_store') {
       return (
         <BrandedLoginPage
           portal="buyer"

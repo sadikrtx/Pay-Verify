@@ -19,11 +19,14 @@ import { copyTextToClipboard } from '../lib/clipboard';
 import { formatStoreWebsiteDisplay, validateStoreWebsiteUrl } from '../lib/checkoutFlow';
 import { getMerchantStoreRoleLabel } from '../lib/merchantTruth';
 import {
-  buildStoreSettingsTabUrl,
   readStoreSettingsTabFromSearch,
   STORE_SETTINGS_TABS,
   type StoreSettingsTab,
 } from '../lib/storeSettingsTabs';
+import {
+  buildPrettyMerchantUrl,
+  getStoreSlug,
+} from '../lib/storeRouting';
 import {
   getStoreLifecycleStatus,
   isStoreSuspended,
@@ -48,6 +51,8 @@ type PendingConfirmAction = { kind: 'remove_member'; uid: string } | null;
 
 export const StoreSettingsView: React.FC = () => {
   const {
+    accessibleStores,
+    storesLoaded,
     selectedStore,
     selectedStorePermissions,
     selectedStoreIsPaused,
@@ -88,13 +93,20 @@ export const StoreSettingsView: React.FC = () => {
   );
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const syncedUrl = buildStoreSettingsTabUrl(window.location.href, activeTab);
-    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (typeof window === 'undefined' || !storesLoaded || !selectedStore) return;
+    const slug = getStoreSlug(selectedStore.id, accessibleStores);
+    const syncedUrl = buildPrettyMerchantUrl({
+      mode: 'store',
+      storeSlug: slug,
+      section: 'store_settings',
+      settingsTab: activeTab,
+      currentSearch: window.location.search,
+    });
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (syncedUrl !== currentUrl) {
       window.history.replaceState({}, '', syncedUrl);
     }
-  }, [activeTab]);
+  }, [activeTab, storesLoaded, selectedStore, accessibleStores]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -106,9 +118,16 @@ export const StoreSettingsView: React.FC = () => {
 
   const handleSelectTab = (nextTab: StoreSettingsTab) => {
     setActiveTab(nextTab);
-    if (typeof window !== 'undefined') {
-      const nextUrl = buildStoreSettingsTabUrl(window.location.href, nextTab);
-      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (typeof window !== 'undefined' && selectedStore) {
+      const slug = getStoreSlug(selectedStore.id, accessibleStores);
+      const nextUrl = buildPrettyMerchantUrl({
+        mode: 'store',
+        storeSlug: slug,
+        section: 'store_settings',
+        settingsTab: nextTab,
+        currentSearch: window.location.search,
+      });
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
       if (nextUrl !== currentUrl) {
         window.history.pushState({}, '', nextUrl);
       }

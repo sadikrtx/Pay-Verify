@@ -174,13 +174,22 @@ import {
   parseBrowserDeviceDetails,
   readStoredPortalContext,
   readTabBrowserSessionId,
-  readTabSelectedStoreId,
   resolvePortalFromPath,
   writeStoredPortalContext,
   writeTabBrowserSessionId,
-  writeTabSelectedStoreId,
   type PortalContext,
 } from './portalSession';
+import {
+  buildPrettyMerchantUrl,
+  clearPersistedSelectedStoreId,
+  getStoreSlug,
+  parseMerchantRouteUrl,
+  readPersistedSelectedStoreId,
+  resolveInitialStoreSelection,
+  writePersistedSelectedStoreId,
+  type MerchantSection,
+} from './storeRouting';
+import type { StoreSettingsTab } from './storeSettingsTabs';
 import {
   mapBrowserSession,
 } from './storeMappers';
@@ -355,12 +364,29 @@ interface PayVerifyContextValue {
   hasUnreadChangelog: boolean;
   accessibleStores: PayStoreDoc[];
   ownedStores: PayStoreDoc[];
+  storesLoaded: boolean;
   pausedStoreIds: Set<string>;
   selectedStore: PayStoreDoc | null;
   selectedStoreId: string | null;
+  isAllStoresOverview: boolean;
   selectedStorePermissions: StorePermissions;
   selectedStoreIsPaused: boolean;
-  setSelectedStoreId: (storeId: string) => void;
+  setSelectedStoreId: (
+    storeId: string,
+    options?: {
+      section?: MerchantSection;
+      settingsTab?: StoreSettingsTab | null;
+      replaceHistory?: boolean;
+      skipStorageWrite?: boolean;
+      skipUrlUpdate?: boolean;
+      storesOverride?: ReadonlyArray<PayStoreDoc>;
+    }
+  ) => void;
+  selectAllStoresOverview: (options?: {
+    replaceHistory?: boolean;
+    skipUrlUpdate?: boolean;
+    skipStorageClear?: boolean;
+  }) => void;
   accountSessions: PaySessionDoc[];
   storeSessions: PaySessionDoc[];
   subscriptionReceipts: PaySessionDoc[];
@@ -967,8 +993,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ];
   });
   const [sharedStores, setSharedStores] = useState<PayStoreDoc[]>([]);
+  const [ownedStoresLoaded, setOwnedStoresLoaded] = useState<boolean>(isAutoTest);
+  const [sharedStoresLoaded, setSharedStoresLoaded] = useState<boolean>(isAutoTest);
+  const [storeSelectionResolvedForUid, setStoreSelectionResolvedForUid] = useState<string | null>(
+    null
+  );
   const [testHistoryClearedBeforeMs, setTestHistoryClearedBeforeMs] = useState<number>(0);
   const [selectedStoreId, setSelectedStoreIdState] = useState<string | null>(null);
+  const [isAllStoresOverview, setIsAllStoresOverview] = useState<boolean>(false);
+  const accessibleStoresRef = useRef<PayStoreDoc[]>([]);
   const [currentBrowserSessionId, setCurrentBrowserSessionId] = useState<string | null>(() =>
     isAutoTest ? 'sess_autotest_current' : null
   );
@@ -1193,6 +1226,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCurrentBrowserSessionId(null);
       setOwnedStores([]);
       setSharedStores([]);
+      setOwnedStoresLoaded(false);
+      setSharedStoresLoaded(false);
+      setStoreSelectionResolvedForUid(null);
+      setSelectedStoreIdState(null);
+      setIsAllStoresOverview(false);
       setOwnedSessions([]);
       setSharedSessions([]);
       setSubscriptionSessions([]);
@@ -1226,17 +1264,91 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     if (!activeAccountUidForStore) {
       setSelectedStoreIdState(null);
-      return;
+      setIsAllStoresOverview(false);
+      setStoreSelectionResolvedForUid(null);
     }
-    setSelectedStoreIdState(readTabSelectedStoreId(activeAccountUidForStore));
   }, [activeAccountUidForStore]);
 
   const setSelectedStoreId = useCallback(
-    (storeId: string) => {
-      setSelectedStoreIdState(storeId);
-      writeTabSelectedStoreId(fbUser?.uid ?? account?.id ?? null, storeId);
+    (
+      storeId: string,
+      options?: {
+        section?: MerchantSection;
+        settingsTab?: StoreSettingsTab | null;
+        replaceHistory?: boolean;
+        skipStorageWrite?: boolean;
+        skipUrlUpdate?: boolean;
+        storesOverride?: ReadonlyArray<PayStoreDoc>;
+      }
+    ) => {
+      const trimmedId = (storeId || '').trim();
+      if (!trimmedId) return;
+      setSelectedStoreIdState(trimmedId);
+      setIsAllStoresOverview(false);
+      if (!options?.skipStorageWrite) {
+        writePersistedSelectedStoreId(trimmedId);
+      }
+      if (!options?.skipUrlUpdate && typeof window !== 'undefined') {
+        const storesForSlug = options?.storesOverride ?? accessibleStoresRef.current;
+        const parsedCurrent = parseMerchantRouteUrl(
+          window.location.pathname,
+          window.location.search
+        );
+        const targetSection: MerchantSection = options?.section ?? parsedCurrent.section;
+        const targetSettingsTab =
+          options?.settingsTab !== undefined
+            ? options.settingsTab
+            : targetSection === 'store_settings'
+              ? parsedCurrent.settingsTab
+              : null;
+        const slug = getStoreSlug(trimmedId, storesForSlug);
+        const nextUrl = buildPrettyMerchantUrl({
+          mode: 'store',
+          storeSlug: slug,
+          section: targetSection,
+          settingsTab: targetSettingsTab,
+          currentSearch: window.location.search,
+        });
+        const currentUrl = `${window.location.pathname}${window.location.search}`;
+        if (nextUrl !== currentUrl) {
+          if (options?.replaceHistory) {
+            window.history.replaceState({}, '', nextUrl);
+          } else {
+            window.history.pushState({}, '', nextUrl);
+          }
+        }
+      }
     },
-    [fbUser?.uid, account?.id]
+    []
+  );
+
+  const selectAllStoresOverview = useCallback(
+    (options?: {
+      replaceHistory?: boolean;
+      skipUrlUpdate?: boolean;
+      skipStorageClear?: boolean;
+    }) => {
+      setSelectedStoreIdState(null);
+      setIsAllStoresOverview(true);
+      if (!options?.skipStorageClear) {
+        clearPersistedSelectedStoreId();
+      }
+      if (!options?.skipUrlUpdate && typeof window !== 'undefined') {
+        const nextUrl = buildPrettyMerchantUrl({
+          mode: 'all_stores',
+          currentSearch: window.location.search,
+        });
+        const currentUrl = `${window.location.pathname}${window.location.search}`;
+        if (nextUrl !== currentUrl) {
+          if (options?.replaceHistory) {
+            window.history.replaceState({}, '', nextUrl);
+          } else {
+            window.history.pushState({}, '', nextUrl);
+          }
+        }
+      }
+    },
+    []
   );
 
   // Public platform config listener (works even before portal sign-in so Steps 1-5 get live brand, support, landing & workerBaseUrl)
@@ -1488,6 +1600,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setCurrentBrowserSessionId(null);
         setOwnedStores([]);
         setSharedStores([]);
+        setOwnedStoresLoaded(false);
+        setSharedStoresLoaded(false);
+        setStoreSelectionResolvedForUid(null);
+        setSelectedStoreIdState(null);
+        setIsAllStoresOverview(false);
         setOwnedSessions([]);
         setSharedSessions([]);
         setSubscriptionSessions([]);
@@ -1542,6 +1659,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     if (!isAdminSession) {
       // Strictly clear any admin-only state when entering Merchant Portal
+      setOwnedStoresLoaded(false);
+      setSharedStoresLoaded(false);
+      setStoreSelectionResolvedForUid(null);
       setCurrentStaff(null);
       setAllAccounts([]);
       setAllStores([]);
@@ -1558,6 +1678,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Strictly clear merchant store/SMS/device arrays when entering Admin Portal
       setOwnedStores([]);
       setSharedStores([]);
+      setOwnedStoresLoaded(false);
+      setSharedStoresLoaded(false);
+      setStoreSelectionResolvedForUid(null);
+      setSelectedStoreIdState(null);
+      setIsAllStoresOverview(false);
       setOwnedSessions([]);
       setSharedSessions([]);
       setSubscriptionSessions([]);
@@ -2520,8 +2645,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   .sort((a, b) => a.createdAtMs - b.createdAtMs)
               )
             );
+            setOwnedStoresLoaded(true);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores', activeAuth)
+          (err) => {
+            setOwnedStoresLoaded(true);
+            handleFirestoreError(err, OperationType.LIST, 'payStores', activeAuth);
+          }
         );
 
         const uSharedStores = onSnapshot(
@@ -2534,8 +2663,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   .sort((a, b) => a.createdAtMs - b.createdAtMs)
               )
             );
+            setSharedStoresLoaded(true);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payStores(shared)', activeAuth)
+          (err) => {
+            setSharedStoresLoaded(true);
+            handleFirestoreError(err, OperationType.LIST, 'payStores(shared)', activeAuth);
+          }
         );
 
         const uOwnedSessions = onSnapshot(
@@ -3222,18 +3355,113 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return Array.from(map.values());
   }, [ownedStores, sharedStores]);
 
+  accessibleStoresRef.current = accessibleStores;
+
+  const storesSnapshotsLoaded = isAutoTest || (ownedStoresLoaded && sharedStoresLoaded);
+  const isMerchantStoreSelectionContext = Boolean(
+    activeAccountUidForStore && (isAutoTest || portalContext === 'merchant')
+  );
+
+  // One-time initial store selection ONLY AFTER storesSnapshotsLoaded === true.
+  // Exact restore order: (a) URL slug -> (b) localStorage["payverify.selectedStoreId"] -> (c) all-stores overview (2+) or single store.
+  // NEVER writes localStorage during initialization; clears ONLY when saved store id no longer exists.
   useEffect(() => {
-    if (accessibleStores.length === 0) {
-      if (selectedStoreId !== null) setSelectedStoreIdState(null);
+    if (!isMerchantStoreSelectionContext || !storesSnapshotsLoaded || !activeAccountUidForStore) {
       return;
     }
-    if (!selectedStoreId || !accessibleStores.some((s) => s.id === selectedStoreId)) {
-      setSelectedStoreId(accessibleStores[0].id);
+    if (storeSelectionResolvedForUid === activeAccountUidForStore) {
+      return;
     }
-  }, [accessibleStores, selectedStoreId, setSelectedStoreId]);
+
+    const parsedUrl =
+      typeof window !== 'undefined'
+        ? parseMerchantRouteUrl(window.location.pathname, window.location.search)
+        : {
+            kind: 'default' as const,
+            storeSlug: null,
+            section: 'overview' as const,
+            settingsTab: null,
+            isLegacyQuery: false,
+          };
+    const savedStoreId = readPersistedSelectedStoreId();
+    const resolved = resolveInitialStoreSelection({
+      stores: accessibleStores,
+      parsedUrl,
+      savedStoreId,
+    });
+
+    if (resolved.shouldClearSavedStorage) {
+      clearPersistedSelectedStoreId();
+    }
+
+    setSelectedStoreIdState(resolved.selectedStoreId);
+    setIsAllStoresOverview(resolved.mode === 'all_stores');
+    setStoreSelectionResolvedForUid(activeAccountUidForStore);
+  }, [
+    isMerchantStoreSelectionContext,
+    storesSnapshotsLoaded,
+    activeAccountUidForStore,
+    storeSelectionResolvedForUid,
+    accessibleStores,
+  ]);
+
+  const storesLoaded = Boolean(
+    storesSnapshotsLoaded &&
+      (!isMerchantStoreSelectionContext ||
+        storeSelectionResolvedForUid === activeAccountUidForStore)
+  );
+
+  // Post-initialization guard: ONLY reacts if a previously selected store is deleted/removed
+  // or if all-stores overview shrinks to a single remaining store.
+  useEffect(() => {
+    if (!storesLoaded || !isMerchantStoreSelectionContext) return;
+
+    if (selectedStoreId && !accessibleStores.some((s) => s.id === selectedStoreId)) {
+      if (readPersistedSelectedStoreId() === selectedStoreId) {
+        clearPersistedSelectedStoreId();
+      }
+      if (accessibleStores.length >= 2) {
+        selectAllStoresOverview({ replaceHistory: true });
+      } else if (accessibleStores.length === 1) {
+        setSelectedStoreId(accessibleStores[0].id, {
+          replaceHistory: true,
+          skipStorageWrite: true,
+          storesOverride: accessibleStores,
+        });
+      } else {
+        setSelectedStoreIdState(null);
+        setIsAllStoresOverview(false);
+      }
+      return;
+    }
+
+    if (isAllStoresOverview && accessibleStores.length === 1) {
+      setSelectedStoreId(accessibleStores[0].id, {
+        replaceHistory: true,
+        skipStorageWrite: true,
+        storesOverride: accessibleStores,
+      });
+      return;
+    }
+
+    if (!selectedStoreId && !isAllStoresOverview && accessibleStores.length === 1) {
+      setSelectedStoreIdState(accessibleStores[0].id);
+    }
+  }, [
+    storesLoaded,
+    isMerchantStoreSelectionContext,
+    accessibleStores,
+    selectedStoreId,
+    isAllStoresOverview,
+    selectAllStoresOverview,
+    setSelectedStoreId,
+  ]);
 
   const selectedStore = useMemo(
-    () => accessibleStores.find((s) => s.id === selectedStoreId) || accessibleStores[0] || null,
+    () =>
+      selectedStoreId
+        ? accessibleStores.find((s) => s.id === selectedStoreId) || null
+        : null,
     [accessibleStores, selectedStoreId]
   );
 
@@ -4583,9 +4811,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       if (isAutoTest) {
+        const nextStores = [...accessibleStoresRef.current, newStore];
         setOwnedStores((prev) => [...prev, newStore]);
         setAllStores((prev) => [newStore, ...prev]);
-        setSelectedStoreId(id);
+        setSelectedStoreId(id, { storesOverride: nextStores });
         return { store: newStore, rawStoreKey: rawKey };
       }
 
@@ -4620,7 +4849,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        setSelectedStoreId(id);
+        const nextStores = [...accessibleStoresRef.current, newStore];
+        setSelectedStoreId(id, { storesOverride: nextStores });
       } catch (err) {
         reportFirestoreError(err, OperationType.CREATE, `payStores/${id}`);
       }
@@ -5397,13 +5627,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // and cancel/restart in-flight GET /store/:id/api-credential fetches (Prompt 62 Defect 3).
   const activeUserRef = useRef(activeUser);
   const accountRefLatest = useRef(account);
-  const accessibleStoresRef = useRef(accessibleStores);
   const allStoresRef = useRef(allStores);
   const fbUserRef = useRef(fbUser);
   const workerBaseUrlRef = useRef(platformConfig.workerBaseUrl);
   activeUserRef.current = activeUser;
   accountRefLatest.current = account;
-  accessibleStoresRef.current = accessibleStores;
   allStoresRef.current = allStores;
   fbUserRef.current = fbUser;
   workerBaseUrlRef.current = platformConfig.workerBaseUrl;
@@ -5991,14 +6219,33 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
 
       const remainingOwned = ownedStores.filter((s) => s.id !== storeId);
+      const remainingAccessible = accessibleStoresRef.current.filter((s) => s.id !== storeId);
+
+      const handlePostDeleteSelection = () => {
+        if (readPersistedSelectedStoreId() === storeId) {
+          clearPersistedSelectedStoreId();
+        }
+        if (selectedStoreId === storeId) {
+          if (remainingAccessible.length >= 2) {
+            selectAllStoresOverview({ replaceHistory: true });
+          } else if (remainingAccessible.length === 1) {
+            setSelectedStoreId(remainingAccessible[0].id, {
+              replaceHistory: true,
+              skipStorageWrite: true,
+              storesOverride: remainingAccessible,
+            });
+          } else {
+            setSelectedStoreIdState(null);
+            setIsAllStoresOverview(false);
+          }
+        }
+      };
 
       if (isAutoTest) {
         setOwnedStores(remainingOwned);
         setAllStores((prev) => prev.filter((s) => s.id !== storeId));
         setAccountActivities((prev) => [auditEntry, ...prev]);
-        if (selectedStoreId === storeId && remainingOwned[0]) {
-          setSelectedStoreId(remainingOwned[0].id);
-        }
+        handlePostDeleteSelection();
         return;
       }
 
@@ -6022,9 +6269,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setOwnedStores(remainingOwned);
         setAllStores((prev) => prev.filter((s) => s.id !== storeId));
         setAccountActivities((prev) => [auditEntry, ...prev.filter((a) => a.id !== auditEntry.id)]);
-        if (selectedStoreId === storeId && remainingOwned[0]) {
-          setSelectedStoreId(remainingOwned[0].id);
-        }
+        handlePostDeleteSelection();
       } catch (err) {
         reportFirestoreError(err, OperationType.DELETE, `payStores/${storeId}`);
       }
@@ -6035,6 +6280,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ownedStores,
       checkStoreDeleteEligibility,
       selectedStoreId,
+      selectAllStoresOverview,
       setSelectedStoreId,
       isAutoTest,
     ]
@@ -9638,12 +9884,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       hasUnreadChangelog,
       accessibleStores,
       ownedStores,
+      storesLoaded,
       pausedStoreIds,
       selectedStore,
       selectedStoreId: selectedStore?.id ?? null,
+      isAllStoresOverview,
       selectedStorePermissions,
       selectedStoreIsPaused,
       setSelectedStoreId,
+      selectAllStoresOverview,
       accountSessions,
       storeSessions,
       subscriptionReceipts,
@@ -9791,11 +10040,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       hasUnreadChangelog,
       accessibleStores,
       ownedStores,
+      storesLoaded,
       pausedStoreIds,
       selectedStore,
+      isAllStoresOverview,
       selectedStorePermissions,
       selectedStoreIsPaused,
       setSelectedStoreId,
+      selectAllStoresOverview,
       accountSessions,
       storeSessions,
       subscriptionReceipts,

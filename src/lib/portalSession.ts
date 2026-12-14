@@ -6,6 +6,7 @@ export type PublicRoute =
   | 'checkout'
   | 'setup_account'
   | 'login'
+  | 'merchant_store'
   | 'admin'
   | 'app_download';
 
@@ -31,6 +32,14 @@ export function resolveRouteFromPath(pathname: string): PublicRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/admin' || clean.startsWith('/admin/')) return 'admin';
   if (clean === '/login') return 'login';
+  if (
+    clean === '/store' ||
+    clean.startsWith('/store/') ||
+    clean === '/stores' ||
+    clean.startsWith('/stores/')
+  ) {
+    return 'merchant_store';
+  }
   if (clean === '/setup-account') return 'setup_account';
   if (clean === '/pricing' || clean === '/plans') return 'pricing';
   if (clean === '/app' || clean === '/download') return 'app_download';
@@ -249,7 +258,7 @@ export function resolveAppScreenMode(input: ResolveAppScreenModeInput): AppScree
     return 'admin_login';
   }
 
-  if (input.publicRoute === 'login') {
+  if (input.publicRoute === 'login' || input.publicRoute === 'merchant_store') {
     if (input.portalContext === 'merchant' && input.hasMerchantAccount) {
       return 'merchant_portal';
     }

@@ -14,6 +14,14 @@
     ],
     "rewrites": [
       {
+        "source": "/store/**",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/stores/**",
+        "destination": "/index.html"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

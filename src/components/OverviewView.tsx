@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowUpRight,
+  CalendarRange,
   CheckCircle2,
   Circle,
-  Clock,
-  MessageSquareWarning,
+  MessageSquareText,
+  Percent,
   Smartphone,
   Store,
   Wallet,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
+import { formatBanglaDateTime, formatBdt } from '../lib/money';
 import {
-  computeDashboardMetrics,
-  computeLast7DaysPaid,
-  formatBanglaDateTime,
-  formatBdt,
-} from '../lib/money';
+  computeCombinedOverview,
+  computeSingleStoreOverview,
+  formatSuccessRateBn,
+  getOverviewPeriodLabels,
+  OVERVIEW_DATE_RANGE_OPTIONS,
+  type OverviewDateRange,
+} from '../lib/overviewMetrics';
 import {
   computeSetupChecklist,
   evaluateDeviceFreshness,
 } from '../lib/platformLogic';
+import { resolveStoreConnectionStatus } from '../lib/webhookConnection';
+import { StoreBrandAvatar } from './PaymentMethodMarks';
+import { StoreConnectionBadge } from './WalletBadge';
 
 export type OverviewTargetTab =
   | 'sessions'
@@ -41,15 +49,24 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onStartTestVerification,
 }) => {
   const {
+    account,
+    accessibleStores,
+    ownedStores,
+    storesLoaded,
     selectedStore,
+    isAllStoresOverview,
+    setSelectedStoreId,
+    accountSessions,
     storeSessions,
-    storeSmsPartition,
+    smsList,
     devices,
     dataLoading,
     selectedStorePermissions,
     markStoreLiveManually,
   } = usePayVerify();
+
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [dateRange, setDateRange] = useState<OverviewDateRange>('7d');
   const [markingLive, setMarkingLive] = useState(false);
 
   useEffect(() => {
@@ -57,33 +74,60 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  const visibleUnmatchedSms = useMemo(
-    () => [
-      ...storeSmsPartition.storeUnmatchedRealSms,
-      ...storeSmsPartition.unattributedUnmatchedRealSms,
-    ],
-    [storeSmsPartition.storeUnmatchedRealSms, storeSmsPartition.unattributedUnmatchedRealSms]
+  const isLoadingOverview = dataLoading || !storesLoaded;
+  const showingAllStores = isAllStoresOverview && accessibleStores.length > 1;
+  const ownerAccountId = account?.id ?? null;
+
+  const combinedOverview = useMemo(
+    () =>
+      computeCombinedOverview({
+        ownerAccountId,
+        stores: ownedStores,
+        sessions: accountSessions,
+        smsList,
+        dateRange,
+        nowMs,
+      }),
+    [ownerAccountId, ownedStores, accountSessions, smsList, dateRange, nowMs]
   );
 
-  const metrics = useMemo(
-    () => computeDashboardMetrics(storeSessions, visibleUnmatchedSms, nowMs),
-    [storeSessions, visibleUnmatchedSms, nowMs]
+  const singleOverview = useMemo(() => {
+    if (!selectedStore) return null;
+    return computeSingleStoreOverview({
+      store: selectedStore,
+      sessions: accountSessions,
+      smsList,
+      allVisibleStores: accessibleStores,
+      dateRange,
+      nowMs,
+    });
+  }, [selectedStore, accountSessions, smsList, accessibleStores, dateRange, nowMs]);
+
+  const metrics = showingAllStores
+    ? combinedOverview.combined
+    : (singleOverview?.metrics ?? {
+        todayTotalPaisa: 0,
+        todayPaidCount: 0,
+        last7DaysTotalPaisa: 0,
+        rangePaidPaisa: 0,
+        rangePaidCount: 0,
+        rangeTotalSessions: 0,
+        successRatePct: 0,
+        liveSessionsCount: 0,
+        smsLogCount: 0,
+      });
+
+  const chartBuckets = showingAllStores
+    ? combinedOverview.chartBuckets
+    : (singleOverview?.chartBuckets ?? []);
+
+  const maxBucketPaisa = useMemo(
+    () => chartBuckets.reduce((max, b) => (b.totalPaisa > max ? b.totalPaisa : max), 0),
+    [chartBuckets]
   );
 
-  const last7Days = useMemo(
-    () => computeLast7DaysPaid(storeSessions, nowMs),
-    [storeSessions, nowMs]
-  );
-
-  const maxDailyPaisa = useMemo(
-    () => last7Days.reduce((max, b) => (b.totalPaisa > max ? b.totalPaisa : max), 0),
-    [last7Days]
-  );
-
-  const total7DayPaisa = useMemo(
-    () => last7Days.reduce((sum, b) => sum + b.totalPaisa, 0),
-    [last7Days]
-  );
+  const chartTotalPaisa = metrics.rangePaidPaisa;
+  const periodLabels = useMemo(() => getOverviewPeriodLabels(dateRange), [dateRange]);
 
   const activeDevices = useMemo(() => devices.filter((d) => d.active), [devices]);
   const latestDevice = useMemo(() => {
@@ -122,24 +166,258 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     }
   };
 
+  if (isLoadingOverview) {
+    return (
+      <div className="space-y-6" data-testid="overview-loading-state">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="h-8 w-44 rounded-xl bg-slate-200/80 animate-pulse" />
+          <div className="h-9 w-64 rounded-xl bg-slate-200/80 animate-pulse" />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div
+              key={i}
+              className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3"
+            >
+              <div className="h-4 w-24 rounded bg-slate-200/80 animate-pulse" />
+              <div className="h-7 w-28 rounded bg-slate-200/80 animate-pulse" />
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="h-56 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs animate-pulse" />
+          <div className="lg:col-span-2 h-56 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-testid={showingAllStores ? 'combined-overview' : 'single-store-overview'}>
+      {/* Header Row: Store/Combined Title + Date Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">ওভারভিউ</h1>
-        {!selectedStore && !dataLoading && (
-          <button
-            type="button"
-            onClick={() => onNavigate('my_stores')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700"
+        <div className="flex items-center gap-3 min-w-0">
+          {!showingAllStores && selectedStore && (
+            <StoreBrandAvatar
+              name={selectedStore.name}
+              nameEn={selectedStore.nameEn}
+              logoDataUrl={selectedStore.logoDataUrl}
+              logoUrl={selectedStore.logoUrl}
+              size="sm"
+            />
+          )}
+          <h1
+            className="text-2xl font-bold text-slate-900 tracking-tight truncate"
+            data-testid="overview-page-title"
           >
-            <Store className="w-4 h-4" />
-            প্রথম স্টোর তৈরি করুন
-          </button>
-        )}
+            {showingAllStores
+              ? 'সব স্টোর'
+              : selectedStore
+                ? selectedStore.name
+                : 'ওভারভিউ'}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(showingAllStores || selectedStore) && (
+            <div
+              role="group"
+              aria-label="তারিখ ফিল্টার"
+              data-testid="overview-date-filter"
+              className="inline-flex items-center rounded-xl bg-white border border-slate-200/90 p-1 shadow-2xs"
+            >
+              {OVERVIEW_DATE_RANGE_OPTIONS.map((opt) => {
+                const active = dateRange === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`overview-range-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => setDateRange(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      active
+                        ? 'bg-teal-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.labelBn}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!selectedStore && !showingAllStores && (
+            <button
+              type="button"
+              onClick={() => onNavigate('my_stores')}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700"
+            >
+              <Store className="w-4 h-4" />
+              প্রথম স্টোর তৈরি করুন
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Setup Checklist — shown consistently on every store's Overview */}
-      {!dataLoading && selectedStore && (
+      {/* 5 Live Stat Cards (exact parity between Combined and Single Store views) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        <div
+          className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs"
+          data-testid="overview-stat-today"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-slate-600">আজকের পেমেন্ট</span>
+            <span className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
+            {formatBdt(metrics.todayTotalPaisa)}
+          </div>
+        </div>
+
+        <div
+          className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs"
+          data-testid="overview-stat-period"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-slate-600">
+              {periodLabels.periodCardTitleBn}
+            </span>
+            <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <CalendarRange className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
+            {formatBdt(metrics.rangePaidPaisa)}
+          </div>
+        </div>
+
+        <div
+          className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs"
+          data-testid="overview-stat-success-rate"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-slate-600">সফলতার হার</span>
+            <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+              <Percent className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
+            {formatSuccessRateBn(metrics.successRatePct)}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('sessions')}
+          data-testid="overview-stat-live-sessions"
+          className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-amber-300 transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-slate-600">লাইভ সেশন</span>
+            <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <Activity className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="mt-3 flex items-baseline justify-between">
+            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+              {metrics.liveSessionsCount.toLocaleString('bn-BD')}
+            </span>
+            <ArrowUpRight className="w-4 h-4 text-slate-400" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('sms')}
+          data-testid="overview-stat-sms-count"
+          className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-teal-300 transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-slate-600">SMS লগ সংখ্যা</span>
+            <span className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+              <MessageSquareText className="w-4 h-4" />
+            </span>
+          </div>
+          <div className="mt-3 flex items-baseline justify-between">
+            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+              {metrics.smsLogCount.toLocaleString('bn-BD')}
+            </span>
+            <ArrowUpRight className="w-4 h-4 text-slate-400" />
+          </div>
+        </button>
+      </div>
+
+      {/* Combined View: Per-Store Breakdown Cards (full-width tappable rows on mobile, grid on desktop) */}
+      {showingAllStores && combinedOverview.perStoreCards.length > 0 && (
+        <div
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+          data-testid="all-stores-overview-grid"
+        >
+          {combinedOverview.perStoreCards.map(({ store: st, metrics: stMetrics }) => {
+            const connectionStatus = resolveStoreConnectionStatus(st);
+            return (
+              <button
+                key={st.id}
+                type="button"
+                data-testid={`all-stores-card-${st.id}`}
+                onClick={() => setSelectedStoreId(st.id, { section: 'overview' })}
+                className="w-full text-left bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-xs hover:border-teal-300 transition-colors space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <StoreBrandAvatar
+                      name={st.name}
+                      nameEn={st.nameEn}
+                      logoDataUrl={st.logoDataUrl}
+                      logoUrl={st.logoUrl}
+                      size="sm"
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-sm font-bold text-slate-900 truncate">
+                        {st.name}
+                      </div>
+                      <StoreConnectionBadge
+                        status={connectionStatus}
+                        compact
+                        testId={`all-stores-card-badge-${st.id}`}
+                      />
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-500">আজকের মোট</div>
+                    <div
+                      className="text-base font-bold text-teal-700 tabular-nums mt-0.5 truncate"
+                      data-testid={`all-stores-card-today-${st.id}`}
+                    >
+                      {formatBdt(stMetrics.todayTotalPaisa)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-500">লাইভ সেশন</div>
+                    <div
+                      className="text-base font-bold text-slate-900 tabular-nums mt-0.5"
+                      data-testid={`all-stores-card-live-${st.id}`}
+                    >
+                      {stMetrics.liveSessionsCount.toLocaleString('bn-BD')}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Setup Checklist — shown consistently on every single store's Overview */}
+      {!showingAllStores && selectedStore && (
         <div
           className={`bg-white rounded-2xl border p-5 shadow-xs space-y-4 ${
             checklist.allDone ? 'border-emerald-200/80' : 'border-teal-200/80'
@@ -227,83 +505,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       )}
 
-      {/* 4 Live Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">আজকের মোট পেমেন্ট</span>
-            <span className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
-              <Wallet className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
-            {dataLoading ? '—' : formatBdt(metrics.todayTotalPaisa)}
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">আজ মিলেছে কয়টা</span>
-            <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-              <CheckCircle2 className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
-            {dataLoading ? '—' : metrics.todayMatchedCount.toLocaleString('bn-BD')}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('sessions')}
-          className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-amber-300 transition-colors"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">অপেক্ষমাণ সেশন</span>
-            <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
-              <Clock className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {dataLoading ? '—' : metrics.waitingCount.toLocaleString('bn-BD')}
-            </span>
-            <ArrowUpRight className="w-4 h-4 text-slate-400" />
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('unmatched_sms')}
-          data-testid="overview-unmatched-sms-card"
-          className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-rose-300 transition-colors"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">মেলেনি এমন SMS</span>
-            <span className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center">
-              <MessageSquareWarning className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between">
-            <span
-              className="text-2xl font-bold text-slate-900 tabular-nums"
-              data-testid="overview-unmatched-sms-count"
-            >
-              {dataLoading ? '—' : metrics.unmatchedSmsCount.toLocaleString('bn-BD')}
-            </span>
-            <ArrowUpRight className="w-4 h-4 text-slate-400" />
-          </div>
-          {!dataLoading && storeSmsPartition.unattributedUnmatchedRealSms.length > 0 && (
-            <div className="mt-1.5 text-[11px] font-medium" style={{ color: '#8A5600' }}>
-              এর মধ্যে {storeSmsPartition.unattributedUnmatchedRealSms.length.toLocaleString('bn-BD')}টি স্টোর নির্ধারণ হয়নি
-            </div>
-          )}
-        </button>
-      </div>
-
-      {/* Device Status + 7-Day Paid Bar Chart */}
+      {/* Device Status + Date-Filtered Paid Bar Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Device Status Card (Feature #2) */}
+        {/* Device Status Card */}
         <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs flex flex-col justify-between gap-5">
           <div>
             <div className="flex items-center justify-between gap-3">
@@ -361,28 +565,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </button>
         </div>
 
-        {/* 7-Day Bar Chart */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs">
+        {/* Date-Filtered Paid Bar Chart */}
+        <div
+          className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs"
+          data-testid="overview-payment-chart"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
-            <h2 className="text-base font-bold text-slate-900">গত ৭ দিনের পেমেন্ট</h2>
+            <h2 className="text-base font-bold text-slate-900">{periodLabels.chartTitleBn}</h2>
             <span className="text-sm font-semibold text-teal-700 tabular-nums">
-              মোট: {formatBdt(total7DayPaisa)}
+              মোট: {formatBdt(chartTotalPaisa)}
             </span>
           </div>
 
-          {total7DayPaisa === 0 ? (
+          {chartTotalPaisa === 0 ? (
             <div className="h-44 rounded-xl bg-slate-50/80 border border-dashed border-slate-200 flex flex-col items-center justify-center text-center px-4">
               <p className="text-sm font-medium text-slate-600">
-                গত ৭ দিনে এখনো কোনো পরিশোধিত পেমেন্ট নেই
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                নতুন পেমেন্ট মিললেই এখানে দৈনিক চার্ট দেখা যাবে
+                {periodLabels.emptyChartTextBn}
               </p>
             </div>
           ) : (
             <div className="h-48 flex items-end justify-between gap-2 sm:gap-4 pt-6">
-              {last7Days.map((bucket) => {
-                const ratio = maxDailyPaisa > 0 ? bucket.totalPaisa / maxDailyPaisa : 0;
+              {chartBuckets.map((bucket) => {
+                const ratio = maxBucketPaisa > 0 ? bucket.totalPaisa / maxBucketPaisa : 0;
                 const heightPct = bucket.totalPaisa > 0 ? Math.max(10, Math.round(ratio * 100)) : 3;
                 return (
                   <div

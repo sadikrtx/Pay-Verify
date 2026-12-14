@@ -6,7 +6,7 @@ interface StoreBrandAvatarProps {
   nameEn?: string;
   logoUrl?: string;
   logoDataUrl?: string;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   testId?: string;
 }
 
@@ -37,11 +37,13 @@ export const StoreBrandAvatar: React.FC<StoreBrandAvatarProps> = ({
   const initials = getStoreInitials(name, nameEn);
 
   const dims =
-    size === 'sm'
-      ? 'w-9 h-9 rounded-xl text-xs'
-      : size === 'lg'
-        ? 'w-14 h-14 rounded-2xl text-lg'
-        : 'w-12 h-12 rounded-2xl text-sm';
+    size === 'xs'
+      ? 'w-5 h-5 rounded-md text-[10px]'
+      : size === 'sm'
+        ? 'w-9 h-9 rounded-xl text-xs'
+        : size === 'lg'
+          ? 'w-14 h-14 rounded-2xl text-lg'
+          : 'w-12 h-12 rounded-2xl text-sm';
 
   if (showImage) {
     return (

@@ -24,10 +24,18 @@ import {
   getMerchantPlanBadgeLabel,
 } from '../lib/merchantTruth';
 import {
-  buildMerchantSectionUrl,
-  readInitialMerchantSectionFromSearch,
+  buildPrettyMerchantUrl,
+  findStoreBySlug,
+  getStoreSlug,
+  parseMerchantRouteUrl,
+  readPersistedSelectedStoreId,
+} from '../lib/storeRouting';
+import {
+  isExplicitStoreSettingsTab,
+  readStoreSettingsTabFromSearch,
 } from '../lib/storeSettingsTabs';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
+import { StoreSwitcher } from './StoreSwitcher';
 import { MarketingPlansView } from './MarketingPlansView';
 import { OverviewView } from './OverviewView';
 import { SessionsView } from './SessionsView';
@@ -88,8 +96,12 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     effectivePlan,
     hasUnreadChangelog,
     accessibleStores,
+    storesLoaded,
     selectedStore,
+    selectedStoreId,
+    isAllStoresOverview,
     setSelectedStoreId,
+    selectAllStoresOverview,
     storeSessions,
     storeSmsPartition,
     deviceRejectedAlerts,
@@ -100,13 +112,11 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
 
   const [activeTab, setActiveTab] = useState<MerchantTab>(() => {
     if (typeof window === 'undefined') return 'overview';
-    return (
-      readInitialMerchantSectionFromSearch(
-        window.location.search,
-        ALL_MERCHANT_TABS,
-        'store_settings'
-      ) || 'overview'
-    );
+    const parsed = parseMerchantRouteUrl(window.location.pathname, window.location.search);
+    if (ALL_MERCHANT_TABS.includes(parsed.section)) {
+      return parsed.section;
+    }
+    return 'overview';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showInAppPlans, setShowInAppPlans] = useState(false);
@@ -131,18 +141,68 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     window.scrollTo({ top: 0 });
   }, [activeTab, showInAppPlans]);
 
+  // Canonicalize legacy (?section=...&tab=...), root (/), or /login URLs into pretty URLs
+  // ONLY AFTER storesLoaded === true so we never redirect to the wrong store while loading.
+  useEffect(() => {
+    if (!storesLoaded || typeof window === 'undefined') return;
+
+    const parsed = parseMerchantRouteUrl(window.location.pathname, window.location.search);
+
+    if (isAllStoresOverview) {
+      if (activeTab !== 'overview') {
+        setActiveTab('overview');
+      }
+      const canonical = buildPrettyMerchantUrl({
+        mode: 'all_stores',
+        currentSearch: window.location.search,
+      });
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (canonical !== current) {
+        window.history.replaceState({}, '', canonical);
+      }
+      return;
+    }
+
+    if (selectedStore) {
+      const slug = getStoreSlug(selectedStore.id, accessibleStores);
+      const settingsTab =
+        activeTab === 'store_settings' ? parsed.settingsTab : null;
+      const canonical = buildPrettyMerchantUrl({
+        mode: 'store',
+        storeSlug: slug,
+        section: activeTab,
+        settingsTab,
+        currentSearch: window.location.search,
+      });
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (canonical !== current) {
+        window.history.replaceState({}, '', canonical);
+      }
+    }
+  }, [storesLoaded, isAllStoresOverview, selectedStore, accessibleStores, activeTab]);
+
   useEffect(() => {
     const onPopState = () => {
-      const fromUrl = readInitialMerchantSectionFromSearch(
-        window.location.search,
-        ALL_MERCHANT_TABS,
-        'store_settings'
-      );
-      setActiveTab(fromUrl || 'overview');
+      const parsed = parseMerchantRouteUrl(window.location.pathname, window.location.search);
+      if (parsed.kind === 'all_stores_overview' && accessibleStores.length > 1) {
+        selectAllStoresOverview({ skipUrlUpdate: true, skipStorageClear: true });
+        setActiveTab('overview');
+        return;
+      }
+      if (parsed.kind === 'store_route' && parsed.storeSlug) {
+        const matched = findStoreBySlug(parsed.storeSlug, accessibleStores);
+        if (matched && matched.id !== selectedStoreId) {
+          setSelectedStoreId(matched.id, {
+            skipStorageWrite: true,
+            skipUrlUpdate: true,
+          });
+        }
+      }
+      setActiveTab(ALL_MERCHANT_TABS.includes(parsed.section) ? parsed.section : 'overview');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [accessibleStores, selectedStoreId, selectAllStoresOverview, setSelectedStoreId]);
 
   const waitingCount = useMemo(
     () => countActivePendingSessions(storeSessions, nowMs),
@@ -199,20 +259,70 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
   ];
 
   const selectTab = (tab: MerchantTab) => {
-    setActiveTab(tab);
     setMobileMenuOpen(false);
-    if (typeof window !== 'undefined') {
-      const nextUrl = buildMerchantSectionUrl(
-        window.location.href,
-        tab,
-        'overview',
-        'store_settings'
-      );
-      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (isAllStoresOverview) {
+      if (tab === 'overview') {
+        setActiveTab('overview');
+        selectAllStoresOverview();
+        return;
+      }
+      const savedId = readPersistedSelectedStoreId();
+      const targetStore =
+        (savedId ? accessibleStores.find((s) => s.id === savedId) : null) ||
+        accessibleStores[0] ||
+        null;
+      setActiveTab(tab);
+      if (targetStore) {
+        setSelectedStoreId(targetStore.id, {
+          section: tab,
+          settingsTab: null,
+          skipStorageWrite: true,
+        });
+      }
+      return;
+    }
+
+    setActiveTab(tab);
+    if (typeof window !== 'undefined' && selectedStore) {
+      const slug = getStoreSlug(selectedStore.id, accessibleStores);
+      const currentTabParam = new URLSearchParams(window.location.search).get('tab');
+      const preservedTab =
+        tab === 'store_settings' && isExplicitStoreSettingsTab(currentTabParam)
+          ? readStoreSettingsTabFromSearch(window.location.search)
+          : null;
+      const nextUrl = buildPrettyMerchantUrl({
+        mode: 'store',
+        storeSlug: slug,
+        section: tab,
+        settingsTab: preservedTab,
+        currentSearch: window.location.search,
+      });
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
       if (nextUrl !== currentUrl) {
         window.history.pushState({}, '', nextUrl);
       }
     }
+  };
+
+  const handleSelectAllStoresFromSwitcher = () => {
+    setActiveTab('overview');
+    selectAllStoresOverview();
+  };
+
+  const handleSelectSingleStoreFromSwitcher = (nextStoreId: string) => {
+    if (!nextStoreId) return;
+    const currentTabParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('tab')
+        : null;
+    const preservedTab =
+      activeTab === 'store_settings' && isExplicitStoreSettingsTab(currentTabParam)
+        ? readStoreSettingsTabFromSearch(window.location.search)
+        : null;
+    setSelectedStoreId(nextStoreId, {
+      section: activeTab,
+      settingsTab: preservedTab,
+    });
   };
 
   const showStoreSwitcher = accessibleStores.length > 1;
@@ -240,22 +350,14 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
         {/* Store Switcher (shown when account has >1 store) */}
         {showStoreSwitcher && (
           <div className="px-3.5 pt-3.5">
-            <label htmlFor="desktop-store-switcher" className="sr-only">
-              স্টোর নির্বাচন করুন
-            </label>
-            <select
-              id="desktop-store-switcher"
-              value={selectedStore?.id || ''}
-              onChange={(e) => setSelectedStoreId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              {accessibleStores.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.name}
-                  {st.suspended ? ' (স্থগিত)' : ''}
-                </option>
-              ))}
-            </select>
+            <StoreSwitcher
+              stores={accessibleStores}
+              selectedStore={selectedStore}
+              isAllStoresOverview={isAllStoresOverview}
+              onSelectAllStores={handleSelectAllStoresFromSwitcher}
+              onSelectStore={handleSelectSingleStoreFromSwitcher}
+              variant="desktop"
+            />
           </div>
         )}
 
@@ -347,19 +449,14 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
 
         <div className="flex items-center gap-2">
           {showStoreSwitcher && (
-            <select
-              aria-label="স্টোর নির্বাচন করুন"
-              value={selectedStore?.id || ''}
-              onChange={(e) => setSelectedStoreId(e.target.value)}
-              className="max-w-[130px] px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800"
-            >
-              {accessibleStores.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.name}
-                  {st.suspended ? ' (স্থগিত)' : ''}
-                </option>
-              ))}
-            </select>
+            <StoreSwitcher
+              stores={accessibleStores}
+              selectedStore={selectedStore}
+              isAllStoresOverview={isAllStoresOverview}
+              onSelectAllStores={handleSelectAllStoresFromSwitcher}
+              onSelectStore={handleSelectSingleStoreFromSwitcher}
+              variant="mobile"
+            />
           )}
           <button
             type="button"
@@ -665,8 +762,11 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
           {activeTab === 'my_stores' && (
             <MyStoresView
               onOpenStoreSettings={(storeId) => {
-                setSelectedStoreId(storeId);
-                selectTab('store_settings');
+                setActiveTab('store_settings');
+                setSelectedStoreId(storeId, {
+                  section: 'store_settings',
+                  settingsTab: null,
+                });
               }}
             />
           )}

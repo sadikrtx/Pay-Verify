@@ -8,6 +8,7 @@ export type SupportWidgetRoute =
   | 'checkout'
   | 'setup_account'
   | 'login'
+  | 'merchant_store'
   | 'admin'
   | 'app_download';
 
@@ -82,7 +83,7 @@ export function resolveSupportWidgetMode(input: SupportWidgetModeInput): Support
   }
 
   // Logged-out routes
-  if (input.publicRoute === 'login') return 'none';
+  if (input.publicRoute === 'login' || input.publicRoute === 'merchant_store') return 'none';
   if (input.publicRoute === 'admin') return 'none';
   if (input.publicRoute === 'checkout') return 'none';
 
