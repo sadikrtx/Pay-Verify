@@ -31,6 +31,7 @@ interface BrandedLoginPageProps {
   platformConfig: PayPlatformConfig;
   prefilledEmail?: string;
   justCreatedAccount?: boolean;
+  sessionExpiredMessage?: string | null;
   pendingGoogleLink?: PendingGoogleLinkChallenge | null;
   onEmailSignIn: (email: string, password: string, portal: 'buyer' | 'admin') => Promise<void>;
   onGoogleSignIn: (portal: 'buyer' | 'admin') => Promise<void>;
@@ -82,6 +83,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
   platformConfig,
   prefilledEmail = '',
   justCreatedAccount = false,
+  sessionExpiredMessage = null,
   pendingGoogleLink = null,
   onEmailSignIn,
   onGoogleSignIn,
@@ -301,6 +303,16 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             >
               <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
               <span>অ্যাকাউন্ট তৈরি হয়েছে — এখন লগইন করুন</span>
+            </div>
+          )}
+
+          {sessionExpiredMessage && !error && (
+            <div
+              className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm font-semibold flex items-start gap-2.5"
+              data-testid="session-expired-banner"
+            >
+              <AlertCircle className="w-4.5 h-4.5 shrink-0 mt-0.5 text-amber-600" />
+              <span>{sessionExpiredMessage}</span>
             </div>
           )}
 

@@ -179,14 +179,19 @@ import {
 } from './appReleases';
 import {
   ADMIN_NO_PERMISSION_ERROR_BN,
+  SESSION_EXPIRED_3D_MESSAGE_BN,
   STAFF_USE_ADMIN_PORTAL_ERROR_BN,
   clearLegacySharedPortalStorage,
+  clearPortalLastActiveAt,
   clearStoredPortalContext,
   clearTabBrowserSessionId,
+  evaluatePortalSessionActivity,
+  getPortalContextStorageKey,
   parseBrowserDeviceDetails,
   readStoredPortalContext,
   readTabBrowserSessionId,
   resolvePortalFromPath,
+  writePortalLastActiveAt,
   writeStoredPortalContext,
   writeTabBrowserSessionId,
   type PortalContext,
@@ -371,6 +376,8 @@ interface PayVerifyContextValue {
   portalContext: PortalContext | null;
   routePortal: FirebasePortalScope;
   setRoutePortalScope: (portal: FirebasePortalScope) => void;
+  sessionExpiredMessage: string | null;
+  clearSessionExpiredMessage: () => void;
   isAdminPortalUser: boolean;
   staffBlockedReason: string | null;
   clearStaffBlockedReason: () => void;
@@ -777,6 +784,20 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     return 'merchant';
   });
+  const [sessionExpiredNotices, setSessionExpiredNotices] = useState<
+    Record<PortalContext, string | null>
+  >({ merchant: null, admin: null });
+  const setPortalSessionExpiredNotice = useCallback(
+    (portal: PortalContext, msg: string | null) => {
+      setSessionExpiredNotices((prev) =>
+        prev[portal] === msg ? prev : { ...prev, [portal]: msg }
+      );
+    },
+    []
+  );
+  const clearSessionExpiredMessage = useCallback(() => {
+    setPortalSessionExpiredNotice(routePortalRef.current, null);
+  }, [setPortalSessionExpiredNotice]);
 
   const [platformConfig, setPlatformConfig] = useState<PayPlatformConfig>(DEFAULT_PLATFORM_CONFIG);
   const [plans, setPlans] = useState<PayPlanDoc[]>(() => (isAutoTest ? buildSeededPlans() : []));
@@ -1598,7 +1619,48 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     if (isAutoTest) return;
+    let cancelled = false;
+
+    const resetPortalSessionSlices = () => {
+      loginLoggedUidRef.current = null;
+      reattributedSmsIdsRef.current.clear();
+      setDataLoading(false);
+      setAccount(null);
+      setCurrentStaff(null);
+      setUserSessions([]);
+      setCurrentBrowserSessionId(null);
+      setOwnedStores([]);
+      setSharedStores([]);
+      setOwnedStoresLoaded(false);
+      setSharedStoresLoaded(false);
+      setStoreSelectionResolvedForUid(null);
+      setSelectedStoreIdState(null);
+      setIsAllStoresOverview(false);
+      setOwnedSessions([]);
+      setSharedSessions([]);
+      setSubscriptionSessions([]);
+      setSmsList([]);
+      setDevices([]);
+      setPairingTokens([]);
+      setAccountActivities([]);
+      setNewDeviceLoginAlert(false);
+      setAllAccounts([]);
+      setAllStores([]);
+      clearPlatformPaymentSlices();
+      setAllDevices([]);
+      setActivityLog([]);
+      setSubscriptionPurchases([]);
+      setStaffRoles([]);
+      setStaffMembers([]);
+      setMerchantSupportNotes([]);
+      setAppReleases([]);
+      setAddons([]);
+      setCoupons([]);
+      setChangelog([]);
+    };
+
     const unsub = onAuthStateChanged(activeAuth, (u) => {
+      if (cancelled) return;
       // During Step 4 account creation or portal-entry verification, hold auth transition
       // so the buyer never skips Step 5 and a non-admin never enters /admin.
       if (
@@ -1610,55 +1672,144 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       if (u) {
+        // Check 3-day sliding inactivity BEFORE rendering any portal/dashboard
+        const activityCheck = evaluatePortalSessionActivity({
+          portal: routePortal,
+          uid: u.uid,
+          forceWrite: false,
+        });
+        if (activityCheck.expired) {
+          clearStoredPortalContext(routePortal);
+          clearPortalLastActiveAt(routePortal, u.uid);
+          clearTabBrowserSessionId(routePortal);
+          setPortalContext(null);
+          setFbUser(null);
+          setPortalSessionExpiredNotice(routePortal, SESSION_EXPIRED_3D_MESSAGE_BN);
+          resetPortalSessionSlices();
+          void signOut(activeAuth)
+            .catch(() => {})
+            .finally(() => {
+              if (!cancelled) {
+                setAuthReady(true);
+              }
+            });
+          return;
+        }
+
         const storedPortal = readStoredPortalContext(u.uid, routePortal);
+        if (storedPortal === routePortal) {
+          // Valid session within 3-day window (or first restore after deploy): restart 3-day window
+          writePortalLastActiveAt(routePortal, u.uid, Date.now());
+          setPortalSessionExpiredNotice(routePortal, null);
+        }
         setPortalContext(storedPortal);
-      } else {
-        clearStoredPortalContext(routePortal);
-        clearTabBrowserSessionId(routePortal);
-        setPortalContext(null);
+        setFbUser(u);
+        setAuthReady(true);
+        return;
       }
-      setFbUser(u);
+
+      clearStoredPortalContext(routePortal);
+      clearPortalLastActiveAt(routePortal);
+      clearTabBrowserSessionId(routePortal);
+      setPortalContext(null);
+      setFbUser(null);
       setAuthReady(true);
-      if (!u) {
-        loginLoggedUidRef.current = null;
-        reattributedSmsIdsRef.current.clear();
-        setDataLoading(false);
-        setAccount(null);
-        setCurrentStaff(null);
-        setUserSessions([]);
-        setCurrentBrowserSessionId(null);
-        setOwnedStores([]);
-        setSharedStores([]);
-        setOwnedStoresLoaded(false);
-        setSharedStoresLoaded(false);
-        setStoreSelectionResolvedForUid(null);
-        setSelectedStoreIdState(null);
-        setIsAllStoresOverview(false);
-        setOwnedSessions([]);
-        setSharedSessions([]);
-        setSubscriptionSessions([]);
-        setSmsList([]);
-        setDevices([]);
-        setPairingTokens([]);
-        setAccountActivities([]);
-        setNewDeviceLoginAlert(false);
-        setAllAccounts([]);
-        setAllStores([]);
-        clearPlatformPaymentSlices();
-        setAllDevices([]);
-        setActivityLog([]);
-        setSubscriptionPurchases([]);
-        setStaffRoles([]);
-        setStaffMembers([]);
-        setMerchantSupportNotes([]);
-        setAppReleases([]);
-        setAddons([]);
-        setCoupons([]);
-        setChangelog([]);
-      }
+      resetPortalSessionSlices();
     });
-    return unsub;
-  }, [isAutoTest, activeAuth, routePortal, clearPlatformPaymentSlices]);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [isAutoTest, activeAuth, routePortal, clearPlatformPaymentSlices, setPortalSessionExpiredNotice]);
+
+  // While signed in, refresh lastActive on real activity (pointer/keyboard, route change, tab visibility)
+  // throttled to at most once every 5 minutes, and keep same-portal multi-tab sign-in/sign-out in sync.
+  useEffect(() => {
+    if (isAutoTest || !authReady || typeof window === 'undefined') return;
+    if (!fbUser) return;
+
+    const uid = fbUser.uid;
+    if (!portalContext) {
+      // If another tab of the same portal just completed login, pick up its portal context cleanly
+      const onLoggedOutStorage = (e: StorageEvent) => {
+        if (e.storageArea !== window.localStorage) return;
+        if (e.key === getPortalContextStorageKey(routePortal)) {
+          const synced = readStoredPortalContext(uid, routePortal);
+          if (synced === routePortal) {
+            writePortalLastActiveAt(routePortal, uid, Date.now());
+            setPortalSessionExpiredNotice(routePortal, null);
+            setPortalContext(synced);
+          }
+        }
+      };
+      window.addEventListener('storage', onLoggedOutStorage);
+      return () => window.removeEventListener('storage', onLoggedOutStorage);
+    }
+
+    const activePortal = portalContext;
+    const handleActivitySignal = () => {
+      const check = evaluatePortalSessionActivity({
+        portal: activePortal,
+        uid,
+        forceWrite: false,
+      });
+      if (check.expired) {
+        clearStoredPortalContext(activePortal);
+        clearPortalLastActiveAt(activePortal, uid);
+        clearTabBrowserSessionId(activePortal);
+        setPortalContext(null);
+        setFbUser(null);
+        setPortalSessionExpiredNotice(activePortal, SESSION_EXPIRED_3D_MESSAGE_BN);
+        void signOut(getPortalFirebaseRuntime(activePortal).auth).catch(() => {});
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleActivitySignal();
+      }
+    };
+
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.storageArea !== window.localStorage) return;
+      const contextKey = getPortalContextStorageKey(activePortal);
+      if (e.key === null || e.key === contextKey) {
+        const nextCtx = readStoredPortalContext(uid, activePortal);
+        if (nextCtx !== activePortal) {
+          clearTabBrowserSessionId(activePortal);
+          setPortalContext(null);
+          setCurrentBrowserSessionId(null);
+          void signOut(getPortalFirebaseRuntime(activePortal).auth).catch(() => {});
+        }
+      }
+    };
+
+    const origPushState = window.history.pushState.bind(window.history);
+    const patchedPushState: History['pushState'] = (data, unused, url) => {
+      origPushState(data, unused, url);
+      handleActivitySignal();
+    };
+    window.history.pushState = patchedPushState;
+
+    window.addEventListener('pointerdown', handleActivitySignal, { passive: true });
+    window.addEventListener('keydown', handleActivitySignal, { passive: true });
+    window.addEventListener('popstate', handleActivitySignal);
+    window.addEventListener('focus', handleActivitySignal);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('storage', onStorageSync);
+
+    return () => {
+      if (window.history.pushState === patchedPushState) {
+        window.history.pushState = origPushState;
+      }
+      window.removeEventListener('pointerdown', handleActivitySignal);
+      window.removeEventListener('keydown', handleActivitySignal);
+      window.removeEventListener('popstate', handleActivitySignal);
+      window.removeEventListener('focus', handleActivitySignal);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('storage', onStorageSync);
+    };
+  }, [isAutoTest, authReady, fbUser, portalContext, routePortal, setPortalSessionExpiredNotice]);
 
   // Bootstrap account or staff profile, run idempotent migrations, record login event, and attach listeners
   useEffect(() => {
@@ -1746,6 +1897,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 sessionId = null;
               } else if (mapped.status === 'revoked') {
                 clearStoredPortalContext(activePortal);
+                clearPortalLastActiveAt(activePortal, targetUid);
                 clearTabBrowserSessionId(activePortal);
                 setPortalContext(null);
                 setCurrentBrowserSessionId(null);
@@ -1804,6 +1956,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const selfSession = mapped.find((s) => s.id === activeTabSessionId);
             if (selfSession && selfSession.status === 'revoked') {
               clearStoredPortalContext(activePortal);
+              clearPortalLastActiveAt(activePortal, targetUid);
               clearTabBrowserSessionId(activePortal);
               setPortalContext(null);
               setCurrentBrowserSessionId(null);
@@ -1845,6 +1998,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               setCurrentStaff(null);
               setDataLoading(false);
               clearStoredPortalContext('admin');
+              clearPortalLastActiveAt('admin', uid);
               clearTabBrowserSessionId('admin');
               await signOut(activeAuth).catch(() => {});
               return;
@@ -1916,6 +2070,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   setCurrentStaff(null);
                   setStaffBlockedReason('আপনার স্টাফ অ্যাকাউন্টের অ্যাক্সেস বাতিল করা হয়েছে।');
                   clearStoredPortalContext('admin');
+                  clearPortalLastActiveAt('admin', uid);
                   clearTabBrowserSessionId('admin');
                   void signOut(activeAuth).catch(() => {});
                   return;
@@ -1927,6 +2082,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     'আপনার স্টাফ অ্যাকাউন্টটি বন্ধ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
                   );
                   clearStoredPortalContext('admin');
+                  clearPortalLastActiveAt('admin', uid);
                   clearTabBrowserSessionId('admin');
                   void signOut(activeAuth).catch(() => {});
                   return;
@@ -3770,6 +3926,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const staffData = mapStaffMember(staffSnap.id, staffSnap.data());
           if (staffData.status === 'disabled') {
             clearStoredPortalContext('admin');
+            clearPortalLastActiveAt('admin', signedInUser.uid);
             clearTabBrowserSessionId('admin');
             if (routePortalRef.current === 'admin') {
               setPortalContext(null);
@@ -3790,6 +3947,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     if (!authorized) {
       clearStoredPortalContext('admin');
+      clearPortalLastActiveAt('admin', signedInUser.uid);
       clearTabBrowserSessionId('admin');
       if (routePortalRef.current === 'admin') {
         setPortalContext(null);
@@ -3811,6 +3969,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ]);
       if (!accSnap.exists() && staffSnap.exists()) {
         clearStoredPortalContext('merchant');
+        clearPortalLastActiveAt('merchant', signedInUser.uid);
         clearTabBrowserSessionId('merchant');
         if (routePortalRef.current === 'merchant') {
           setPortalContext(null);
@@ -3845,6 +4004,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           );
           await verifyAdminPortalAuthorization(cred.user);
           writeStoredPortalContext(cred.user.uid, 'admin');
+          writePortalLastActiveAt('admin', cred.user.uid, Date.now());
+          setPortalSessionExpiredNotice('admin', null);
           adminPortalCheckingRef.current = false;
           if (routePortalRef.current === 'admin') {
             setPortalContext('admin');
@@ -3885,6 +4046,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
         await verifyMerchantPortalAuthorization(cred.user);
         writeStoredPortalContext(cred.user.uid, 'merchant');
+        writePortalLastActiveAt('merchant', cred.user.uid, Date.now());
+        setPortalSessionExpiredNotice('merchant', null);
         buyerPortalCheckingRef.current = false;
         if (routePortalRef.current === 'merchant') {
           setPortalContext('merchant');
@@ -3962,6 +4125,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (isAdmin) {
           await verifyAdminPortalAuthorization(emailCred.user);
           writeStoredPortalContext(emailCred.user.uid, 'admin');
+          writePortalLastActiveAt('admin', emailCred.user.uid, Date.now());
+          setPortalSessionExpiredNotice('admin', null);
           adminPortalCheckingRef.current = false;
           if (routePortalRef.current === 'admin') {
             setPortalContext('admin');
@@ -3972,6 +4137,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         } else {
           await verifyMerchantPortalAuthorization(emailCred.user);
           writeStoredPortalContext(emailCred.user.uid, 'merchant');
+          writePortalLastActiveAt('merchant', emailCred.user.uid, Date.now());
+          setPortalSessionExpiredNotice('merchant', null);
           buyerPortalCheckingRef.current = false;
           if (routePortalRef.current === 'merchant') {
             setPortalContext('merchant');
@@ -4039,6 +4206,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           );
           await verifyAdminPortalAuthorization(cred.user);
           writeStoredPortalContext(cred.user.uid, 'admin');
+          writePortalLastActiveAt('admin', cred.user.uid, Date.now());
+          setPortalSessionExpiredNotice('admin', null);
           adminPortalCheckingRef.current = false;
           if (routePortalRef.current === 'admin') {
             setPortalContext('admin');
@@ -4061,6 +4230,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
         await verifyMerchantPortalAuthorization(cred.user);
         writeStoredPortalContext(cred.user.uid, 'merchant');
+        writePortalLastActiveAt('merchant', cred.user.uid, Date.now());
+        setPortalSessionExpiredNotice('merchant', null);
         buyerPortalCheckingRef.current = false;
         if (routePortalRef.current === 'merchant') {
           setPortalContext('merchant');
@@ -4611,9 +4782,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const targetPortal = routePortalRef.current;
     const targetDb = getDb();
     const targetAuth = getPortalAuth();
+    const uidToClear = targetAuth.currentUser?.uid || account?.id || currentStaff?.id || null;
     const sessionIdToRevoke = currentBrowserSessionId;
     clearStoredPortalContext(targetPortal);
+    clearPortalLastActiveAt(targetPortal, uidToClear);
     clearTabBrowserSessionId(targetPortal);
+    setPortalSessionExpiredNotice(targetPortal, null);
     setPortalContext(null);
     setCurrentBrowserSessionId(null);
     if (isAutoTest) {
@@ -4641,7 +4815,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
     await signOut(targetAuth);
-  }, [currentBrowserSessionId, getDb, getPortalAuth, isAutoTest]);
+  }, [
+    account?.id,
+    currentBrowserSessionId,
+    currentStaff?.id,
+    getDb,
+    getPortalAuth,
+    isAutoTest,
+    setPortalSessionExpiredNotice,
+  ]);
 
   const revokeUserSession = useCallback(
     async (sessionId: string) => {
@@ -4692,14 +4874,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (isSelf) {
         const targetPortal = routePortalRef.current;
         const targetAuth = getPortalAuth();
+        const uidToClear = targetAuth.currentUser?.uid || account?.id || currentStaff?.id || null;
         clearStoredPortalContext(targetPortal);
+        clearPortalLastActiveAt(targetPortal, uidToClear);
         clearTabBrowserSessionId(targetPortal);
         setPortalContext(null);
         setCurrentBrowserSessionId(null);
         await signOut(targetAuth).catch(() => {});
       }
     },
-    [currentBrowserSessionId, getDb, getPortalAuth, isAutoTest, reportFirestoreError]
+    [
+      account?.id,
+      currentBrowserSessionId,
+      currentStaff?.id,
+      getDb,
+      getPortalAuth,
+      isAutoTest,
+      reportFirestoreError,
+    ]
   );
 
   const revokeOtherUserSessions = useCallback(async (): Promise<number> => {
@@ -4821,12 +5013,22 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
     clearStoredPortalContext(targetPortal);
+    clearPortalLastActiveAt(targetPortal, uid);
     clearTabBrowserSessionId(targetPortal);
+    setPortalSessionExpiredNotice(targetPortal, null);
     setPortalContext(null);
     setCurrentBrowserSessionId(null);
     await signOut(targetAuth);
     return { localSignedOut: true, workerRevocationPending: false };
-  }, [account, currentStaff?.id, getDb, getPortalAuth, isAutoTest, userSessions]);
+  }, [
+    account,
+    currentStaff?.id,
+    getDb,
+    getPortalAuth,
+    isAutoTest,
+    setPortalSessionExpiredNotice,
+    userSessions,
+  ]);
 
   const markChangelogRead = useCallback(async () => {
     if (!account) return;
@@ -10446,6 +10648,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       portalContext,
       routePortal,
       setRoutePortalScope,
+      sessionExpiredMessage: sessionExpiredNotices[routePortal],
+      clearSessionExpiredMessage,
       isAdminPortalUser,
       staffBlockedReason,
       clearStaffBlockedReason,
@@ -10603,6 +10807,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       portalContext,
       routePortal,
       setRoutePortalScope,
+      sessionExpiredNotices,
+      clearSessionExpiredMessage,
       isAdminPortalUser,
       staffBlockedReason,
       clearStaffBlockedReason,

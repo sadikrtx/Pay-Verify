@@ -52,6 +52,7 @@ const PortalRouterShell: React.FC = () => {
     currentStaff,
     routePortal,
     setRoutePortalScope,
+    sessionExpiredMessage,
     isAdminPortalUser,
     staffBlockedReason,
     clearStaffBlockedReason,
@@ -262,6 +263,7 @@ const PortalRouterShell: React.FC = () => {
           <BrandedLoginPage
             portal="admin"
             platformConfig={platformConfig}
+            sessionExpiredMessage={sessionExpiredMessage}
             pendingGoogleLink={pendingGoogleLink}
             onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
             onGoogleSignIn={(portal) => signInWithGoogle(portal)}
@@ -279,6 +281,7 @@ const PortalRouterShell: React.FC = () => {
           platformConfig={platformConfig}
           prefilledEmail={postSignupLoginState.email}
           justCreatedAccount={postSignupLoginState.justCreated}
+          sessionExpiredMessage={sessionExpiredMessage}
           pendingGoogleLink={pendingGoogleLink}
           onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
           onGoogleSignIn={(portal) => signInWithGoogle(portal)}
@@ -400,6 +403,7 @@ const PortalRouterShell: React.FC = () => {
         <BrandedLoginPage
           portal="admin"
           platformConfig={platformConfig}
+          sessionExpiredMessage={sessionExpiredMessage}
           pendingGoogleLink={pendingGoogleLink}
           onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
           onGoogleSignIn={(portal) => signInWithGoogle(portal)}
@@ -417,6 +421,7 @@ const PortalRouterShell: React.FC = () => {
         platformConfig={platformConfig}
         prefilledEmail={postSignupLoginState.email}
         justCreatedAccount={postSignupLoginState.justCreated}
+        sessionExpiredMessage={sessionExpiredMessage}
         pendingGoogleLink={pendingGoogleLink}
         onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
         onGoogleSignIn={(portal) => signInWithGoogle(portal)}

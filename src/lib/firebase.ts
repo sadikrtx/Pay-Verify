@@ -1,7 +1,7 @@
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   browserPopupRedirectResolver,
-  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
   initializeAuth,
@@ -34,16 +34,16 @@ function getOrCreateNamedApp(appName: string): FirebaseApp {
   return initializeApp(firebaseConfig, appName);
 }
 
-function initSessionScopedAuth(app: FirebaseApp): Auth {
+function initPortalLocalAuth(app: FirebaseApp): Auth {
   try {
     return initializeAuth(app, {
-      persistence: browserSessionPersistence,
+      persistence: browserLocalPersistence,
       popupRedirectResolver: browserPopupRedirectResolver,
     });
   } catch {
-    // Already initialized (e.g. module re-evaluation) — enforce sessionStorage persistence
+    // Already initialized (e.g. module re-evaluation) — enforce localStorage persistence
     const existingAuth = getAuth(app);
-    void setPersistence(existingAuth, browserSessionPersistence).catch(() => undefined);
+    void setPersistence(existingAuth, browserLocalPersistence).catch(() => undefined);
     return existingAuth;
   }
 }
@@ -53,7 +53,7 @@ function createPortalRuntime(
   appName: string
 ): PortalFirebaseRuntime {
   const app = getOrCreateNamedApp(appName);
-  const authInstance = initSessionScopedAuth(app);
+  const authInstance = initPortalLocalAuth(app);
   const dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   const storageInstance = getStorage(app);
   return {
@@ -68,9 +68,9 @@ function createPortalRuntime(
 }
 
 // Completely separate Firebase App + Auth + Firestore + Storage instances per portal.
-// Both use browserSessionPersistence (window.sessionStorage) with distinct persistence keys so:
-// 1. Merchant (/login) and Super Admin (/admin) NEVER share auth state or log each other out (even same Gmail).
-// 2. Two tabs of the same browser NEVER overwrite each other's auth state.
+// Both use browserLocalPersistence (window.localStorage) with distinct persistence keys so:
+// 1. Merchant (/login, /store/*, /) and Super Admin (/admin) NEVER share auth state or log each other out (even same Gmail).
+// 2. Signed-in sessions survive browser/tab closes and device restarts across a 3-day sliding inactivity window per portal.
 export const merchantFirebaseRuntime = createPortalRuntime('merchant', MERCHANT_FIREBASE_APP_NAME);
 export const adminFirebaseRuntime = createPortalRuntime('admin', ADMIN_FIREBASE_APP_NAME);
 
