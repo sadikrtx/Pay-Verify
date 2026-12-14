@@ -1400,7 +1400,12 @@ export async function testStoreWebhookViaWorker(
   }
 }
 
-export type WorkerStoreSaveAction = 'payment-methods' | 'settings' | 'webhook' | 'rotate-key';
+export type WorkerStoreSaveAction =
+  | 'payment-methods'
+  | 'settings'
+  | 'webhook'
+  | 'rotate-key'
+  | 'live-confirm';
 
 export interface WorkerStoreSaveResult {
   supported: boolean;
@@ -1413,7 +1418,7 @@ export interface WorkerStoreSaveResult {
 
 /**
  * Sends a server-verified merchant store update to the Cloudflare Worker
- * (`POST /store/:storeId/{payment-methods|settings|webhook|rotate-key}`).
+ * (`POST /store/:storeId/{payment-methods|settings|webhook|rotate-key|live-confirm}`).
  *
  * The Worker cryptographically verifies the Firebase ID token, checks real store ownership
  * (uid, verified ownerEmail, co-owner, or Super Admin), rejects protected fields, and writes

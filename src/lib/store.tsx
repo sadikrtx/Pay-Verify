@@ -5798,16 +5798,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ? 0
         : Math.max(0, Math.trunc(Number(target.webhookFailureCount ?? 0))) + 1;
 
-      if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId
-            ? {
-                ...s,
-                lastWebhook: nextLastWebhook,
-                webhookFailureCount: nextFailureCount,
-                lastWebhookSuccessAtMs: ok ? atMs : s.lastWebhookSuccessAtMs ?? null,
-              }
-            : s;
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              lastWebhook: nextLastWebhook,
+              webhookFailureCount: nextFailureCount,
+              lastWebhookSuccessAtMs: ok ? atMs : s.lastWebhookSuccessAtMs ?? null,
+            }
+          : s;
+
+      if (isAutoTest || handledByWorker) {
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
@@ -5821,6 +5822,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...(ok ? { lastWebhookSuccessAt: serverTimestamp() } : {}),
           updatedAt: serverTimestamp(),
         });
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
@@ -6210,9 +6214,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (target.liveConfirmedManually === true) {
         return;
       }
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId ? { ...s, liveConfirmedManually: true } : s;
+
       if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId ? { ...s, liveConfirmedManually: true } : s;
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
@@ -6223,18 +6228,45 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           liveConfirmedManually: true,
           updatedAt: serverTimestamp(),
         });
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'live-confirm',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            {}
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          }
+          if (workerRes.supported && !workerRes.ok) {
+            throw new Error(
+              workerRes.error || 'স্টোরটি লাইভ হিসেবে সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।'
+            );
+          }
+        }
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
       activeUser,
       account,
+      fbUser,
       canAdmin,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 

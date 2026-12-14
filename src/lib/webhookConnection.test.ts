@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   deriveWebsiteNameFromWebhookUrl,
   isWorkerSubdomainHost,
@@ -10,7 +12,7 @@ import {
   UNKNOWN_CONNECTED_WEBSITE_BN,
 } from './webhookConnection';
 import { mapSession, mapStore } from './storeMappers';
-import { testStoreWebhookViaWorker } from './workerClient';
+import { saveStoreViaWorker, testStoreWebhookViaWorker } from './workerClient';
 import workerDefault from '../../worker/payment-worker.js';
 
 const NOW = Date.UTC(2026, 11, 1, 10, 30, 0);
@@ -443,3 +445,78 @@ test('Worker /store/:id/webhook/test requires Bearer auth and blocks private/loo
   );
   assert.equal(ssrfRes.status, 400);
 });
+
+test('saveStoreViaWorker supports live-confirm action cleanly (success, denial, and unsupported 404)', async () => {
+  let seenUrl = '';
+  let seenMethod = '';
+  const okRes = await saveStoreViaWorker(
+    'https://worker.example.com/',
+    'store_768f145df283eddef695',
+    'live-confirm',
+    'token_merchant',
+    {},
+    (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenUrl = String(input);
+      seenMethod = String(init?.method || '');
+      return new Response(JSON.stringify({ ok: true, updatedAtMs: NOW }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch
+  );
+  assert.equal(seenUrl, 'https://worker.example.com/store/store_768f145df283eddef695/live-confirm');
+  assert.equal(seenMethod, 'POST');
+  assert.equal(okRes.supported, true);
+  assert.equal(okRes.ok, true);
+
+  const deniedRes = await saveStoreViaWorker(
+    'https://worker.example.com',
+    'store_768f145df283eddef695',
+    'live-confirm',
+    'token_other',
+    {},
+    (async () =>
+      new Response(JSON.stringify({ ok: false, error: 'অনুমতি নেই' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+  );
+  assert.equal(deniedRes.supported, true);
+  assert.equal(deniedRes.ok, false);
+  assert.equal(deniedRes.status, 403);
+
+  const unsupportedRes = await saveStoreViaWorker(
+    'https://worker.example.com',
+    'store_768f145df283eddef695',
+    'live-confirm',
+    'token_merchant',
+    {},
+    (async () => new Response('Not found', { status: 404 })) as typeof fetch
+  );
+  assert.equal(unsupportedRes.supported, false);
+  assert.equal(unsupportedRes.ok, false);
+});
+
+test('store.tsx skips Firestore updateDoc when Worker handles webhook test and falls back to live-confirm on permission error', () => {
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'store.tsx'), 'utf8');
+
+  const testWebhookBlock = storeSrc.slice(
+    storeSrc.indexOf('const testStoreWebhookConnection = useCallback'),
+    storeSrc.indexOf('const applyTestWebhookFailure =') >= 0
+      ? storeSrc.indexOf('const applyTestWebhookFailure =')
+      : storeSrc.indexOf('const createCheckoutSessionForStore =')
+  );
+  assert.ok(testWebhookBlock.includes('if (isAutoTest || handledByWorker)'));
+  const earlyReturnIdx = testWebhookBlock.indexOf('if (isAutoTest || handledByWorker)');
+  const updateDocIdx = testWebhookBlock.indexOf("await updateDoc(doc(getDb(), 'payStores', storeId)");
+  assert.ok(earlyReturnIdx > 0 && updateDocIdx > earlyReturnIdx);
+
+  const liveConfirmBlock = storeSrc.slice(
+    storeSrc.indexOf('const markStoreLiveManually = useCallback'),
+    storeSrc.indexOf('const addStoreMember = useCallback')
+  );
+  assert.ok(liveConfirmBlock.includes('isFirestorePermissionError(err)'));
+  assert.ok(liveConfirmBlock.includes("'live-confirm'"));
+  assert.ok(liveConfirmBlock.includes('saveStoreViaWorker('));
+});
+
