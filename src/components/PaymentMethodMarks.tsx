@@ -57,6 +57,8 @@ export const StoreBrandAvatar: React.FC<StoreBrandAvatarProps> = ({
         <img
           src={src}
           alt={name || nameEn || 'স্টোর লোগো'}
+          referrerPolicy="no-referrer"
+          decoding="async"
           className={isSquareUpload ? 'w-full h-full object-cover' : 'w-full h-full object-contain'}
           onError={() => setFailedSrc(src)}
         />

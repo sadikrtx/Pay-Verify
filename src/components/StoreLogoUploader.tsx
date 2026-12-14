@@ -83,7 +83,7 @@ export const StoreLogoUploader: React.FC<StoreLogoUploaderProps> = ({
             <label
               htmlFor={inputId}
               data-testid={`${testIdPrefix}-pick-btn`}
-              className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer transition-colors ${
                 disabled || uploading ? 'opacity-50 pointer-events-none' : ''
               }`}
             >
@@ -102,17 +102,13 @@ export const StoreLogoUploader: React.FC<StoreLogoUploaderProps> = ({
                 type="button"
                 data-testid={`${testIdPrefix}-remove-btn`}
                 onClick={handleRemove}
-                className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>লোগো সরান</span>
               </button>
             )}
           </div>
-
-          <p className="text-[11px] text-slate-600 leading-snug">
-            স্বয়ংক্রিয় ১:১ বর্গাকার ক্রপ ও প্রিভিউ · PNG, JPG বা WebP (সর্বোচ্চ ৫ মেগাবাইট)
-          </p>
         </div>
       </div>
 

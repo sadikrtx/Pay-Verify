@@ -17,6 +17,13 @@
         "supportPhone": { "type": "string", "maxLength": 32 },
         "landing": { "type": "object" },
         "chatWidget": { "type": "object" },
+        "latestAppVersion": { "type": "string", "maxLength": 40 },
+        "latestAppVersionCode": { "type": "integer" },
+        "appApkUrl": { "type": "string", "maxLength": 2000 },
+        "appVersionNotes": { "type": "string", "maxLength": 4000 },
+        "appUpdateMandatory": { "type": "boolean" },
+        "appUpdatePublishedAt": { "type": "string", "format": "date-time" },
+        "appReleaseId": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workerBaseUrl", "updatedAt"]
@@ -214,6 +221,7 @@
         "logoUrl": { "type": "string", "maxLength": 512 },
         "logoDataUrl": { "type": "string", "maxLength": 65000 },
         "websiteUrl": { "type": "string", "maxLength": 512 },
+        "socialLinks": { "type": "object" },
         "accentColor": { "type": "string", "maxLength": 16 },
         "memberRoles": { "type": "object" },
         "memberEmails": { "type": "object" },

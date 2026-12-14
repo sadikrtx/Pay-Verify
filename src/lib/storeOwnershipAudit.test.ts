@@ -124,3 +124,25 @@ test('buildStoreOwnershipRepairPatch outputs strictly admin-only ownership field
   });
   assert.deepEqual(Object.keys(patch).sort(), ['accountId', 'ownerEmail', 'ownerUid', 'type']);
 });
+
+test('auditStoreOwnership flags non-lowercase rawOwnerEmail casing for backfill normalization', () => {
+  const ownerAcc = makeAccount({
+    id: 'merchant_uid_case',
+    email: 'Merchant.Owner@Gmail.com',
+    isSuperAdmin: false,
+  });
+  const storeUpperEmail = makeStore({
+    id: 'store_upper_email',
+    accountId: 'merchant_uid_case',
+    rawAccountId: 'merchant_uid_case',
+    ownerUid: 'merchant_uid_case',
+    ownerEmail: 'merchant.owner@gmail.com',
+    rawOwnerEmail: 'Merchant.Owner@Gmail.com',
+  });
+
+  const summary = auditStoreOwnership([storeUpperEmail], [ownerAcc]);
+  assert.equal(summary.totalMerchantStores, 1);
+  assert.equal(summary.backfillCount, 1);
+  assert.equal(summary.items[0].codes.includes('missing_owner_metadata'), true);
+  assert.equal(summary.items[0].suggestedOwnerEmail, 'merchant.owner@gmail.com');
+});

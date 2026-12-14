@@ -130,6 +130,7 @@ import {
   redeemSubscriptionClaimToken,
   resolvePublicWorkerBaseUrl,
   revokeStoreApiCredentialViaWorker,
+  saveStoreViaWorker,
   submitSmsIngestWithSimulation,
   testStoreWebhookViaWorker,
   type StoreApiCredentialCreated,
@@ -166,7 +167,16 @@ import {
   mapStore,
   mapSubscriptionPurchase,
 } from './storeMappers';
-import { pickLatestPublishedRelease, validateVersionCode } from './appReleases';
+import {
+  buildReleaseFromPlatformConfig,
+  buildSharedAppUpdateConfigPatch,
+  isBlobUrl,
+  PERMANENT_HTTPS_URL_ERROR_BN,
+  pickLatestPublishedRelease,
+  validatePermanentApkUrl,
+  validateVersionCode,
+  validateVersionName,
+} from './appReleases';
 import {
   ADMIN_NO_PERMISSION_ERROR_BN,
   STAFF_USE_ADMIN_PORTAL_ERROR_BN,
@@ -258,6 +268,7 @@ import {
   type StaffRoleDoc,
   type StaffRuleMatrix,
   type StoreMemberRole,
+  type StoreSocialLinks,
   type StoreType,
   type TestVerificationType,
   type WalletEnabledMap,
@@ -273,8 +284,11 @@ import {
   isValidLogoDataUrl,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizeStoreSocialLinks,
   sanitizeCustomInstruction,
   syncLegacyNumbersFromAccounts,
+  validateStoreLogoUrl,
+  validateStoreSocialLinks,
   validateStoreWebsiteUrl,
 } from './checkoutFlow';
 
@@ -286,6 +300,14 @@ export function getAutomatedTestRole(): 'superadmin' | 'merchant' | 'grace' | 's
   if (val === 'grace') return 'grace';
   if (val === 'staff') return 'staff';
   return null;
+}
+
+function isFirestorePermissionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = typeof (err as { code?: unknown }).code === 'string' ? (err as { code: string }).code : '';
+  if (code === 'permission-denied' || code === 'firestore/permission-denied') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /permission[-_\s]?denied|missing or insufficient permissions/i.test(msg);
 }
 
 export interface AuthSecurityMetadata {
@@ -487,6 +509,7 @@ interface PayVerifyContextValue {
       logoUrl: string;
       logoDataUrl?: string;
       websiteUrl?: string;
+      socialLinks?: StoreSocialLinks;
       accentColor: string;
       webhookUrl?: string;
       webhookSecret?: string;
@@ -2641,23 +2664,88 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubs.push(uPlatform, uAccount, uAddons, uChangelog);
 
       if (!isAdminSession) {
+        const ownedBuckets: Record<'accountId' | 'ownerUid' | 'ownerEmail', PayStoreDoc[]> = {
+          accountId: [],
+          ownerUid: [],
+          ownerEmail: [],
+        };
+        const selfRepairedStoreIds = new Set<string>();
+
+        const publishMergedOwnedStores = () => {
+          const byId = new Map<string, PayStoreDoc>();
+          for (const bucket of [ownedBuckets.accountId, ownedBuckets.ownerUid, ownedBuckets.ownerEmail]) {
+            for (const s of bucket) {
+              byId.set(s.id, s);
+            }
+          }
+          const merged = filterMerchantVisibleStores(
+            Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs)
+          );
+          setOwnedStores(merged);
+          setOwnedStoresLoaded(true);
+
+          // Automatically self-repair missing or mismatched ownerUid / ownerEmail / accountId on own stores
+          // (authorized strictly by Firestore rule Branch 6b for the caller's own UID & verified lowercase email).
+          for (const s of merged) {
+            if (selfRepairedStoreIds.has(s.id)) continue;
+            const needsAccountIdRepair = (s.rawAccountId || s.accountId || '').trim() !== uid;
+            const needsOwnerUidRepair = (s.ownerUid || '').trim() !== uid;
+            const needsOwnerEmailRepair = Boolean(
+              fbUser.emailVerified &&
+                emailLower &&
+                (s.rawOwnerEmail ?? s.ownerEmail ?? '').trim() !== emailLower
+            );
+            if (needsAccountIdRepair || needsOwnerUidRepair || needsOwnerEmailRepair) {
+              selfRepairedStoreIds.add(s.id);
+              void updateDoc(doc(activeDb, 'payStores', s.id), {
+                accountId: uid,
+                ownerUid: uid,
+                ...(fbUser.emailVerified && emailLower ? { ownerEmail: emailLower } : {}),
+                updatedAt: serverTimestamp(),
+              }).catch(() => {
+                // Non-fatal; Super Admin audit/repair tool and Worker fallback remain available
+              });
+            }
+          }
+        };
+
         const uOwnedStores = onSnapshot(
           query(collection(activeDb, 'payStores'), where('accountId', '==', uid)),
           (snap) => {
-            setOwnedStores(
-              filterMerchantVisibleStores(
-                snap.docs
-                  .map((d) => mapStore(d.id, d.data()))
-                  .sort((a, b) => a.createdAtMs - b.createdAtMs)
-              )
-            );
-            setOwnedStoresLoaded(true);
+            ownedBuckets.accountId = snap.docs.map((d) => mapStore(d.id, d.data()));
+            publishMergedOwnedStores();
           },
           (err) => {
             setOwnedStoresLoaded(true);
             handleFirestoreError(err, OperationType.LIST, 'payStores', activeAuth);
           }
         );
+
+        const uOwnedByOwnerUid = onSnapshot(
+          query(collection(activeDb, 'payStores'), where('ownerUid', '==', uid)),
+          (snap) => {
+            ownedBuckets.ownerUid = snap.docs.map((d) => mapStore(d.id, d.data()));
+            publishMergedOwnedStores();
+          },
+          () => {
+            // Secondary ownership discovery listener; ignore if older rules reject
+          }
+        );
+        unsubs.push(uOwnedByOwnerUid);
+
+        if (fbUser.emailVerified && emailLower) {
+          const uOwnedByOwnerEmail = onSnapshot(
+            query(collection(activeDb, 'payStores'), where('ownerEmail', '==', emailLower)),
+            (snap) => {
+              ownedBuckets.ownerEmail = snap.docs.map((d) => mapStore(d.id, d.data()));
+              publishMergedOwnedStores();
+            },
+            () => {
+              // Secondary verified-email ownership discovery listener; ignore if older rules reject
+            }
+          );
+          unsubs.push(uOwnedByOwnerEmail);
+        }
 
         const uSharedStores = onSnapshot(
           query(collection(activeDb, 'payStores'), where('memberUids', 'array-contains', uid)),
@@ -3324,14 +3412,23 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Derived data
   const publishedAppRelease = useMemo(() => {
+    const platformFallback = buildReleaseFromPlatformConfig(platformConfig);
     if (account?.isSuperAdmin || canAdmin('app_updates', 'view') || isAutoTest) {
       return (
         pickLatestPublishedRelease(appReleases) ??
-        pickLatestPublishedRelease(publishedReleasesSnapshot)
+        pickLatestPublishedRelease(publishedReleasesSnapshot) ??
+        platformFallback
       );
     }
-    return pickLatestPublishedRelease(publishedReleasesSnapshot);
-  }, [account?.isSuperAdmin, canAdmin, isAutoTest, appReleases, publishedReleasesSnapshot]);
+    return pickLatestPublishedRelease(publishedReleasesSnapshot) ?? platformFallback;
+  }, [
+    account?.isSuperAdmin,
+    canAdmin,
+    isAutoTest,
+    appReleases,
+    publishedReleasesSnapshot,
+    platformConfig,
+  ]);
 
   const visibleMarketingPlans = useMemo(
     () => selectMarketingVisiblePlans(plans),
@@ -4880,22 +4977,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       rawNumberEnabled: WalletEnabledMap
     ) => {
       if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account?.isSuperAdmin);
       const isPlatformSubStoreAdmin = Boolean(
-        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
           (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
             platformConfig.subscriptionStoreId === storeId)
       );
-      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
-        throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
-      }
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
-        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
-      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+      if (!target || (!isPrivilegedAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের পেমেন্ট মাধ্যম পরিবর্তন করার অনুমতি আপনার নেই।');
       }
-      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
@@ -4903,16 +4999,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const nextEnabled = enforceEnabledRequiresSavedNumber(rawNumberEnabled, cleanedAccounts);
       const syncedNumbers = syncLegacyNumbersFromAccounts(cleanedAccounts);
 
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              paymentAccounts: cleanedAccounts,
+              numbers: syncedNumbers,
+              numberEnabled: nextEnabled,
+            }
+          : s;
+
       if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId
-            ? {
-                ...s,
-                paymentAccounts: cleanedAccounts,
-                numbers: syncedNumbers,
-                numberEnabled: nextEnabled,
-              }
-            : s;
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
@@ -4936,18 +5033,42 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'payment-methods',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            {
+              paymentAccounts: cleanedAccounts,
+              numberEnabled: nextEnabled,
+            }
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          }
+          if (workerRes.supported && !workerRes.ok) {
+            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+          }
+        }
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
       activeUser,
       account,
+      fbUser,
       canAdmin,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
-      pausedStoreIds,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 
@@ -4964,6 +5085,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         logoUrl: string;
         logoDataUrl?: string;
         websiteUrl?: string;
+        socialLinks?: StoreSocialLinks;
         accentColor: string;
         webhookUrl?: string;
         webhookSecret?: string;
@@ -5003,10 +5125,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       );
 
       const sessionMinutes = Math.min(120, Math.max(5, Math.trunc(Number(input.sessionMinutes) || 15)));
-      const logoUrl = input.logoUrl.trim().slice(0, 512);
-      if (logoUrl && !isSafeHttpUrl(logoUrl)) {
-        throw new Error('লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
+      const logoCheck = validateStoreLogoUrl(input.logoUrl);
+      if (!logoCheck.valid) {
+        throw new Error(logoCheck.errorBn || 'লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
       }
+      const logoUrl = logoCheck.normalized;
       const logoDataUrl =
         input.logoDataUrl !== undefined ? input.logoDataUrl.trim() : target.logoDataUrl || '';
       if (logoDataUrl && !isValidLogoDataUrl(logoDataUrl)) {
@@ -5019,6 +5142,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           throw new Error(websiteCheck.errorBn || 'সঠিক ওয়েবসাইট ঠিকানা লিখুন।');
         }
         websiteUrl = websiteCheck.normalized;
+      }
+      let socialLinks = normalizeStoreSocialLinks(target.socialLinks);
+      if (input.socialLinks !== undefined) {
+        const socialCheck = validateStoreSocialLinks(input.socialLinks);
+        if (!socialCheck.valid) {
+          throw new Error(socialCheck.errorBn || 'সঠিক সোশ্যাল লিংক লিখুন।');
+        }
+        socialLinks = socialCheck.normalized;
       }
       const accentColor = isValidHexColor(input.accentColor)
         ? input.accentColor.trim()
@@ -5044,6 +5175,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         logoUrl,
         logoDataUrl,
         websiteUrl,
+        socialLinks,
         accentColor,
         webhookUrl,
       };
@@ -5058,37 +5190,39 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         patch.webhookUpdatedAt = serverTimestamp();
       }
 
-      if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId
-            ? {
-                ...s,
-                name,
-                nameEn,
-                paymentAccounts: canonicalAccounts,
-                numbers: syncedNumbers,
-                numberEnabled: syncedEnabled,
-                uniquePaisa: Boolean(input.uniquePaisa),
-                sessionMinutes,
-                logoUrl,
-                logoDataUrl,
-                websiteUrl,
-                accentColor,
-                webhookUrl,
-                webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
-                webhookSecretTail: newSecretTrimmed
-                  ? newSecretTrimmed.slice(-4)
-                  : s.webhookSecretTail ?? null,
-                webhookSecretCreatedAtMs: newSecretTrimmed
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              name,
+              nameEn,
+              paymentAccounts: canonicalAccounts,
+              numbers: syncedNumbers,
+              numberEnabled: syncedEnabled,
+              uniquePaisa: Boolean(input.uniquePaisa),
+              sessionMinutes,
+              logoUrl,
+              logoDataUrl,
+              websiteUrl,
+              socialLinks,
+              accentColor,
+              webhookUrl,
+              webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
+              webhookSecretTail: newSecretTrimmed
+                ? newSecretTrimmed.slice(-4)
+                : s.webhookSecretTail ?? null,
+              webhookSecretCreatedAtMs: newSecretTrimmed
+                ? nowMs
+                : s.webhookSecretCreatedAtMs ?? null,
+              webhookUpdatedAtMs:
+                newSecretTrimmed ||
+                (input.webhookUrl !== undefined && webhookUrl !== s.webhookUrl)
                   ? nowMs
-                  : s.webhookSecretCreatedAtMs ?? null,
-                webhookUpdatedAtMs:
-                  newSecretTrimmed ||
-                  (input.webhookUrl !== undefined && webhookUrl !== s.webhookUrl)
-                    ? nowMs
-                    : s.webhookUpdatedAtMs ?? null,
-              }
-            : s;
+                  : s.webhookUpdatedAtMs ?? null,
+            }
+          : s;
+
+      if (isAutoTest) {
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
@@ -5101,19 +5235,64 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...patch,
           updatedAt: serverTimestamp(),
         });
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+          const workerPayload: Record<string, unknown> = {
+            name,
+            nameEn,
+            paymentAccounts: canonicalAccounts,
+            numberEnabled: syncedEnabled,
+            uniquePaisa: Boolean(input.uniquePaisa),
+            sessionMinutes,
+            logoUrl,
+            logoDataUrl,
+            websiteUrl,
+            socialLinks,
+            accentColor,
+            webhookUrl,
+            ...(typeof patch.webhookSecretHash === 'string'
+              ? {
+                  webhookSecretHash: patch.webhookSecretHash,
+                  webhookSecretTail: patch.webhookSecretTail,
+                }
+              : {}),
+          };
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'settings',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            workerPayload
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          }
+          if (workerRes.supported && !workerRes.ok) {
+            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+          }
+        }
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
       activeUser,
       account,
+      fbUser,
       canAdmin,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 
@@ -5211,20 +5390,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         enabledNames.length > 0 ? enabledNames.join(', ') : 'কোনোটিই নয়'
       }`.slice(0, 400);
 
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              name,
+              nameEn,
+              logoUrl,
+              logoDataUrl,
+              numberEnabled: nextEnabled,
+              numbers: syncedNumbers,
+              paymentAccounts: cleanedAccounts,
+            }
+          : s;
+
       if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId
-            ? {
-                ...s,
-                name,
-                nameEn,
-                logoUrl,
-                logoDataUrl,
-                numberEnabled: nextEnabled,
-                numbers: syncedNumbers,
-                paymentAccounts: cleanedAccounts,
-              }
-            : s;
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
@@ -5258,8 +5438,38 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           paymentAccounts: cleanedAccounts,
           updatedAt: serverTimestamp(),
         });
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'settings',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            {
+              name,
+              nameEn,
+              logoUrl,
+              logoDataUrl,
+              numberEnabled: nextEnabled,
+              paymentAccounts: cleanedAccounts,
+            }
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+          } else if (workerRes.supported && !workerRes.ok) {
+            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+          } else {
+            reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+          }
+        } else {
+          reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        }
       }
 
       // Log owner-side branding change in payActivity (non-blocking if rules reject)
@@ -5284,11 +5494,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       activeUser,
       account,
+      fbUser,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 
@@ -5395,24 +5608,25 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         patch.webhookSecretCreatedAt = serverTimestamp();
       }
 
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              webhookUrl: nextUrl,
+              ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
+              ...(hasWebsiteUrlUpdate ? { websiteUrl: nextWebsiteUrl } : {}),
+              webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
+              webhookSecretTail: newSecretTrimmed
+                ? newSecretTrimmed.slice(-4)
+                : s.webhookSecretTail ?? null,
+              webhookSecretCreatedAtMs: newSecretTrimmed
+                ? nowMs
+                : s.webhookSecretCreatedAtMs ?? null,
+              webhookUpdatedAtMs: nowMs,
+            }
+          : s;
+
       if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId
-            ? {
-                ...s,
-                webhookUrl: nextUrl,
-                ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
-                ...(hasWebsiteUrlUpdate ? { websiteUrl: nextWebsiteUrl } : {}),
-                webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
-                webhookSecretTail: newSecretTrimmed
-                  ? newSecretTrimmed.slice(-4)
-                  : s.webhookSecretTail ?? null,
-                webhookSecretCreatedAtMs: newSecretTrimmed
-                  ? nowMs
-                  : s.webhookSecretCreatedAtMs ?? null,
-                webhookUpdatedAtMs: nowMs,
-              }
-            : s;
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
@@ -5425,18 +5639,51 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+          const workerPayload: Record<string, unknown> = {
+            webhookUrl: nextUrl,
+            ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
+            ...(hasWebsiteUrlUpdate ? { websiteUrl: nextWebsiteUrl } : {}),
+            ...(typeof patch.webhookSecretHash === 'string'
+              ? {
+                  webhookSecretHash: patch.webhookSecretHash,
+                  webhookSecretTail: patch.webhookSecretTail,
+                }
+              : {}),
+          };
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'webhook',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            workerPayload
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          }
+          if (workerRes.supported && !workerRes.ok) {
+            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+          }
+        }
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
       activeUser,
       account,
+      fbUser,
       canAdmin,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 
@@ -5529,17 +5776,22 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
-      const cleanUrl = formatWebhookDestinationHostPath(targetUrl);
+      const cleanUrl = (formatWebhookDestinationHostPath(targetUrl) || '').slice(0, 256);
+      const safeStatus = typeof status === 'string' ? status.slice(0, 24) : status;
+      const safeError =
+        typeof errorMsg === 'string' && errorMsg.trim()
+          ? errorMsg.trim().slice(0, 280)
+          : `HTTP ${String(safeStatus)}`;
       const nextLastWebhook: LastWebhookInfo = {
         ok,
-        status,
+        status: safeStatus,
         orderId: 'TEST_PING',
         at: atMs,
         isTestPing: true,
         ...(cleanUrl ? { url: cleanUrl } : {}),
         ...(ok
           ? { error: null, lastSuccessAt: atMs }
-          : { error: errorMsg || `HTTP ${String(status)}` }),
+          : { error: safeError }),
       };
 
       const nextFailureCount = ok
@@ -5614,11 +5866,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const { rawKey, keyHash } = await generateStoreKey();
       const nowMs = Date.now();
 
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? { ...s, storeKeyHash: keyHash, storeKeyLegacy: false, storeKeyCreatedAtMs: nowMs }
+          : s;
+
       if (isAutoTest) {
-        const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
-          s.id === storeId
-            ? { ...s, storeKeyHash: keyHash, storeKeyLegacy: false, storeKeyCreatedAtMs: nowMs }
-            : s;
         setOwnedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
         return rawKey;
@@ -5632,6 +5885,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'rotate-key',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            { storeKeyHash: keyHash }
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return rawKey;
+          }
+          if (workerRes.supported && !workerRes.ok) {
+            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+          }
+        }
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
       return rawKey;
@@ -5639,11 +5910,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       activeUser,
       account,
+      fbUser,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 
@@ -8387,19 +8661,44 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error('APK ভার্সন পাবলিশ করার অনুমতি আপনার নেই (সম্পাদনা সুইচ প্রয়োজন)।');
       }
       const actor = getAdminActorMeta();
-      const versionName = draft.versionName.trim().slice(0, 40);
-      if (!versionName) {
-        throw new Error('ভার্সন নাম লিখুন (যেমন: 1.2.0)।');
+      const nameCheck = validateVersionName(draft.versionName);
+      if (!nameCheck.valid) {
+        throw new Error(nameCheck.errorBn || 'ভার্সন নাম সংখ্যায় হতে হবে (যেমন: 1.0 বা 1.1)।');
       }
+      const versionName = nameCheck.normalized;
+
       const versionCode = Math.trunc(Number(draft.versionCode));
-      const codeCheck = validateVersionCode(versionCode, appReleases, existingReleaseId);
+      const livePublishedCode =
+        publishedAppRelease?.versionCode ?? platformConfig.latestAppVersionCode ?? 0;
+      const codeCheck = validateVersionCode(versionCode, appReleases, existingReleaseId, {
+        livePublishedCode,
+        publishing: Boolean(draft.publishNow),
+      });
       if (!codeCheck.valid) {
         throw new Error(codeCheck.errorBn || 'সঠিক ভার্সন কোড দিন।');
       }
-      const apkUrl = draft.apkUrl.trim().slice(0, 2000);
-      if (!apkUrl) {
-        throw new Error('APK ফাইল আপলোড করুন অথবা ডাউনলোড লিংক দিন।');
+
+      const rawApkUrl = (draft.apkUrl || '').trim().slice(0, 2000);
+      if (isBlobUrl(rawApkUrl)) {
+        throw new Error(PERMANENT_HTTPS_URL_ERROR_BN);
       }
+      let apkUrl = rawApkUrl;
+      if (draft.publishNow) {
+        const urlCheck = validatePermanentApkUrl(rawApkUrl);
+        if (!urlCheck.valid) {
+          throw new Error(urlCheck.errorBn || PERMANENT_HTTPS_URL_ERROR_BN);
+        }
+        apkUrl = urlCheck.normalized;
+      } else if (!apkUrl) {
+        throw new Error('স্থায়ী https ডাউনলোড লিংক দিন অথবা APK ফাইল আপলোড করুন।');
+      } else {
+        const urlCheck = validatePermanentApkUrl(rawApkUrl);
+        if (!urlCheck.valid) {
+          throw new Error(urlCheck.errorBn || PERMANENT_HTTPS_URL_ERROR_BN);
+        }
+        apkUrl = urlCheck.normalized;
+      }
+
       const storagePath =
         typeof draft.storagePath === 'string' && draft.storagePath.trim()
           ? draft.storagePath.trim().slice(0, 400)
@@ -8432,6 +8731,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updatedAtMs: nowMs,
       };
 
+      // Compute the resulting shared `payPlatform/config` app-update fields
+      const remainingValidPublished = !published
+        ? pickLatestPublishedRelease(appReleases.filter((r) => r.id !== id))
+        : null;
+      const shouldUpdateSharedConfig = published || Boolean(existing?.published);
+      const nextLiveForSharedConfig = published ? savedRelease : remainingValidPublished;
+      const sharedConfigPatch = buildSharedAppUpdateConfigPatch(nextLiveForSharedConfig);
+
       const actId = generateDocId('act');
       const actAction = published
         ? 'publish_app_release'
@@ -8454,6 +8761,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             (a, b) => b.versionCode - a.versionCode || b.createdAtMs - a.createdAtMs
           );
         });
+        if (shouldUpdateSharedConfig) {
+          setPlatformConfig((prev) => ({
+            ...prev,
+            latestAppVersion: sharedConfigPatch.latestAppVersion,
+            latestAppVersionCode: sharedConfigPatch.latestAppVersionCode,
+            appApkUrl: sharedConfigPatch.appApkUrl,
+            appVersionNotes: sharedConfigPatch.appVersionNotes,
+            appUpdateMandatory: sharedConfigPatch.appUpdateMandatory,
+            appUpdatePublishedAtMs: nextLiveForSharedConfig
+              ? nextLiveForSharedConfig.publishedAtMs ?? nowMs
+              : null,
+            appReleaseId: sharedConfigPatch.appReleaseId,
+            updatedAtMs: nowMs,
+          }));
+        }
         setActivityLog((prev) => [
           {
             id: actId,
@@ -8511,6 +8833,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
         }
 
+        // Write ONE shared app-update config into `payPlatform/config` so Worker `/app/version`
+        // and `/api/public/app-version` immediately reflect the published release.
+        if (shouldUpdateSharedConfig) {
+          batch.set(
+            doc(getDb(), 'payPlatform', 'config'),
+            {
+              ...sharedConfigPatch,
+              appUpdatePublishedAt: nextLiveForSharedConfig
+                ? nextLiveForSharedConfig.publishedAtMs
+                  ? Timestamp.fromMillis(nextLiveForSharedConfig.publishedAtMs)
+                  : serverTimestamp()
+                : null,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+
         batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
@@ -8529,7 +8869,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       return savedRelease;
     },
-    [canAdmin, getAdminActorMeta, appReleases, isAutoTest]
+    [
+      canAdmin,
+      getAdminActorMeta,
+      appReleases,
+      publishedAppRelease,
+      platformConfig.latestAppVersionCode,
+      isAutoTest,
+      reportFirestoreError,
+    ]
   );
 
   const adminTogglePublishAppRelease = useCallback(
@@ -8542,9 +8890,44 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!target) {
         throw new Error('ভার্সন খুঁজে পাওয়া যায়নি।');
       }
+
+      let normalizedName = target.versionName;
+      let normalizedUrl = target.apkUrl;
+      if (publish) {
+        const nameCheck = validateVersionName(target.versionName);
+        if (!nameCheck.valid) {
+          throw new Error(nameCheck.errorBn || 'ভার্সন নাম সংখ্যায় হতে হবে (যেমন: 1.0 বা 1.1)।');
+        }
+        normalizedName = nameCheck.normalized;
+
+        const urlCheck = validatePermanentApkUrl(target.apkUrl);
+        if (!urlCheck.valid) {
+          throw new Error(urlCheck.errorBn || PERMANENT_HTTPS_URL_ERROR_BN);
+        }
+        normalizedUrl = urlCheck.normalized;
+
+        const otherLive = pickLatestPublishedRelease(appReleases.filter((r) => r.id !== releaseId));
+        if (otherLive && target.versionCode <= otherLive.versionCode) {
+          throw new Error(
+            `লাইভ ভার্সনের কোড (${otherLive.versionCode.toLocaleString('bn-BD')}) থেকে বড় ভার্সন কোড দিন (যেমন: ${(otherLive.versionCode + 1).toLocaleString('bn-BD')})।`
+          );
+        }
+      }
+
       const nowMs = Date.now();
+      const nextLiveRelease = publish
+        ? {
+            ...target,
+            versionName: normalizedName,
+            apkUrl: normalizedUrl,
+            published: true,
+            publishedAtMs: nowMs,
+          }
+        : pickLatestPublishedRelease(appReleases.filter((r) => r.id !== releaseId));
+      const sharedConfigPatch = buildSharedAppUpdateConfigPatch(nextLiveRelease);
+
       const actId = generateDocId('act');
-      const detail = `Android App v${target.versionName} (কোড ${target.versionCode}) — ${
+      const detail = `Android App v${normalizedName} (কোড ${target.versionCode}) — ${
         publish ? 'পাবলিশ করা হয়েছে' : 'আনপাবলিশ করা হয়েছে'
       }`;
 
@@ -8554,6 +8937,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (r.id === releaseId) {
               return {
                 ...r,
+                versionName: normalizedName,
+                apkUrl: normalizedUrl,
                 published: publish,
                 publishedAtMs: publish ? nowMs : null,
                 updatedAtMs: nowMs,
@@ -8565,6 +8950,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return r;
           })
         );
+        setPlatformConfig((prev) => ({
+          ...prev,
+          latestAppVersion: sharedConfigPatch.latestAppVersion,
+          latestAppVersionCode: sharedConfigPatch.latestAppVersionCode,
+          appApkUrl: sharedConfigPatch.appApkUrl,
+          appVersionNotes: sharedConfigPatch.appVersionNotes,
+          appUpdateMandatory: sharedConfigPatch.appUpdateMandatory,
+          appUpdatePublishedAtMs: nextLiveRelease ? nowMs : null,
+          appReleaseId: sharedConfigPatch.appReleaseId,
+          updatedAtMs: nowMs,
+        }));
         setActivityLog((prev) => [
           {
             id: actId,
@@ -8595,10 +8991,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
         batch.update(doc(getDb(), 'appReleases', releaseId), {
+          versionName: normalizedName,
+          apkUrl: normalizedUrl,
           published: publish,
           publishedAt: publish ? serverTimestamp() : null,
           updatedAt: serverTimestamp(),
         });
+        batch.set(
+          doc(getDb(), 'payPlatform', 'config'),
+          {
+            ...sharedConfigPatch,
+            appUpdatePublishedAt: nextLiveRelease ? serverTimestamp() : null,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
         batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
@@ -8614,7 +9021,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.UPDATE, `appReleases/${releaseId}`);
       }
     },
-    [canAdmin, getAdminActorMeta, appReleases, isAutoTest]
+    [canAdmin, getAdminActorMeta, appReleases, isAutoTest, reportFirestoreError]
   );
 
   const adminDeleteAppRelease = useCallback(
@@ -8629,8 +9036,27 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ? `Android App v${target.versionName} (কোড ${target.versionCode}) ডিলিট করা হয়েছে`
         : `Android App ভার্সন ডিলিট (${releaseId})`;
 
+      const wasLive = Boolean(target?.published || platformConfig.appReleaseId === releaseId);
+      const nextLiveRelease = wasLive
+        ? pickLatestPublishedRelease(appReleases.filter((r) => r.id !== releaseId))
+        : null;
+      const sharedConfigPatch = wasLive ? buildSharedAppUpdateConfigPatch(nextLiveRelease) : null;
+
       if (isAutoTest) {
         setAppReleases((prev) => prev.filter((r) => r.id !== releaseId));
+        if (wasLive && sharedConfigPatch) {
+          setPlatformConfig((prev) => ({
+            ...prev,
+            latestAppVersion: sharedConfigPatch.latestAppVersion,
+            latestAppVersionCode: sharedConfigPatch.latestAppVersionCode,
+            appApkUrl: sharedConfigPatch.appApkUrl,
+            appVersionNotes: sharedConfigPatch.appVersionNotes,
+            appUpdateMandatory: sharedConfigPatch.appUpdateMandatory,
+            appUpdatePublishedAtMs: nextLiveRelease?.publishedAtMs ?? null,
+            appReleaseId: sharedConfigPatch.appReleaseId,
+            updatedAtMs: Date.now(),
+          }));
+        }
         setActivityLog((prev) => [
           {
             id: actId,
@@ -8651,12 +9077,27 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try {
           await deleteObject(storageRef(getPortalStorage(), target.storagePath));
         } catch {
-          // Ignore if Storage object was already deleted or stored via local fallback
+          // Ignore if Storage object was already deleted
         }
       }
       try {
         const batch = writeBatch(getDb());
         batch.delete(doc(getDb(), 'appReleases', releaseId));
+        if (wasLive && sharedConfigPatch) {
+          batch.set(
+            doc(getDb(), 'payPlatform', 'config'),
+            {
+              ...sharedConfigPatch,
+              appUpdatePublishedAt: nextLiveRelease
+                ? nextLiveRelease.publishedAtMs
+                  ? Timestamp.fromMillis(nextLiveRelease.publishedAtMs)
+                  : serverTimestamp()
+                : null,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
         batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
@@ -8672,7 +9113,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.DELETE, `appReleases/${releaseId}`);
       }
     },
-    [canAdmin, getAdminActorMeta, appReleases, isAutoTest]
+    [
+      canAdmin,
+      getAdminActorMeta,
+      appReleases,
+      platformConfig.appReleaseId,
+      isAutoTest,
+      reportFirestoreError,
+    ]
   );
 
   const recordAppReleaseDownload = useCallback(

@@ -111,13 +111,22 @@ export function auditStoreOwnership(
       issueLabelsBn.push('ownerEmail মালিকের ইমেইলের সাথে মিলছে না');
     }
 
+    const rawOwnerEmailTrimmed = (store.rawOwnerEmail ?? store.ownerEmail ?? '').trim();
+    const hasEmailCaseMismatch =
+      Boolean(rawOwnerEmailTrimmed) && rawOwnerEmailTrimmed !== currentOwnerEmail;
+
     if (
       resolvedOwner &&
-      (!currentOwnerUid || !currentOwnerEmail) &&
-      !codes.includes('owner_uid_mismatch')
+      (!currentOwnerUid || !currentOwnerEmail || hasEmailCaseMismatch) &&
+      !codes.includes('owner_uid_mismatch') &&
+      !codes.includes('owner_email_mismatch')
     ) {
       codes.push('missing_owner_metadata');
-      issueLabelsBn.push('ownerUid / ownerEmail ব্যাকফিল বাকি');
+      issueLabelsBn.push(
+        hasEmailCaseMismatch
+          ? 'ownerEmail ছোট হাতের অক্ষরে সংরক্ষিত নয়'
+          : 'ownerUid / ownerEmail ব্যাকফিল বাকি'
+      );
     }
 
     if (codes.length === 0) continue;

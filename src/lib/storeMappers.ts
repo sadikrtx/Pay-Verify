@@ -5,7 +5,9 @@ import {
   enforceEnabledRequiresSavedNumber,
   isValidLogoDataUrl,
   normalizePaymentAccounts,
+  normalizeStoreSocialLinks,
   syncLegacyNumbersFromAccounts,
+  validateStoreLogoUrl,
   validateStoreWebsiteUrl,
 } from './checkoutFlow';
 import { cloneDefaultLandingConfig, normalizeLandingConfig } from './landingConfig';
@@ -64,6 +66,13 @@ export const DEFAULT_PLATFORM_CONFIG: PayPlatformConfig = {
   supportPhone: '',
   landing: cloneDefaultLandingConfig(),
   chatWidget: null,
+  latestAppVersion: '',
+  latestAppVersionCode: 0,
+  appApkUrl: '',
+  appVersionNotes: '',
+  appUpdateMandatory: false,
+  appUpdatePublishedAtMs: null,
+  appReleaseId: null,
   updatedAtMs: null,
 };
 
@@ -103,6 +112,13 @@ export function mapPlatformConfig(d: DocumentData): PayPlatformConfig {
     supportPhone: typeof d.supportPhone === 'string' ? d.supportPhone.trim() : '',
     landing: normalizeLandingConfig(d.landing),
     chatWidget: mapChatWidgetConfig(d.chatWidget),
+    latestAppVersion: typeof d.latestAppVersion === 'string' ? d.latestAppVersion.trim().slice(0, 40) : '',
+    latestAppVersionCode: Math.max(0, Math.trunc(Number(d.latestAppVersionCode ?? 0))),
+    appApkUrl: typeof d.appApkUrl === 'string' ? d.appApkUrl.trim().slice(0, 2000) : '',
+    appVersionNotes: typeof d.appVersionNotes === 'string' ? d.appVersionNotes.trim().slice(0, 4000) : '',
+    appUpdateMandatory: Boolean(d.appUpdateMandatory),
+    appUpdatePublishedAtMs: parseTimestampMs(d.appUpdatePublishedAt),
+    appReleaseId: typeof d.appReleaseId === 'string' && d.appReleaseId.trim() ? d.appReleaseId.trim() : null,
     updatedAtMs: parseTimestampMs(d.updatedAt),
   };
 }
@@ -388,8 +404,8 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
   const rawAccountId = typeof d.accountId === 'string' ? d.accountId.trim() : '';
   const rawType = typeof d.type === 'string' ? d.type.trim() : '';
   const rawOwnerUid = typeof d.ownerUid === 'string' ? d.ownerUid.trim() : '';
-  const rawOwnerEmail =
-    typeof d.ownerEmail === 'string' ? d.ownerEmail.trim().toLowerCase() : '';
+  const rawOwnerEmailTrimmed = typeof d.ownerEmail === 'string' ? d.ownerEmail.trim() : '';
+  const rawOwnerEmail = rawOwnerEmailTrimmed.toLowerCase();
 
   const isPlatformStore =
     id === PLATFORM_SUBSCRIPTION_STORE_ID ||
@@ -401,6 +417,7 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     accountId: isPlatformStore ? PLATFORM_STORE_ACCOUNT_ID : rawAccountId,
     ownerUid: rawOwnerUid || null,
     ownerEmail: rawOwnerEmail || null,
+    rawOwnerEmail: rawOwnerEmailTrimmed,
     rawAccountId,
     rawType,
     name: String(d.name || 'স্টোর'),
@@ -454,9 +471,15 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
             (d.lastWebhook as LastWebhookInfo).ok === false
           ? 1
           : 0,
-    logoUrl: String(d.logoUrl || ''),
+    logoUrl: (() => {
+      const rawLogo = typeof d.logoUrl === 'string' ? d.logoUrl.trim() : '';
+      if (!rawLogo) return '';
+      const check = validateStoreLogoUrl(rawLogo);
+      return check.valid ? check.normalized : rawLogo.slice(0, 512);
+    })(),
     logoDataUrl: isValidLogoDataUrl(rawLogoDataUrl) ? rawLogoDataUrl : '',
     websiteUrl: validateStoreWebsiteUrl(typeof d.websiteUrl === 'string' ? d.websiteUrl : '').normalized,
+    socialLinks: normalizeStoreSocialLinks(d.socialLinks),
     accentColor:
       typeof d.accentColor === 'string' && isValidHexColor(d.accentColor)
         ? d.accentColor
@@ -579,6 +602,7 @@ export function buildPlatformSubscriptionStoreSeed(
     logoUrl: mappedLegacy?.logoUrl || '',
     logoDataUrl: mappedLegacy?.logoDataUrl || '',
     websiteUrl: mappedLegacy?.websiteUrl || '',
+    socialLinks: normalizeStoreSocialLinks(mappedLegacy?.socialLinks),
     accentColor: mappedLegacy?.accentColor || DEFAULT_STORE_ACCENT,
     memberRoles: {},
     memberEmails: {},

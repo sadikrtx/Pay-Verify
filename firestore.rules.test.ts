@@ -392,14 +392,121 @@ test('firestore.rules supports dual-role Super Admin merchant ownership, ownerUi
   assert.ok(!repairKeys.includes("'paymentAccounts'"));
   assert.ok(!repairKeys.includes("'storeKeyHash'"));
 
-  // Non-platform guard must safely handle missing type/accountId on legacy docs
-  assert.match(updateBlock, /\(!incoming\(\)\.keys\(\)\.hasAny\(\['type'\]\) \|\| incoming\(\)\.type != 'platform'\)/);
+  // Non-platform guard must safely allow partial updates on legacy docs without mutating accountId/type to platform
+  assert.match(
+    updateBlock,
+    /\(!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['type'\]\) \|\| incoming\(\)\.type != 'platform'\)/
+  );
+  assert.match(
+    updateBlock,
+    /\(!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['accountId'\]\) \|\| incoming\(\)\.accountId != 'platform'\)/
+  );
+
+  // Branch 5b: Super Admin may update any merchant store's payment numbers, branding, logo, webhook, or store key
+  const superAdminMerchantUpdateMatch = updateBlock.match(
+    /\/\/ 5b\) Super Admin[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(superAdminMerchantUpdateMatch, 'Expected Branch 5b Super Admin store update allowlist');
+  const superAdminKeys = superAdminMerchantUpdateMatch[1];
+  for (const key of ["'paymentAccounts'", "'numbers'", "'numberEnabled'", "'name'", "'webhookUrl'", "'storeKeyHash'", "'updatedAt'"]) {
+    assert.ok(superAdminKeys.includes(key), `Super Admin store update allowlist must include ${key}`);
+  }
+
+  // Branch 6b: Primary store owner may self-repair only their own accountId/ownerUid/ownerEmail metadata
+  const ownerSelfRepairMatch = updateBlock.match(
+    /\/\/ 6b\) Primary store owner self-repair[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(ownerSelfRepairMatch, 'Expected Branch 6b owner self-repair allowlist');
+  const selfRepairKeys = ownerSelfRepairMatch[1];
+  for (const key of ["'accountId'", "'ownerUid'", "'ownerEmail'", "'updatedAt'"]) {
+    assert.ok(selfRepairKeys.includes(key), `Owner self-repair allowlist must include ${key}`);
+  }
+  assert.ok(!selfRepairKeys.includes("'suspended'"));
+  assert.ok(!selfRepairKeys.includes("'status'"));
+  assert.ok(!selfRepairKeys.includes("'type'"));
+
+  // Token email checks must guard key existence in request.auth.token to prevent runtime rules errors
+  assert.match(rules, /function hasVerifiedTokenEmail\(\)[\s\S]*?'email' in request\.auth\.token[\s\S]*?'email_verified' in request\.auth\.token/);
+  assert.match(rules, /function isSuperAdmin\(\)[\s\S]*?hasVerifiedTokenEmail\(\)/);
 
   // Workflow & firebase.json auto-deploy firestore:rules to the named database on push
   const workflow = fs.readFileSync(path.resolve('.github/workflows/firebase-hosting.yml'), 'utf8');
   assert.match(workflow, /--only\s+firestore:rules,hosting/);
+  assert.match(workflow, /Verify firebase\.json Firestore rules target/);
   const firebaseJson = JSON.parse(fs.readFileSync(path.resolve('firebase.json'), 'utf8'));
   assert.equal(firebaseJson.firestore.rules, 'firestore.rules');
   assert.equal(firebaseJson.firestore.database, 'ai-studio-payverify-bf7f992f-98e1-4e60-bc58-5f0f1fdb16d6');
 });
 
+test('firestore.rules validates shared app-update config fields on payPlatform/config and enforces permanent https URL + numeric version on published appReleases', () => {
+  const platformBlock = rules.slice(
+    rules.indexOf('match /payPlatform/{docId}'),
+    rules.indexOf('match /paySubscriptionPurchases/{purchaseId}')
+  );
+  assert.match(platformBlock, /hasStaffRule\('app_updates', 'edit'\)/);
+  const appUpdatesKeysMatch = platformBlock.match(
+    /hasStaffRule\('app_updates', 'edit'\)[\s\S]*?hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(appUpdatesKeysMatch, 'Expected app_updates staff allowlist on payPlatform/config');
+  const appUpdateKeys = appUpdatesKeysMatch[1];
+  for (const field of [
+    "'latestAppVersion'",
+    "'latestAppVersionCode'",
+    "'appApkUrl'",
+    "'appVersionNotes'",
+    "'appUpdateMandatory'",
+    "'appUpdatePublishedAt'",
+    "'appReleaseId'",
+    "'updatedAt'",
+  ]) {
+    assert.ok(appUpdateKeys.includes(field), `payPlatform/config app_updates allowlist must include ${field}`);
+  }
+  assert.ok(!appUpdateKeys.includes("'workerBaseUrl'"));
+  assert.ok(!appUpdateKeys.includes("'trialPlanId'"));
+  assert.ok(!appUpdateKeys.includes("'subscriptionStoreId'"));
+
+  // Platform config validator enforces https:// on appApkUrl and numeric version on latestAppVersion
+  assert.match(rules, /data\.appApkUrl\.matches\('\^https:\/\/\.\+'\)/);
+  assert.match(rules, /data\.latestAppVersion\.matches\('\^\[0-9\]\+\\\\\.\[0-9\]\+\(\\\\\.\[0-9\]\+\)\{0,2\}\$'\)/);
+
+  // Published appReleases strictly enforce permanent https:// URL and numeric versionName
+  const releaseFnBlock = rules.slice(
+    rules.indexOf('function isValidAppRelease'),
+    rules.indexOf('function isValidAppReleaseDownloadIncrement')
+  );
+  assert.match(releaseFnBlock, /data\.apkUrl\.matches\('\^https:\/\/\.\+'\)/);
+  assert.match(releaseFnBlock, /data\.versionName\.matches\('\^\[0-9\]\+\\\\\.\[0-9\]\+\(\\\\\.\[0-9\]\+\)\{0,2\}\$'\)/);
+});
+
+test('firestore.rules validates socialLinks map and allows store owners, co-owners, and admins to persist branding + socialLinks', () => {
+  assert.match(rules, /function isValidSocialLinksMap\(val\)/);
+  assert.match(
+    rules,
+    /val\.keys\(\)\.hasOnly\(\['facebook', 'whatsapp', 'telegram', 'youtube', 'instagram'\]\)/
+  );
+  const storeCreateFn = rules.slice(
+    rules.indexOf('function isValidPayStore(data)'),
+    rules.indexOf('function isValidPayStoreUpdate')
+  );
+  assert.ok(storeCreateFn.includes("'socialLinks'"));
+  assert.ok(storeCreateFn.includes('isValidSocialLinksMap(data.socialLinks)'));
+
+  const storeUpdateFn = rules.slice(
+    rules.indexOf('function isValidPayStoreUpdate'),
+    rules.indexOf('function isValidPayActivity')
+  );
+  assert.ok(storeUpdateFn.includes('isValidSocialLinksMap(data.socialLinks)'));
+
+  const storesBlock = rules.slice(
+    rules.indexOf('match /payStores/{storeId}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  const ownerUpdateMatch = storesBlock.match(
+    /\/\/ 6\) Primary store owner[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(ownerUpdateMatch && ownerUpdateMatch[1].includes("'socialLinks'"));
+  const coOwnerUpdateMatch = storesBlock.match(
+    /\/\/ 8\) Store co-owner[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(coOwnerUpdateMatch && coOwnerUpdateMatch[1].includes("'socialLinks'"));
+});

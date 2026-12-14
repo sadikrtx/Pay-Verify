@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -21,10 +21,15 @@ import { adminFirebaseRuntime } from '../lib/firebase';
 import { usePayVerify } from '../lib/store';
 import {
   formatFileSizeBn,
+  isBlobUrl,
   parseReleaseNotesList,
+  PERMANENT_HTTPS_URL_ERROR_BN,
   validateApkFileName,
+  validatePermanentApkUrl,
   validateVersionCode,
+  validateVersionName,
 } from '../lib/appReleases';
+import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
 import { formatBanglaDateTime } from '../lib/money';
 import type { AppReleaseDoc } from '../types/payment';
 
@@ -32,7 +37,9 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
   const {
     canAdmin,
     appReleases,
+    appReleasesLoaded,
     publishedAppRelease,
+    platformConfig,
     adminSaveAppRelease,
     adminTogglePublishAppRelease,
     adminDeleteAppRelease,
@@ -44,6 +51,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
   const canDeleteAppUpdates = canAdmin('app_updates', 'delete');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hydratedLiveFormRef = useRef(false);
 
   const [editingReleaseId, setEditingReleaseId] = useState<string | null>(null);
   const [versionName, setVersionName] = useState('');
@@ -52,7 +60,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
   const [releaseNotes, setReleaseNotes] = useState('');
   const [mandatory, setMandatory] = useState(false);
 
-  // Uploaded APK file state
+  // Uploaded APK file helper state (only permanent https Storage URLs are ever accepted)
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [uploadedFileSize, setUploadedFileSize] = useState(0);
   const [uploadedApkUrl, setUploadedApkUrl] = useState('');
@@ -69,18 +77,63 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  if (!canViewAppUpdates) {
-    return null;
-  }
+  const hydrateFormFromRelease = (rel: AppReleaseDoc, existsInList: boolean) => {
+    setEditingReleaseId(existsInList ? rel.id : null);
+    setVersionName(rel.versionName);
+    setVersionCodeInput(String(rel.versionCode));
+    setReleaseNotes(rel.releaseNotes);
+    setMandatory(rel.mandatory);
+    setExternalUrl(isBlobUrl(rel.apkUrl) ? '' : rel.apkUrl);
+    if (rel.storagePath && validatePermanentApkUrl(rel.apkUrl).valid) {
+      setUploadedFileName(rel.storagePath.split('/').pop() || `PayVerify-v${rel.versionName}.apk`);
+      setUploadedFileSize(rel.fileSize);
+      setUploadedApkUrl(rel.apkUrl);
+      setUploadedStoragePath(rel.storagePath);
+      setUploadDone(true);
+      setUploadProgress(100);
+    } else {
+      setUploadedFileName('');
+      setUploadedFileSize(rel.fileSize);
+      setUploadedApkUrl('');
+      setUploadedStoragePath(null);
+      setUploadDone(false);
+      setUploadProgress(0);
+    }
+    setFileError(null);
+  };
+
+  // Requirement 5: On initial page load / reload, pre-fill the form with the live published version
+  // so saved values stay visible and editing starts from them — the form never opens blank after a publish.
+  useEffect(() => {
+    if (hydratedLiveFormRef.current) return;
+    if (!appReleasesLoaded && !publishedAppRelease) return;
+    if (publishedAppRelease) {
+      hydratedLiveFormRef.current = true;
+      const inList = appReleases.some((r) => r.id === publishedAppRelease.id);
+      hydrateFormFromRelease(publishedAppRelease, inList);
+    } else if (appReleasesLoaded) {
+      hydratedLiveFormRef.current = true;
+    }
+  }, [appReleasesLoaded, publishedAppRelease, appReleases]);
 
   const highestExistingCode = useMemo(() => {
     const others = editingReleaseId
       ? appReleases.filter((r) => r.id !== editingReleaseId)
       : appReleases;
-    return others.reduce((max, r) => (r.versionCode > max ? r.versionCode : max), 0);
-  }, [appReleases, editingReleaseId]);
+    const listMax = others.reduce((max, r) => (r.versionCode > max ? r.versionCode : max), 0);
+    const liveCode = publishedAppRelease?.versionCode ?? platformConfig.latestAppVersionCode ?? 0;
+    const isEditingLive = Boolean(editingReleaseId && publishedAppRelease?.id === editingReleaseId);
+    return isEditingLive ? listMax : Math.max(listMax, liveCode);
+  }, [appReleases, editingReleaseId, publishedAppRelease, platformConfig.latestAppVersionCode]);
 
   const parsedVersionCode = versionCodeInput.trim() === '' ? NaN : Number(versionCodeInput.trim());
+
+  const versionNameValidation = useMemo(() => {
+    if (versionName.trim() === '') {
+      return { valid: false, normalized: '', errorBn: null };
+    }
+    return validateVersionName(versionName);
+  }, [versionName]);
 
   const versionCodeValidation = useMemo(() => {
     if (versionCodeInput.trim() === '') {
@@ -90,13 +143,44 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
         highestExistingCode,
       };
     }
-    return validateVersionCode(parsedVersionCode, appReleases, editingReleaseId);
-  }, [versionCodeInput, parsedVersionCode, appReleases, editingReleaseId, highestExistingCode]);
+    return validateVersionCode(parsedVersionCode, appReleases, editingReleaseId, {
+      livePublishedCode: publishedAppRelease?.versionCode ?? platformConfig.latestAppVersionCode ?? 0,
+      publishing: true,
+    });
+  }, [
+    versionCodeInput,
+    parsedVersionCode,
+    appReleases,
+    editingReleaseId,
+    highestExistingCode,
+    publishedAppRelease?.versionCode,
+    platformConfig.latestAppVersionCode,
+  ]);
 
-  const resetForm = () => {
+  // Permanent pasted URL takes precedence unless a permanent Firebase Storage https URL was uploaded
+  const resolvedApkUrl = externalUrl.trim() || uploadedApkUrl.trim();
+  const apkUrlValidation = useMemo(() => {
+    if (!resolvedApkUrl) {
+      return { valid: false, normalized: '', errorBn: null };
+    }
+    return validatePermanentApkUrl(resolvedApkUrl);
+  }, [resolvedApkUrl]);
+
+  if (!canViewAppUpdates) {
+    return null;
+  }
+
+  const startNewVersionForm = () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setFileError(null);
     setEditingReleaseId(null);
     setVersionName('');
-    setVersionCodeInput('');
+    const nextSuggestedCode = Math.max(
+      appReleases.reduce((max, r) => (r.versionCode > max ? r.versionCode : max), 0),
+      publishedAppRelease?.versionCode ?? platformConfig.latestAppVersionCode ?? 0
+    );
+    setVersionCodeInput(nextSuggestedCode > 0 ? String(nextSuggestedCode + 1) : '1');
     setExternalUrl('');
     setReleaseNotes('');
     setMandatory(false);
@@ -107,7 +191,6 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     setUploading(false);
     setUploadProgress(0);
     setUploadDone(false);
-    setFileError(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -116,31 +199,10 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
   const startEdit = (rel: AppReleaseDoc) => {
     setErrorMsg(null);
     setSuccessMsg(null);
-    setFileError(null);
-    setEditingReleaseId(rel.id);
-    setVersionName(rel.versionName);
-    setVersionCodeInput(String(rel.versionCode));
-    setReleaseNotes(rel.releaseNotes);
-    setMandatory(rel.mandatory);
-
-    if (rel.storagePath) {
-      setUploadedFileName(rel.storagePath.split('/').pop() || `PayVerify-v${rel.versionName}.apk`);
-      setUploadedFileSize(rel.fileSize);
-      setUploadedApkUrl(rel.apkUrl);
-      setUploadedStoragePath(rel.storagePath);
-      setUploadDone(true);
-      setUploadProgress(100);
-      setExternalUrl('');
-    } else {
-      setUploadedFileName('');
-      setUploadedFileSize(rel.fileSize);
-      setUploadedApkUrl('');
-      setUploadedStoragePath(null);
-      setUploadDone(false);
-      setUploadProgress(0);
-      setExternalUrl(rel.apkUrl);
+    hydrateFormFromRelease(rel, true);
+    if (isBlobUrl(rel.apkUrl)) {
+      setErrorMsg(PERMANENT_HTTPS_URL_ERROR_BN);
     }
-
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -169,21 +231,23 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     setUploadDone(false);
 
     let finished = false;
-    const finishWithLocalFallback = () => {
+    // NEVER fall back to temporary blob: URLs — pause cleanly and instruct admin to paste a permanent https link
+    const failUploadWithoutBlob = () => {
       if (finished) return;
       finished = true;
-      const localBlobUrl = URL.createObjectURL(file);
-      setUploadedApkUrl(localBlobUrl);
-      setUploadedStoragePath(storagePath);
-      setUploadProgress(100);
       setUploading(false);
-      setUploadDone(true);
+      setUploadProgress(0);
+      setUploadDone(false);
+      setUploadedApkUrl('');
+      setUploadedStoragePath(null);
+      setFileError(
+        `${PERMANENT_HTTPS_URL_ERROR_BN} ফাইল স্টোরেজ আপলোড সম্পন্ন হয়নি — নিচের ঘরে স্থায়ী GitHub বা সার্ভারের https ডাউনলোড লিংক পেস্ট করুন।`
+      );
     };
 
-    // Fallback timer if Firebase Storage bucket isn't provisioned or stalls in preview iframe
-    const fallbackTimer = window.setTimeout(() => {
-      finishWithLocalFallback();
-    }, 6500);
+    const timeoutId = window.setTimeout(() => {
+      failUploadWithoutBlob();
+    }, 12000);
 
     try {
       const refObj = storageRef(adminFirebaseRuntime.storage, storagePath);
@@ -202,29 +266,35 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
           setUploadProgress(pct);
         },
         () => {
-          window.clearTimeout(fallbackTimer);
-          finishWithLocalFallback();
+          window.clearTimeout(timeoutId);
+          failUploadWithoutBlob();
         },
         async () => {
           if (finished) return;
-          window.clearTimeout(fallbackTimer);
+          window.clearTimeout(timeoutId);
           try {
             const downloadUrl = await getDownloadURL(task.snapshot.ref);
             if (finished) return;
+            const urlCheck = validatePermanentApkUrl(downloadUrl);
+            if (!urlCheck.valid) {
+              failUploadWithoutBlob();
+              return;
+            }
             finished = true;
-            setUploadedApkUrl(downloadUrl);
+            setUploadedApkUrl(urlCheck.normalized);
+            setExternalUrl(urlCheck.normalized);
             setUploadedStoragePath(storagePath);
             setUploadProgress(100);
             setUploading(false);
             setUploadDone(true);
           } catch {
-            finishWithLocalFallback();
+            failUploadWithoutBlob();
           }
         }
       );
     } catch {
-      window.clearTimeout(fallbackTimer);
-      finishWithLocalFallback();
+      window.clearTimeout(timeoutId);
+      failUploadWithoutBlob();
     }
   };
 
@@ -259,33 +329,31 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     }
   };
 
-  // Uploaded APK takes precedence if both are provided
-  const resolvedApkUrl = uploadedApkUrl.trim() || externalUrl.trim();
-  const canSave =
-    !uploading &&
-    savingAction === null &&
-    versionName.trim().length > 0 &&
-    versionCodeInput.trim().length > 0 &&
-    versionCodeValidation.valid &&
-    resolvedApkUrl.length > 0;
-
   const handleSave = async (publishNow: boolean) => {
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    if (!versionName.trim()) {
-      setErrorMsg('ভার্সন নাম অবশ্যই দিতে হবে (যেমন: 1.2.0)।');
+    const nameCheck = validateVersionName(versionName);
+    if (!nameCheck.valid) {
+      setErrorMsg(nameCheck.errorBn || 'ভার্সন নাম সংখ্যায় হতে হবে (যেমন: 1.0 বা 1.1)।');
       return;
     }
-    if (!versionCodeValidation.valid) {
+
+    const codeCheck = validateVersionCode(parsedVersionCode, appReleases, editingReleaseId, {
+      livePublishedCode: publishedAppRelease?.versionCode ?? platformConfig.latestAppVersionCode ?? 0,
+      publishing: publishNow,
+    });
+    if (!codeCheck.valid) {
       setErrorMsg(
-        versionCodeValidation.errorBn ||
+        codeCheck.errorBn ||
           'ভার্সন কোড আগের ভার্সনের চেয়ে বড় হতে হবে।'
       );
       return;
     }
-    if (!resolvedApkUrl) {
-      setErrorMsg('APK ফাইল আপলোড করুন অথবা বাইরের ডাউনলোড লিংক দিন।');
+
+    const urlCheck = validatePermanentApkUrl(resolvedApkUrl);
+    if (!urlCheck.valid) {
+      setErrorMsg(urlCheck.errorBn || PERMANENT_HTTPS_URL_ERROR_BN);
       return;
     }
 
@@ -293,25 +361,28 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     try {
       const saved = await adminSaveAppRelease(
         {
-          versionName: versionName.trim(),
+          versionName: nameCheck.normalized,
           versionCode: Math.trunc(parsedVersionCode),
-          apkUrl: resolvedApkUrl,
-          storagePath: uploadedApkUrl.trim() ? uploadedStoragePath : null,
-          fileSize: uploadedApkUrl.trim() ? uploadedFileSize : 0,
+          apkUrl: urlCheck.normalized,
+          storagePath: uploadedApkUrl.trim() === urlCheck.normalized ? uploadedStoragePath : null,
+          fileSize: uploadedApkUrl.trim() === urlCheck.normalized ? uploadedFileSize : 0,
           releaseNotes: releaseNotes.trim(),
           mandatory,
           publishNow,
         },
         editingReleaseId || undefined
       );
+
+      // Requirement 5: Keep saved/published values filled in the form — never wipe blank after publish
+      hydratedLiveFormRef.current = true;
+      hydrateFormFromRelease(saved, true);
       setSuccessMsg(
         publishNow
-          ? `ভার্সন ${saved.versionName} (কোড ${saved.versionCode.toLocaleString('bn-BD')}) সফলভাবে পাবলিশ হয়েছে।`
+          ? `ভার্সন ${saved.versionName} (কোড ${saved.versionCode.toLocaleString('bn-BD')}) সফলভাবে পাবলিশ হয়েছে — Android অ্যাপ এখন নতুন আপডেটটি দেখতে পাবে।`
           : `ভার্সন ${saved.versionName} (কোড ${saved.versionCode.toLocaleString('bn-BD')}) খসড়া হিসেবে সেভ হয়েছে।`
       );
-      resetForm();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'ভার্সন সেভ করা যায়নি।');
+      setErrorMsg(formatFirestoreErrorMessageBn(err, 'ভার্সন সেভ করা যায়নি।'));
     } finally {
       setSavingAction(null);
     }
@@ -324,13 +395,17 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     try {
       const nextPublish = !rel.published;
       await adminTogglePublishAppRelease(rel.id, nextPublish);
+      if (nextPublish) {
+        hydratedLiveFormRef.current = true;
+        hydrateFormFromRelease({ ...rel, published: true }, true);
+      }
       setSuccessMsg(
         nextPublish
-          ? `ভার্সন ${rel.versionName} এখন পাবলিশড।`
+          ? `ভার্সন ${rel.versionName} (কোড ${rel.versionCode.toLocaleString('bn-BD')}) এখন পাবলিশড।`
           : `ভার্সন ${rel.versionName} আনপাবলিশ করা হয়েছে।`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'অবস্থা পরিবর্তন ব্যর্থ হয়েছে।');
+      setErrorMsg(formatFirestoreErrorMessageBn(err, 'অবস্থা পরিবর্তন ব্যর্থ হয়েছে।'));
     } finally {
       setBusyReleaseId(null);
     }
@@ -345,12 +420,12 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
     try {
       await adminDeleteAppRelease(target.id);
       if (editingReleaseId === target.id) {
-        resetForm();
+        startNewVersionForm();
       }
       setDeleteConfirmTarget(null);
       setSuccessMsg(`ভার্সন ${target.versionName} ডিলিট করা হয়েছে।`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'ভার্সন ডিলিট ব্যর্থ হয়েছে।');
+      setErrorMsg(formatFirestoreErrorMessageBn(err, 'ভার্সন ডিলিট ব্যর্থ হয়েছে।'));
     } finally {
       setBusyReleaseId(null);
     }
@@ -367,21 +442,24 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
           <div>
             <h1 className="text-xl font-bold text-slate-900">Android App আপডেট</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              নতুন ভার্সনের APK আপলোড ও পাবলিশ করুন — মার্চেন্টরা সরাসরি ওয়েবসাইট থেকে ডাউনলোড করবে
+              স্থায়ী https ডাউনলোড লিংক দিয়ে নতুন ভার্সন পাবলিশ করুন — মার্চেন্টদের Android অ্যাপ ও ডাউনলোড পেজে সাথে সাথে আপডেট দেখাবে
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {publishedAppRelease ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+            <span
+              data-testid="apk-live-version-badge"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800"
+            >
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               লাইভ ভার্সন: v{publishedAppRelease.versionName} (কোড{' '}
               {publishedAppRelease.versionCode.toLocaleString('bn-BD')})
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
-              এখনো কোনো ভার্সন পাবলিশ করা হয়নি
+              আপডেট তথ্য এখনো সেট করা হয়নি
             </span>
           )}
           <a
@@ -415,24 +493,25 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
         </div>
       )}
 
-      {/* (ক) উপরে: "নতুন ভার্সন যোগ করুন" ফর্ম */}
+      {/* (ক) উপরে: লাইভ / নতুন ভার্সন ফর্ম */}
       {(editingReleaseId ? canEditAppUpdates : canCreateAppUpdates) && (
       <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-2">
             <Plus className="w-4 h-4 text-teal-700" />
             <h2 className="text-base font-bold text-slate-900">
-              {editingReleaseId ? 'ভার্সন এডিট করুন' : 'নতুন ভার্সন যোগ করুন'}
+              {editingReleaseId ? 'সংরক্ষিত ভার্সন সম্পাদনা করুন' : 'নতুন ভার্সন যোগ করুন'}
             </h2>
           </div>
-          {editingReleaseId && (
+          {editingReleaseId && canCreateAppUpdates && (
             <button
               type="button"
-              onClick={resetForm}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              data-testid="apk-start-new-version-btn"
+              onClick={startNewVersionForm}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-teal-200 bg-teal-50/70 text-xs font-bold text-teal-800 hover:bg-teal-100/70"
             >
-              <X className="w-3.5 h-3.5" />
-              নতুন ফর্মে ফিরুন
+              <Plus className="w-3.5 h-3.5" />
+              নতুন ভার্সন যোগ করুন
             </button>
           )}
         </div>
@@ -452,10 +531,27 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
               type="text"
               value={versionName}
               onChange={(e) => setVersionName(e.target.value)}
-              placeholder="যেমন: 1.2.0"
+              placeholder="যেমন: 1.0 বা 1.1"
               required
-              className="w-full h-10 px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className={`w-full h-10 px-3.5 rounded-xl border text-sm text-slate-900 focus:outline-none focus:ring-2 ${
+                versionName.trim() !== '' && !versionNameValidation.valid
+                  ? 'border-rose-400 bg-rose-50/40 focus:ring-rose-500'
+                  : 'border-slate-200 focus:ring-teal-500'
+              }`}
             />
+            {versionName.trim() !== '' && !versionNameValidation.valid ? (
+              <p
+                className="mt-1.5 text-xs font-semibold text-rose-600 flex items-center gap-1"
+                data-testid="apk-version-name-warning"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{versionNameValidation.errorBn}</span>
+              </p>
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-500">
+                শুধুমাত্র সংখ্যায় ভার্সন নাম লিখুন (যেমন: 1.0, 1.1, 1.2.0) — &quot;Version Update&quot; লেখা গ্রহণযোগ্য নয়।
+              </p>
+            )}
           </div>
 
           {/* ২. ভার্সন কোড */}
@@ -482,7 +578,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
               value={versionCodeInput}
               onChange={(e) => setVersionCodeInput(e.target.value)}
               placeholder={
-                highestExistingCode > 0 ? `যেমন: ${highestExistingCode + 1}` : 'যেমন: 12'
+                highestExistingCode > 0 ? `যেমন: ${highestExistingCode + 1}` : 'যেমন: 3'
               }
               required
               className={`w-full h-10 px-3.5 rounded-xl border text-sm text-slate-900 focus:outline-none focus:ring-2 ${
@@ -503,10 +599,50 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
           </div>
         </div>
 
-        {/* ৩. APK ফাইল আপলোড */}
+        {/* ৩. স্থায়ী https ডাউনলোড লিংক (প্রাথমিক) */}
+        <div>
+          <label
+            htmlFor="apk-external-url"
+            className="block text-xs font-bold text-slate-700 mb-1.5"
+          >
+            স্থায়ী https ডাউনলোড লিংক <span className="text-rose-600">*</span>
+          </label>
+          <div className="relative">
+            <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              id="apk-external-url"
+              data-testid="apk-external-url-input"
+              type="url"
+              value={externalUrl}
+              onChange={(e) => setExternalUrl(e.target.value)}
+              placeholder="https://github.com/.../releases/download/apk-v1.0/PayVerify-1.0.apk"
+              required
+              className={`w-full h-10 pl-10 pr-3.5 rounded-xl border text-sm text-slate-900 focus:outline-none focus:ring-2 ${
+                resolvedApkUrl && !apkUrlValidation.valid
+                  ? 'border-rose-400 bg-rose-50/40 focus:ring-rose-500'
+                  : 'border-slate-200 focus:ring-teal-500'
+              }`}
+            />
+          </div>
+          {resolvedApkUrl && !apkUrlValidation.valid ? (
+            <p
+              className="mt-1.5 text-xs font-semibold text-rose-600 flex items-center gap-1"
+              data-testid="apk-url-warning"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{apkUrlValidation.errorBn}</span>
+            </p>
+          ) : (
+            <p className="mt-1 text-[11px] text-slate-500">
+              GitHub Release বা আপনার সার্ভারের স্থায়ী https:// APK লিংক দিন। অস্থায়ী blob: লিংক দিয়ে প্রকাশ করা যাবে না।
+            </p>
+          )}
+        </div>
+
+        {/* ৪. ঐচ্ছিক সহায়ক: APK ফাইল আপলোড */}
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">
-            APK ফাইল আপলোড
+            APK ফাইল আপলোড (ঐচ্ছিক সহায়ক)
           </label>
           <div
             onDragOver={(e) => {
@@ -550,7 +686,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
                     এখানে .apk ফাইল ড্র্যাগ করে ছাড়ুন
                   </div>
                   <div className="text-xs text-slate-500">
-                    শুধুমাত্র Android প্যাকেজ (.apk) ফাইল গ্রহণযোগ্য
+                    স্থায়ী Firebase Storage লিংক তৈরি হলে উপরের ডাউনলোড লিংক ঘরে বসে যাবে
                   </div>
                 </div>
                 <button
@@ -649,33 +785,6 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
           )}
         </div>
 
-        {/* ৪. অথবা বাইরের লিংক */}
-        <div>
-          <label
-            htmlFor="apk-external-url"
-            className="block text-xs font-bold text-slate-700 mb-1.5"
-          >
-            অথবা বাইরের লিংক (ঐচ্ছিক)
-          </label>
-          <div className="relative">
-            <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="apk-external-url"
-              data-testid="apk-external-url-input"
-              type="url"
-              value={externalUrl}
-              onChange={(e) => setExternalUrl(e.target.value)}
-              placeholder="https://github.com/.../releases/download/v1.2.0/payverify.apk"
-              className="w-full h-10 pl-10 pr-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
-          </div>
-          {uploadedApkUrl.trim() && externalUrl.trim() && (
-            <p className="mt-1 text-[11px] text-teal-700 font-medium">
-              আপলোড করা APK ফাইল এবং বাইরের লিংক দুটিই দেওয়া হয়েছে — আপলোড করা APK ফাইলটি প্রাধান্য পাবে।
-            </p>
-          )}
-        </div>
-
         {/* ৫. "এই ভার্সনে নতুন যা আছে" */}
         <div>
           <label
@@ -733,7 +842,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
           <button
             type="button"
             data-testid="apk-save-draft-btn"
-            disabled={!canSave}
+            disabled={uploading || savingAction !== null}
             onClick={() => void handleSave(false)}
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-bold hover:bg-slate-50 disabled:opacity-50"
           >
@@ -743,7 +852,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
             <button
               type="button"
               data-testid="apk-publish-btn"
-              disabled={!canSave}
+              disabled={uploading || savingAction !== null}
               onClick={() => void handleSave(true)}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-bold hover:bg-teal-800 disabled:opacity-50"
             >
@@ -768,7 +877,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
           <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-8 text-center space-y-1.5">
             <div className="text-sm font-bold text-slate-700">এখনো কোনো ভার্সন যোগ করা হয়নি</div>
             <div className="text-xs text-slate-500">
-              উপরের ফর্ম থেকে প্রথম APK ভার্সন আপলোড করে পাবলিশ করুন।
+              উপরের ফর্মে ভার্সন নাম, কোড ও স্থায়ী https ডাউনলোড লিংক দিয়ে পাবলিশ করুন।
             </div>
           </div>
         ) : (
@@ -776,14 +885,20 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
             {appReleases.map((rel) => {
               const notes = parseReleaseNotesList(rel.releaseNotes);
               const isBusy = busyReleaseId === rel.id;
+              const hasBrokenUrl = !validatePermanentApkUrl(rel.apkUrl).valid;
+              const hasInvalidName = !validateVersionName(rel.versionName).valid;
+              const isHealthyLive = rel.published && !hasBrokenUrl && !hasInvalidName;
+
               return (
                 <div
                   key={rel.id}
                   data-testid={`apk-release-row-${rel.versionCode}`}
                   className={`rounded-2xl border p-4 sm:p-5 transition-colors ${
-                    rel.published
+                    isHealthyLive
                       ? 'border-emerald-200 bg-emerald-50/20'
-                      : 'border-slate-200/80 bg-white'
+                      : rel.published && (hasBrokenUrl || hasInvalidName)
+                        ? 'border-amber-300 bg-amber-50/30'
+                        : 'border-slate-200/80 bg-white'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -795,10 +910,15 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
                         <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold tabular-nums">
                           কোড: {rel.versionCode.toLocaleString('bn-BD')}
                         </span>
-                        {rel.published ? (
+                        {isHealthyLive ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            পাবলিশড
+                            পাবলিশড (লাইভ)
+                          </span>
+                        ) : rel.published ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            সংশোধন প্রয়োজন
                           </span>
                         ) : (
                           <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold">
@@ -812,6 +932,14 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
                           </span>
                         )}
                       </div>
+
+                      {(hasBrokenUrl || hasInvalidName) && (
+                        <div className="text-xs font-semibold text-amber-800">
+                          {hasBrokenUrl
+                            ? 'অস্থায়ী বা অবৈধ ডাউনলোড লিংক — এডিট করে স্থায়ী https লিংক দিন।'
+                            : 'ভার্সন নাম সংখ্যায় হতে হবে (যেমন: 1.0) — এডিট করে ঠিক করুন।'}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                         <span>
@@ -881,7 +1009,7 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="mt-2.5 flex items-center gap-2 text-[11px] text-slate-400 truncate">
+                  <div className="mt-2.5 flex items-center gap-2 text-[11px] text-slate-500 truncate">
                     <Download className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate font-mono">{rel.apkUrl}</span>
                   </div>

@@ -28,5 +28,9 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PAY_VERIFY_BD || secrets.FIREBASE_SERVICE_ACCOUNT_PAY_VERIFY_F5ED7 }}
 
+      - name: Verify firebase.json Firestore rules target
+        run: |
+          node -e "const cfg = JSON.parse(require('fs').readFileSync('firebase.json', 'utf8')); if (!cfg.firestore || cfg.firestore.rules !== 'firestore.rules' || !cfg.firestore.database) { throw new Error('firebase.json must point to firestore.rules and target database'); } console.log('Publishing Firestore rules to database:', cfg.firestore.database);"
+
       - name: Deploy Firestore Rules & Hosting to Firebase
         run: npx --yes firebase-tools deploy --only firestore:rules,hosting --project pay-verify-bd --non-interactive --force

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,17 +7,39 @@ import {
   Clock,
   Download,
   FileArchive,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
-import { formatFileSizeBn, parseReleaseNotesList } from '../lib/appReleases';
+import {
+  APP_UP_TO_DATE_BN,
+  APP_UPDATE_NOT_CONFIGURED_BN,
+  evaluateMerchantAppUpdateStatus,
+  formatFileSizeBn,
+  parseReleaseNotesList,
+  validatePermanentApkUrl,
+} from '../lib/appReleases';
+import { fetchPublicAppVersionViaWorker, resolvePublicWorkerBaseUrl } from '../lib/workerClient';
 import { formatBanglaDateTime } from '../lib/money';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 
 interface AppDownloadPageProps {
   onBackToDashboard?: () => void;
+}
+
+function readInstalledVersionCodeFromUrl(): number | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const raw =
+    params.get('currentVersionCode') ||
+    params.get('installedCode') ||
+    params.get('versionCode') ||
+    params.get('code');
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null;
 }
 
 export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashboard }) => {
@@ -30,21 +52,49 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
   } = usePayVerify();
 
   const [downloading, setDownloading] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [workerCheckedMsg, setWorkerCheckedMsg] = useState<string | null>(null);
+  const installedVersionCode = useMemo(() => readInstalledVersionCodeFromUrl(), []);
+
+  const updateStatus = useMemo(
+    () => evaluateMerchantAppUpdateStatus(publishedAppRelease, installedVersionCode),
+    [publishedAppRelease, installedVersionCode]
+  );
 
   const handleDownload = async () => {
     if (!publishedAppRelease) return;
+    const urlCheck = validatePermanentApkUrl(publishedAppRelease.apkUrl);
+    if (!urlCheck.valid) return;
     setDownloading(true);
     try {
       await recordAppReleaseDownload(publishedAppRelease.id);
     } finally {
       const link = document.createElement('a');
-      link.href = publishedAppRelease.apkUrl;
+      link.href = urlCheck.normalized;
       link.setAttribute('download', `PayVerify-v${publishedAppRelease.versionName}.apk`);
       link.setAttribute('rel', 'noopener noreferrer');
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       window.setTimeout(() => setDownloading(false), 1200);
+    }
+  };
+
+  const handleCheckForUpdate = async () => {
+    setCheckingUpdate(true);
+    setWorkerCheckedMsg(null);
+    try {
+      const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+      const workerRes = workerBase
+        ? await fetchPublicAppVersionViaWorker(workerBase, installedVersionCode)
+        : null;
+      if (workerRes) {
+        setWorkerCheckedMsg(workerRes.message);
+      } else {
+        setWorkerCheckedMsg(updateStatus.messageBn);
+      }
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -86,8 +136,8 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
             <div className="w-8 h-8 rounded-full border-3 border-teal-600 border-t-transparent animate-spin mx-auto" />
             <div className="text-sm font-semibold text-slate-600">লোড হচ্ছে...</div>
           </div>
-        ) : !publishedAppRelease ? (
-          /* কোনো ভার্সন পাবলিশ না থাকলে "শীঘ্রই আসছে" মেসেজ */
+        ) : !publishedAppRelease || updateStatus.status === 'unconfigured' ? (
+          /* কোনো ভার্সন পাবলিশ না থাকলে পরিষ্কার বাংলা বার্তা */
           <div
             className="bg-white rounded-2xl border border-slate-200/80 p-8 sm:p-12 text-center space-y-4 shadow-xs"
             data-testid="app-download-coming-soon"
@@ -102,7 +152,7 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
               </span>
               <h1 className="text-2xl font-bold text-slate-900 pt-1">PayVerify Android App</h1>
               <p className="text-sm text-slate-600 max-w-md mx-auto">
-                PayVerify Android অ্যাপের নতুন ভার্সন শীঘ্রই এখানে ডাউনলোডের জন্য প্রকাশ করা হবে।
+                {APP_UPDATE_NOT_CONFIGURED_BN}
               </p>
             </div>
           </div>
@@ -137,7 +187,37 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
                     </p>
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  data-testid="check-app-update-btn"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckForUpdate()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60 shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  {checkingUpdate ? 'যাচাই হচ্ছে...' : 'আপডেট চেক করুন'}
+                </button>
               </div>
+
+              {/* আপডেট স্ট্যাটাস বার্তা (আপ টু ডেট বা নতুন ভার্সন) */}
+              {updateStatus.status === 'up_to_date' ? (
+                <div
+                  data-testid="app-up-to-date-banner"
+                  className="flex items-center gap-2.5 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm font-semibold text-emerald-800"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{APP_UP_TO_DATE_BN}</span>
+                </div>
+              ) : workerCheckedMsg ? (
+                <div
+                  data-testid="app-update-check-result"
+                  className="flex items-center gap-2.5 p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs font-semibold text-teal-800"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                  <span>{workerCheckedMsg}</span>
+                </div>
+              ) : null}
 
               {/* সর্বশেষ পাবলিশড ভার্সনের তথ্য: ভার্সন নাম, ফাইল সাইজ, পাবলিশের তারিখ */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -183,27 +263,29 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
                 </div>
               </div>
 
-              {/* বড় "ডাউনলোড করুন" বাটন */}
-              <div className="pt-1">
-                <button
-                  type="button"
-                  data-testid="public-apk-download-btn"
-                  disabled={downloading}
-                  onClick={() => void handleDownload()}
-                  className={`w-full min-h-[54px] px-6 py-3.5 rounded-2xl text-white text-base font-bold flex items-center justify-center gap-2.5 shadow-sm transition-colors disabled:opacity-70 ${
-                    publishedAppRelease.mandatory
-                      ? 'bg-rose-600 hover:bg-rose-700'
-                      : 'bg-teal-700 hover:bg-teal-800'
-                  }`}
-                >
-                  <Download className="w-5 h-5" />
-                  <span>
-                    {downloading
-                      ? 'ডাউনলোড শুরু হচ্ছে...'
-                      : `ডাউনলোড করুন (v${publishedAppRelease.versionName} APK)`}
-                  </span>
-                </button>
-              </div>
+              {/* বড় "আপডেট ডাউনলোড করুন" বাটন */}
+              {updateStatus.status !== 'up_to_date' && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    data-testid="public-apk-download-btn"
+                    disabled={downloading}
+                    onClick={() => void handleDownload()}
+                    className={`w-full min-h-[54px] px-6 py-3.5 rounded-2xl text-white text-base font-bold flex items-center justify-center gap-2.5 shadow-sm transition-colors disabled:opacity-70 ${
+                      publishedAppRelease.mandatory
+                        ? 'bg-rose-600 hover:bg-rose-700'
+                        : 'bg-teal-700 hover:bg-teal-800'
+                    }`}
+                  >
+                    <Download className="w-5 h-5" />
+                    <span>
+                      {downloading
+                        ? 'ডাউনলোড শুরু হচ্ছে...'
+                        : `আপডেট ডাউনলোড করুন (v${publishedAppRelease.versionName})`}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* "এই ভার্সনে নতুন যা আছে" — পরিবর্তনের তালিকা */}

@@ -1,6 +1,7 @@
 import { normalizeBdPhone } from './money';
 import { sanitizeRedirectUrl } from './platformLogic';
 import {
+  STORE_SOCIAL_LINK_KEYS,
   WALLET_META,
   WALLET_METHODS,
   type MethodNumberEntry,
@@ -9,6 +10,8 @@ import {
   type PaymentActionType,
   type PaymentAccountsMap,
   type PayStoreDoc,
+  type StoreSocialLinkKey,
+  type StoreSocialLinks,
   type WalletEnabledMap,
   type WalletMethod,
   type WalletNumbersMap,
@@ -871,6 +874,204 @@ export function formatStoreWebsiteDisplay(rawUrl: string | null | undefined): st
   const check = validateStoreWebsiteUrl(rawUrl);
   if (check.valid && check.displayHost) return check.displayHost;
   return '';
+}
+
+export const MAX_STORE_LOGO_URL_LENGTH = 512;
+export const MAX_STORE_SOCIAL_LINK_LENGTH = 300;
+
+export interface StoreLogoUrlValidationResult {
+  valid: boolean;
+  normalized: string;
+  errorBn: string | null;
+}
+
+export function validateStoreLogoUrl(
+  raw: string | null | undefined
+): StoreLogoUrlValidationResult {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) {
+    return { valid: true, normalized: '', errorBn: null };
+  }
+  if (trimmed.length > MAX_STORE_LOGO_URL_LENGTH) {
+    return {
+      valid: false,
+      normalized: '',
+      errorBn: 'লোগো URL সর্বোচ্চ ৫১২ অক্ষরের মধ্যে হতে হবে।',
+    };
+  }
+  if (/\s/.test(trimmed) || !/^https?:\/\//i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      errorBn: 'লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।',
+    };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      !host ||
+      !host.includes('.') ||
+      host.startsWith('.') ||
+      host.endsWith('.')
+    ) {
+      return {
+        valid: false,
+        normalized: '',
+        errorBn: 'সঠিক লোগো URL লিখুন (যেমন: https://yourshop.com/logo.png)।',
+      };
+    }
+    return {
+      valid: true,
+      normalized: parsed.toString().slice(0, MAX_STORE_LOGO_URL_LENGTH),
+      errorBn: null,
+    };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      errorBn: 'সঠিক লোগো URL লিখুন (যেমন: https://yourshop.com/logo.png)।',
+    };
+  }
+}
+
+export interface StoreSocialFieldMeta {
+  key: StoreSocialLinkKey;
+  label: string;
+  placeholder: string;
+}
+
+export const STORE_SOCIAL_FIELDS: readonly StoreSocialFieldMeta[] = [
+  { key: 'facebook', label: 'Facebook', placeholder: 'https://facebook.com/yourpage' },
+  { key: 'whatsapp', label: 'WhatsApp', placeholder: 'https://wa.me/8801700000000 অথবা 01700000000' },
+  { key: 'telegram', label: 'Telegram', placeholder: 'https://t.me/yourchannel' },
+  { key: 'youtube', label: 'YouTube', placeholder: 'https://youtube.com/@yourchannel' },
+  { key: 'instagram', label: 'Instagram', placeholder: 'https://instagram.com/yourshop' },
+];
+
+export type NormalizedStoreSocialLinks = Record<StoreSocialLinkKey, string>;
+
+export function createEmptyStoreSocialLinks(): NormalizedStoreSocialLinks {
+  return {
+    facebook: '',
+    whatsapp: '',
+    telegram: '',
+    youtube: '',
+    instagram: '',
+  };
+}
+
+function validateSingleSocialValue(
+  key: StoreSocialLinkKey,
+  rawVal: unknown
+): { valid: boolean; normalized: string; errorBn: string | null } {
+  const label = STORE_SOCIAL_FIELDS.find((f) => f.key === key)?.label || key;
+  const trimmed = typeof rawVal === 'string' ? rawVal.trim() : '';
+  if (!trimmed) {
+    return { valid: true, normalized: '', errorBn: null };
+  }
+  if (trimmed.length > MAX_STORE_SOCIAL_LINK_LENGTH) {
+    return {
+      valid: false,
+      normalized: '',
+      errorBn: `${label} লিংক সর্বোচ্চ ৩০০ অক্ষরের মধ্যে হতে হবে।`,
+    };
+  }
+  if (key === 'whatsapp' && /^\+?[0-9][0-9\-\s]{5,24}$/.test(trimmed)) {
+    return { valid: true, normalized: trimmed, errorBn: null };
+  }
+  if (/\s/.test(trimmed) || !/^https:\/\//i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      errorBn:
+        key === 'whatsapp'
+          ? 'WhatsApp লিংক অবশ্যই https://wa.me/... অথবা সঠিক ফোন নম্বর হতে হবে।'
+          : `${label} লিংক অবশ্যই https:// দিয়ে শুরু হতে হবে।`,
+    };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      !host ||
+      !host.includes('.') ||
+      host.startsWith('.') ||
+      host.endsWith('.')
+    ) {
+      return {
+        valid: false,
+        normalized: '',
+        errorBn: `সঠিক ${label} লিংক লিখুন (https://...)।`,
+      };
+    }
+    const hasOnlyRoot = parsed.pathname === '/' && !parsed.search && !parsed.hash;
+    const normalized = (hasOnlyRoot ? parsed.origin : parsed.toString()).slice(
+      0,
+      MAX_STORE_SOCIAL_LINK_LENGTH
+    );
+    return { valid: true, normalized, errorBn: null };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      errorBn: `সঠিক ${label} লিংক লিখুন (https://...)।`,
+    };
+  }
+}
+
+export function validateStoreSocialLinks(
+  raw: Partial<StoreSocialLinks> | null | undefined
+): {
+  valid: boolean;
+  normalized: NormalizedStoreSocialLinks;
+  errorBn: string | null;
+  invalidKey: StoreSocialLinkKey | null;
+} {
+  const normalized = createEmptyStoreSocialLinks();
+  if (!raw || typeof raw !== 'object') {
+    return { valid: true, normalized, errorBn: null, invalidKey: null };
+  }
+  for (const key of STORE_SOCIAL_LINK_KEYS) {
+    const res = validateSingleSocialValue(key, raw[key]);
+    if (!res.valid) {
+      return {
+        valid: false,
+        normalized,
+        errorBn: res.errorBn,
+        invalidKey: key,
+      };
+    }
+    normalized[key] = res.normalized;
+  }
+  return { valid: true, normalized, errorBn: null, invalidKey: null };
+}
+
+export function normalizeStoreSocialLinks(raw: unknown): NormalizedStoreSocialLinks {
+  const normalized = createEmptyStoreSocialLinks();
+  if (!raw || typeof raw !== 'object') return normalized;
+  const obj = raw as Record<string, unknown>;
+  for (const key of STORE_SOCIAL_LINK_KEYS) {
+    const res = validateSingleSocialValue(key, obj[key]);
+    normalized[key] = res.valid ? res.normalized : '';
+  }
+  return normalized;
+}
+
+export function formatSocialLinkHref(key: StoreSocialLinkKey, value: string): string | null {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return null;
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  if (key === 'whatsapp') {
+    const digits = trimmed.replace(/\D/g, '');
+    if (!digits) return null;
+    const e164Digits =
+      digits.length === 11 && digits.startsWith('01') ? `88${digits}` : digits;
+    return `https://wa.me/${e164Digits}`;
+  }
+  return null;
 }
 
 export function getStoreInitials(name: string, nameEn?: string): string {

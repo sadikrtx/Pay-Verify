@@ -27,6 +27,7 @@ import {
   type StoreDeleteEligibilityResult,
 } from '../lib/storeSuspension';
 import { resolveStoreConnectionStatus } from '../lib/webhookConnection';
+import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
 import type { PayStoreDoc } from '../types/payment';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { StoreLogoUploader } from './StoreLogoUploader';
@@ -143,7 +144,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       setCreatedKeyModal({ storeName: store.name, rawKey: rawStoreKey });
       setCopiedKey(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'নতুন স্টোর তৈরি করা যায়নি।');
+      setError(formatFirestoreErrorMessageBn(err, 'নতুন স্টোর তৈরি করা যায়নি।'));
     } finally {
       setCreating(false);
     }
@@ -208,7 +209,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       }
     } catch (err) {
       setLifecycleError(
-        err instanceof Error ? err.message : 'স্টোরের স্ট্যাটাস পরিবর্তন করা যায়নি।'
+        formatFirestoreErrorMessageBn(err, 'স্টোরের স্ট্যাটাস পরিবর্তন করা যায়নি।')
       );
     } finally {
       setLifecycleBusyId(null);
@@ -230,7 +231,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       setDeleteConfirmTarget(store);
     } catch (err) {
       setLifecycleError(
-        err instanceof Error ? err.message : 'স্টোর যাচাই করা যায়নি।'
+        formatFirestoreErrorMessageBn(err, 'স্টোর যাচাই করা যায়নি।')
       );
     } finally {
       setLifecycleBusyId(null);
@@ -251,7 +252,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       setDeleteConfirmInput('');
       setLifecycleNotice(`"${deletedName}" মুছে ফেলা হয়েছে।`);
     } catch (err) {
-      setLifecycleError(err instanceof Error ? err.message : 'স্টোর মুছে ফেলা যায়নি।');
+      setLifecycleError(formatFirestoreErrorMessageBn(err, 'স্টোর মুছে ফেলা যায়নি।'));
     } finally {
       setDeletingStore(false);
     }

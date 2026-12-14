@@ -22,6 +22,24 @@ export const PLATFORM_SUBSCRIPTION_STORE_DEFAULT_BKASH = '01887713212';
 export type StoreMemberRole = 'co-owner' | 'manager' | 'viewer';
 export type AddonKind = '+store' | '+device' | '+dailySessions';
 
+export const STORE_SOCIAL_LINK_KEYS = [
+  'facebook',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'instagram',
+] as const;
+
+export type StoreSocialLinkKey = (typeof STORE_SOCIAL_LINK_KEYS)[number];
+
+export interface StoreSocialLinks {
+  facebook?: string;
+  whatsapp?: string;
+  telegram?: string;
+  youtube?: string;
+  instagram?: string;
+}
+
 export interface WalletNumbersMap {
   bkash: string;
   nagad: string;
@@ -154,6 +172,13 @@ export interface PayPlatformConfig {
   supportPhone: string;
   landing: LandingPageConfig;
   chatWidget: ChatWidgetConfig | null;
+  latestAppVersion?: string;
+  latestAppVersionCode?: number;
+  appApkUrl?: string;
+  appVersionNotes?: string;
+  appUpdateMandatory?: boolean;
+  appUpdatePublishedAtMs?: number | null;
+  appReleaseId?: string | null;
   updatedAtMs: number | null;
 }
 
@@ -301,6 +326,7 @@ export interface PayStoreDoc {
   accountId: string; // Primary owner UID (exactly one primary owner)
   ownerUid?: string | null;
   ownerEmail?: string | null;
+  rawOwnerEmail?: string;
   rawAccountId?: string;
   rawType?: string;
   name: string;
@@ -326,6 +352,7 @@ export interface PayStoreDoc {
   logoUrl: string;
   logoDataUrl?: string;
   websiteUrl?: string;
+  socialLinks?: StoreSocialLinks;
   accentColor: string;
   memberRoles: Record<string, StoreMemberRole>;
   memberEmails: Record<string, string>;

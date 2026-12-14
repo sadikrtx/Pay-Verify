@@ -1400,6 +1400,191 @@ export async function testStoreWebhookViaWorker(
   }
 }
 
+export type WorkerStoreSaveAction = 'payment-methods' | 'settings' | 'webhook' | 'rotate-key';
+
+export interface WorkerStoreSaveResult {
+  supported: boolean;
+  ok: boolean;
+  status?: number;
+  code?: string;
+  error?: string;
+  updatedAtMs?: number;
+}
+
+/**
+ * Sends a server-verified merchant store update to the Cloudflare Worker
+ * (`POST /store/:storeId/{payment-methods|settings|webhook|rotate-key}`).
+ *
+ * The Worker cryptographically verifies the Firebase ID token, checks real store ownership
+ * (uid, verified ownerEmail, co-owner, or Super Admin), rejects protected fields, and writes
+ * via the Firestore Service Account.
+ *
+ * Returns `{ supported: false }` when the deployed Worker does not yet expose the route
+ * or lacks a configured service account (404 / 405 / 501 / network unreachable), allowing
+ * callers to distinguish an unconfigured Worker from an explicit 400/403 refusal.
+ */
+export async function saveStoreViaWorker(
+  workerBaseUrl: string,
+  storeId: string,
+  action: WorkerStoreSaveAction,
+  tokenOrProvider: AuthTokenProvider,
+  payload: Record<string, unknown>,
+  fetchImpl: typeof fetch = fetch
+): Promise<WorkerStoreSaveResult> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base || !storeId) {
+    return { supported: false, ok: false };
+  }
+
+  try {
+    const res = await fetchWithAuthRetry(
+      `${base}/store/${encodeURIComponent(storeId)}/${action}`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { supported: false, ok: false, status: res.status };
+    }
+
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || body.ok === false) {
+      const code = typeof body.code === 'string' ? body.code : undefined;
+      if (code === 'service_account_unconfigured') {
+        return { supported: false, ok: false, status: res.status, code };
+      }
+      return {
+        supported: true,
+        ok: false,
+        status: res.status,
+        code,
+        error: extractWorkerErrorMessage(body, res.status),
+      };
+    }
+
+    return {
+      supported: true,
+      ok: true,
+      status: res.status,
+      updatedAtMs:
+        typeof body.updatedAtMs === 'number' && Number.isFinite(body.updatedAtMs)
+          ? body.updatedAtMs
+          : Date.now(),
+    };
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'Worker unreachable',
+    };
+  }
+}
+
+export interface PublicAppVersionWorkerResponse {
+  configured: boolean;
+  latestAppVersion: string;
+  latestVersion: string;
+  versionName: string;
+  latestAppVersionCode: number;
+  versionCode: number;
+  apkUrl: string;
+  appApkUrl: string;
+  appVersionNotes: string;
+  releaseNotes: string;
+  mandatory: boolean;
+  publishedAt: string | number | null;
+  updateAvailable: boolean;
+  message: string;
+}
+
+/**
+ * Queries the public Worker Android app update endpoint (`GET /app/version`).
+ * Safely handles unconfigured or offline responses without ever throwing raw technical errors.
+ */
+export async function fetchPublicAppVersionViaWorker(
+  workerBaseUrl: string,
+  currentVersionCode?: number | null,
+  fetchImpl: typeof fetch = fetch
+): Promise<PublicAppVersionWorkerResponse | null> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base) return null;
+
+  const qs =
+    typeof currentVersionCode === 'number' &&
+    Number.isFinite(currentVersionCode) &&
+    currentVersionCode > 0
+      ? `?currentVersionCode=${encodeURIComponent(String(Math.trunc(currentVersionCode)))}`
+      : '';
+
+  try {
+    const res = await fetchImpl(`${base}/app/version${qs}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object') return null;
+
+    const configured = body.configured === true;
+    const versionName =
+      typeof body.latestAppVersion === 'string'
+        ? body.latestAppVersion.trim()
+        : typeof body.versionName === 'string'
+          ? body.versionName.trim()
+          : '';
+    const rawCode = Number(body.latestAppVersionCode ?? body.versionCode ?? 0);
+    const versionCode = Number.isFinite(rawCode) && rawCode > 0 ? Math.trunc(rawCode) : 0;
+    const apkUrl =
+      typeof body.appApkUrl === 'string'
+        ? body.appApkUrl.trim()
+        : typeof body.apkUrl === 'string'
+          ? body.apkUrl.trim()
+          : '';
+    const notes =
+      typeof body.appVersionNotes === 'string'
+        ? body.appVersionNotes.trim()
+        : typeof body.releaseNotes === 'string'
+          ? body.releaseNotes.trim()
+          : '';
+
+    return {
+      configured,
+      latestAppVersion: versionName,
+      latestVersion: versionName,
+      versionName,
+      latestAppVersionCode: versionCode,
+      versionCode,
+      apkUrl,
+      appApkUrl: apkUrl,
+      appVersionNotes: notes,
+      releaseNotes: notes,
+      mandatory: Boolean(body.mandatory),
+      publishedAt:
+        typeof body.publishedAt === 'string' || typeof body.publishedAt === 'number'
+          ? body.publishedAt
+          : null,
+      updateAvailable: Boolean(body.updateAvailable),
+      message:
+        typeof body.message === 'string' && body.message.trim()
+          ? body.message.trim()
+          : configured
+            ? 'নতুন আপডেট পাওয়া গেছে।'
+            : 'আপডেট তথ্য এখনো সেট করা হয়নি।',
+    };
+  } catch {
+    return null;
+  }
+}
+
 
 
 

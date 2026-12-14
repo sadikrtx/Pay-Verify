@@ -695,13 +695,819 @@ export function buildWorkerPublicKnowledgePayload(plans, platformConfig) {
   };
 }
 
+const WORKER_SUPER_ADMIN_EMAILS = ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com'];
+const WORKER_PROTECTED_STORE_FIELDS = new Set([
+  'accountId',
+  'ownerUid',
+  'ownerEmail',
+  'type',
+  'status',
+  'suspended',
+  'planId',
+  'planStatus',
+  'planTier',
+  'createdAt',
+  'isSuperAdmin',
+]);
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-payverify-bf7f992f-98e1-4e60-bc58-5f0f1fdb16d6';
+
+let cachedFirebaseJwks = null;
+let cachedFirebaseJwksExpiresAt = 0;
+
+function base64UrlToUint8Array(b64url) {
+  const b64 = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob(pad);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    out[i] = raw.charCodeAt(i);
+  }
+  return out;
+}
+
+function uint8ArrayToBase64Url(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+/**
+ * Cryptographically verifies a Firebase Auth ID token (RS256) against Google Secure Token JWKS.
+ */
+export async function verifyFirebaseIdToken(idToken, projectId, fetchImpl = fetch) {
+  const cleanToken = String(idToken || '').trim();
+  const parts = cleanToken.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, error: 'অবৈধ অথেনটিকেশন টোকেন।' };
+  }
+
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(parts[0])));
+    payload = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(parts[1])));
+  } catch {
+    return { ok: false, error: 'টোকেন পার্স করা যায়নি।' };
+  }
+
+  if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return { ok: false, error: 'টোকেন হেডার সঠিক নয়।' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedProject = String(projectId || 'pay-verify-bd').trim();
+  const expectedIss = `https://securetoken.google.com/${expectedProject}`;
+  if (
+    !payload ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub.trim() ||
+    payload.aud !== expectedProject ||
+    payload.iss !== expectedIss ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec - 60 ||
+    (typeof payload.iat === 'number' && payload.iat > nowSec + 300)
+  ) {
+    return { ok: false, error: 'সেশনের মেয়াদ শেষ হয়েছে বা টোকেন সঠিক নয়। পুনরায় সাইন ইন করুন।' };
+  }
+
+  if (!cachedFirebaseJwks || Date.now() > cachedFirebaseJwksExpiresAt) {
+    const jwksRes = await fetchImpl(FIREBASE_JWKS_URL);
+    if (!jwksRes.ok) {
+      return { ok: false, error: 'টোকেন যাচাই সার্ভারের সাথে সংযোগ করা যায়নি।' };
+    }
+    const jwksBody = await jwksRes.json();
+    cachedFirebaseJwks = Array.isArray(jwksBody?.keys) ? jwksBody.keys : [];
+    cachedFirebaseJwksExpiresAt = Date.now() + 10 * 60 * 1000;
+  }
+
+  const jwk = cachedFirebaseJwks.find((k) => k && k.kid === header.kid);
+  if (!jwk) {
+    return { ok: false, error: 'টোকেন স্বাক্ষর কী খুঁজে পাওয়া যায়নি। পুনরায় সাইন ইন করুন।' };
+  }
+
+  try {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const data = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const sig = base64UrlToUint8Array(parts[2]);
+    const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sig, data);
+    if (!valid) {
+      return { ok: false, error: 'টোকেন স্বাক্ষর যাচাই ব্যর্থ হয়েছে।' };
+    }
+  } catch {
+    return { ok: false, error: 'টোকেন যাচাই করা যায়নি।' };
+  }
+
+  return {
+    ok: true,
+    claims: {
+      uid: String(payload.sub).trim(),
+      email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '',
+      emailVerified: payload.email_verified === true,
+    },
+  };
+}
+
+/**
+ * Pure server-side store ownership & role verifier.
+ * Recognizes the real store owner by uid (accountId / ownerUid), verified ownerEmail,
+ * verified same-email owner account, Super Admin, or co-owner (when key rotation is not requested).
+ * Strictly refuses any non-owner merchant with HTTP 403.
+ */
+export function verifyWorkerStoreOwner({
+  store,
+  authClaims,
+  callerAccountDoc = null,
+  ownerAccountDoc = null,
+  requirePrimaryOwner = false,
+}) {
+  if (!store || typeof store !== 'object') {
+    return {
+      ok: false,
+      httpStatus: 404,
+      code: 'store_not_found',
+      error: 'স্টোরটি খুঁজে পাওয়া যায়নি।',
+    };
+  }
+  if (!authClaims || !authClaims.uid) {
+    return {
+      ok: false,
+      httpStatus: 401,
+      code: 'unauthenticated',
+      error: 'অনুগ্রহ করে পুনরায় সাইন ইন করুন।',
+    };
+  }
+
+  const uid = String(authClaims.uid).trim();
+  const emailLower =
+    typeof authClaims.email === 'string' ? authClaims.email.trim().toLowerCase() : '';
+  const emailVerified = authClaims.emailVerified === true;
+
+  const isSuperAdmin = Boolean(
+    (emailVerified && emailLower && WORKER_SUPER_ADMIN_EMAILS.includes(emailLower)) ||
+      (callerAccountDoc && callerAccountDoc.isSuperAdmin === true)
+  );
+
+  if (isSuperAdmin) {
+    return { ok: true, role: 'super-admin', isSuperAdmin: true };
+  }
+
+  if (store.suspended === true || store.status === 'suspended') {
+    return {
+      ok: false,
+      httpStatus: 403,
+      code: 'store_suspended',
+      error: 'এই স্টোরটি স্থগিত আছে — পরিবর্তন করা যাবে না।',
+    };
+  }
+
+  const storeAccountId = typeof store.accountId === 'string' ? store.accountId.trim() : '';
+  const storeOwnerUid = typeof store.ownerUid === 'string' ? store.ownerUid.trim() : '';
+  const storeOwnerEmail =
+    typeof store.ownerEmail === 'string' ? store.ownerEmail.trim().toLowerCase() : '';
+  const ownerAccountEmail =
+    ownerAccountDoc && typeof ownerAccountDoc.email === 'string'
+      ? ownerAccountDoc.email.trim().toLowerCase()
+      : '';
+
+  const isPrimaryOwner =
+    (Boolean(storeAccountId) && storeAccountId === uid) ||
+    (Boolean(storeOwnerUid) && storeOwnerUid === uid) ||
+    (emailVerified && Boolean(emailLower) && Boolean(storeOwnerEmail) && storeOwnerEmail === emailLower) ||
+    (emailVerified && Boolean(emailLower) && Boolean(ownerAccountEmail) && ownerAccountEmail === emailLower);
+
+  if (isPrimaryOwner) {
+    return { ok: true, role: 'primary-owner', isSuperAdmin: false };
+  }
+
+  const memberRole =
+    store.memberRoles && typeof store.memberRoles === 'object' ? store.memberRoles[uid] : null;
+  if (!requirePrimaryOwner && memberRole === 'co-owner') {
+    return { ok: true, role: 'co-owner', isSuperAdmin: false };
+  }
+
+  return {
+    ok: false,
+    httpStatus: 403,
+    code: 'forbidden',
+    error: 'এই স্টোরটি পরিবর্তন করার অনুমতি আপনার নেই।',
+  };
+}
+
+function hasProtectedField(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  return Object.keys(obj).some((k) => WORKER_PROTECTED_STORE_FIELDS.has(k));
+}
+
+function sanitizeWorkerPaymentAccounts(rawPaymentAccounts) {
+  const result = { bkash: [], nagad: [], rocket: [], upay: [] };
+  if (!rawPaymentAccounts || typeof rawPaymentAccounts !== 'object') {
+    return { ok: false, error: 'পেমেন্ট নম্বরের তথ্য সঠিক নয়।' };
+  }
+  const allowedActions = new Set(['send_money', 'cash_in', 'cash_out', 'payment']);
+  const allowedTypes = new Set(['personal', 'agent', 'merchant']);
+
+  for (const method of WORKER_WALLET_METHODS) {
+    const rawList = Array.isArray(rawPaymentAccounts[method]) ? rawPaymentAccounts[method] : [];
+    if (rawList.length > 25) {
+      return { ok: false, error: 'প্রতি মাধ্যমে সর্বোচ্চ ২৫টি নম্বর সংরক্ষণ করা যায়।' };
+    }
+    const seen = new Set();
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const normalized = normalizePhoneDigits(item.number);
+      if (!/^01[3-9]\d{8}$/.test(normalized)) {
+        return {
+          ok: false,
+          error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন 017XXXXXXXX)।',
+        };
+      }
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      const type = allowedTypes.has(String(item.type)) ? String(item.type) : 'personal';
+      const rawAction = String(item.actionType || '');
+      const actionType = allowedActions.has(rawAction)
+        ? rawAction
+        : type === 'agent'
+          ? 'cash_out'
+          : 'send_money';
+      const customInstruction =
+        typeof item.customInstruction === 'string'
+          ? item.customInstruction.replace(/\r\n/g, '\n').trim().slice(0, 500)
+          : '';
+      result[method].push({
+        number: normalized,
+        type,
+        actionType,
+        ...(customInstruction ? { customInstruction } : {}),
+        active: item.active !== undefined ? Boolean(item.active) : true,
+      });
+    }
+  }
+  return { ok: true, paymentAccounts: result };
+}
+
+function deriveLegacyNumbersFromWorkerAccounts(accounts) {
+  const pick = (list) => {
+    if (!Array.isArray(list) || list.length === 0) return '';
+    const activeFirst = list.find((e) => e.active && e.number);
+    return (activeFirst && activeFirst.number) || list[0].number || '';
+  };
+  return {
+    bkash: pick(accounts.bkash),
+    nagad: pick(accounts.nagad),
+    rocket: pick(accounts.rocket),
+    upay: pick(accounts.upay),
+  };
+}
+
+/**
+ * Validates and builds strictly owner-editable payment methods patch for POST /store/:id/payment-methods.
+ */
+export function validateWorkerPaymentMethodsPayload(body) {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, httpStatus: 400, error: 'অবৈধ অনুরোধ।' };
+  }
+  if (hasProtectedField(body)) {
+    return { ok: false, httpStatus: 400, error: 'সুরক্ষিত স্টোর ফিল্ড এই অনুরোধে পরিবর্তন করা যাবে না।' };
+  }
+  const accCheck = sanitizeWorkerPaymentAccounts(body.paymentAccounts);
+  if (!accCheck.ok) {
+    return { ok: false, httpStatus: 400, error: accCheck.error };
+  }
+  const paymentAccounts = accCheck.paymentAccounts;
+  const rawEnabled =
+    body.numberEnabled && typeof body.numberEnabled === 'object' ? body.numberEnabled : {};
+  const numberEnabled = {
+    bkash: paymentAccounts.bkash.length > 0 ? Boolean(rawEnabled.bkash) : false,
+    nagad: paymentAccounts.nagad.length > 0 ? Boolean(rawEnabled.nagad) : false,
+    rocket: paymentAccounts.rocket.length > 0 ? Boolean(rawEnabled.rocket) : false,
+    upay: paymentAccounts.upay.length > 0 ? Boolean(rawEnabled.upay) : false,
+  };
+  const numbers = deriveLegacyNumbersFromWorkerAccounts(paymentAccounts);
+  return {
+    ok: true,
+    patch: {
+      paymentAccounts,
+      numbers,
+      numberEnabled,
+    },
+  };
+}
+
+/**
+ * Validates and builds strictly owner-editable settings/branding patch for POST /store/:id/settings.
+ */
+export function validateWorkerStoreSettingsPayload(body) {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, httpStatus: 400, error: 'অবৈধ অনুরোধ।' };
+  }
+  if (hasProtectedField(body)) {
+    return { ok: false, httpStatus: 400, error: 'সুরক্ষিত স্টোর ফিল্ড এই অনুরোধে পরিবর্তন করা যাবে না।' };
+  }
+  const patch = {};
+  if (typeof body.name === 'string') {
+    const cleanName = body.name.trim().slice(0, 80);
+    if (!cleanName) return { ok: false, httpStatus: 400, error: 'স্টোরের নাম লিখুন।' };
+    patch.name = cleanName;
+  }
+  if (typeof body.nameEn === 'string') {
+    patch.nameEn = body.nameEn.trim().slice(0, 80);
+  }
+  if (typeof body.uniquePaisa === 'boolean') {
+    patch.uniquePaisa = body.uniquePaisa;
+  }
+  if (body.sessionMinutes !== undefined) {
+    const mins = Math.trunc(Number(body.sessionMinutes));
+    if (!Number.isInteger(mins) || mins < 5 || mins > 120) {
+      return { ok: false, httpStatus: 400, error: 'সেশনের সময় ৫ থেকে ১২০ মিনিটের মধ্যে হতে হবে।' };
+    }
+    patch.sessionMinutes = mins;
+  }
+  if (typeof body.logoUrl === 'string') {
+    const cleanLogo = body.logoUrl.trim().slice(0, 512);
+    if (cleanLogo && !/^https?:\/\//i.test(cleanLogo)) {
+      return { ok: false, httpStatus: 400, error: 'লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।' };
+    }
+    patch.logoUrl = cleanLogo;
+  }
+  if (typeof body.logoDataUrl === 'string') {
+    const cleanData = body.logoDataUrl.trim();
+    if (
+      cleanData &&
+      (cleanData.length > 65000 ||
+        !/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(cleanData))
+    ) {
+      return { ok: false, httpStatus: 400, error: 'আপলোড করা লোগো ফাইলটি সঠিক নয় বা আকার অনেক বড়।' };
+    }
+    patch.logoDataUrl = cleanData;
+  }
+  if (typeof body.websiteUrl === 'string') {
+    const cleanWeb = body.websiteUrl.trim().slice(0, 512);
+    if (cleanWeb && !/^https:\/\/.+/.test(cleanWeb)) {
+      return { ok: false, httpStatus: 400, error: 'ওয়েবসাইট URL অবশ্যই https:// দিয়ে শুরু হতে হবে।' };
+    }
+    patch.websiteUrl = cleanWeb;
+  }
+  if (body.socialLinks !== undefined) {
+    if (!body.socialLinks || typeof body.socialLinks !== 'object' || Array.isArray(body.socialLinks)) {
+      return { ok: false, httpStatus: 400, error: 'সোশ্যাল লিংকের তথ্য সঠিক নয়।' };
+    }
+    const allowedSocialKeys = ['facebook', 'whatsapp', 'telegram', 'youtube', 'instagram'];
+    const cleanSocial = {};
+    for (const key of allowedSocialKeys) {
+      const rawVal = body.socialLinks[key];
+      const trimmed = typeof rawVal === 'string' ? rawVal.trim() : '';
+      if (trimmed.length > 300) {
+        return { ok: false, httpStatus: 400, error: 'সোশ্যাল লিংক সর্বোচ্চ ৩০০ অক্ষরের মধ্যে হতে হবে।' };
+      }
+      if (trimmed) {
+        if (key === 'whatsapp' && /^\+?[0-9][0-9\-\s]{5,24}$/.test(trimmed)) {
+          cleanSocial[key] = trimmed;
+        } else if (/^https:\/\/.+/.test(trimmed)) {
+          cleanSocial[key] = trimmed;
+        } else {
+          return {
+            ok: false,
+            httpStatus: 400,
+            error:
+              key === 'whatsapp'
+                ? 'WhatsApp লিংক অবশ্যই https://wa.me/... অথবা সঠিক ফোন নম্বর হতে হবে।'
+                : 'সোশ্যাল লিংক অবশ্যই https:// দিয়ে শুরু হতে হবে।',
+          };
+        }
+      } else {
+        cleanSocial[key] = '';
+      }
+    }
+    patch.socialLinks = cleanSocial;
+  }
+  if (typeof body.accentColor === 'string') {
+    const cleanAccent = body.accentColor.trim().slice(0, 16);
+    if (cleanAccent) patch.accentColor = cleanAccent;
+  }
+  if (typeof body.webhookUrl === 'string') {
+    const cleanWebhook = body.webhookUrl.trim().slice(0, 512);
+    if (cleanWebhook && !/^https?:\/\//i.test(cleanWebhook)) {
+      return { ok: false, httpStatus: 400, error: 'Webhook URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।' };
+    }
+    patch.webhookUrl = cleanWebhook;
+  }
+  if (body.paymentAccounts !== undefined) {
+    const pm = validateWorkerPaymentMethodsPayload({
+      paymentAccounts: body.paymentAccounts,
+      numberEnabled: body.numberEnabled,
+    });
+    if (!pm.ok) return pm;
+    Object.assign(patch, pm.patch);
+  }
+  if (typeof body.webhookSecretHash === 'string' && body.webhookSecretHash) {
+    if (!/^[a-f0-9]{64}$/.test(body.webhookSecretHash)) {
+      return { ok: false, httpStatus: 400, error: 'Webhook সিক্রেট ফরম্যাট সঠিক নয়।' };
+    }
+    patch.webhookSecretHash = body.webhookSecretHash;
+    patch.webhookSecretSet = true;
+    if (typeof body.webhookSecretTail === 'string') {
+      patch.webhookSecretTail = body.webhookSecretTail.trim().slice(-8);
+    }
+  }
+  if (Object.keys(patch).length === 0) {
+    return { ok: false, httpStatus: 400, error: 'সংরক্ষণ করার মতো কোনো তথ্য পাওয়া যায়নি।' };
+  }
+  return { ok: true, patch };
+}
+
+/**
+ * Validates and builds strictly owner-editable webhook patch for POST /store/:id/webhook.
+ */
+export function validateWorkerStoreWebhookPayload(body) {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, httpStatus: 400, error: 'অবৈধ অনুরোধ।' };
+  }
+  if (hasProtectedField(body)) {
+    return { ok: false, httpStatus: 400, error: 'সুরক্ষিত স্টোর ফিল্ড এই অনুরোধে পরিবর্তন করা যাবে না।' };
+  }
+  const patch = {};
+  if (typeof body.webhookUrl === 'string') {
+    const cleanUrl = body.webhookUrl.trim().slice(0, 512);
+    if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+      return { ok: false, httpStatus: 400, error: 'Webhook URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।' };
+    }
+    patch.webhookUrl = cleanUrl;
+  }
+  if (typeof body.connectedWebsiteName === 'string') {
+    patch.connectedWebsiteName = body.connectedWebsiteName.trim().slice(0, 80);
+  }
+  if (typeof body.websiteUrl === 'string') {
+    const cleanWeb = body.websiteUrl.trim().slice(0, 512);
+    if (cleanWeb && !/^https:\/\/.+/.test(cleanWeb)) {
+      return { ok: false, httpStatus: 400, error: 'ওয়েবসাইট URL অবশ্যই https:// দিয়ে শুরু হতে হবে।' };
+    }
+    patch.websiteUrl = cleanWeb;
+  }
+  if (typeof body.webhookSecretHash === 'string' && body.webhookSecretHash) {
+    if (!/^[a-f0-9]{64}$/.test(body.webhookSecretHash)) {
+      return { ok: false, httpStatus: 400, error: 'Webhook সিক্রেট ফরম্যাট সঠিক নয়।' };
+    }
+    patch.webhookSecretHash = body.webhookSecretHash;
+    patch.webhookSecretSet = true;
+    patch.webhookSecretTail =
+      typeof body.webhookSecretTail === 'string' ? body.webhookSecretTail.trim().slice(-8) : '';
+  }
+  if (Object.keys(patch).length === 0) {
+    return { ok: false, httpStatus: 400, error: 'সংরক্ষণ করতে অন্তত একটি তথ্য দিন।' };
+  }
+  return { ok: true, patch };
+}
+
+/**
+ * Validates and builds strictly owner-editable key rotation patch for POST /store/:id/rotate-key.
+ */
+export function validateWorkerStoreKeyRotationPayload(body) {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, httpStatus: 400, error: 'অবৈধ অনুরোধ।' };
+  }
+  if (hasProtectedField(body)) {
+    return { ok: false, httpStatus: 400, error: 'সুরক্ষিত স্টোর ফিল্ড এই অনুরোধে পরিবর্তন করা যাবে না।' };
+  }
+  const hash = typeof body.storeKeyHash === 'string' ? body.storeKeyHash.trim() : '';
+  if (!/^[a-f0-9]{64}$/.test(hash)) {
+    return { ok: false, httpStatus: 400, error: 'স্টোর কী হ্যাশ সঠিক নয়।' };
+  }
+  return {
+    ok: true,
+    patch: {
+      storeKeyHash: hash,
+      storeKeyLegacy: false,
+    },
+  };
+}
+
+function toFirestoreValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreValue(fv) {
+  if (!fv || typeof fv !== 'object') return null;
+  if ('nullValue' in fv) return null;
+  if ('booleanValue' in fv) return Boolean(fv.booleanValue);
+  if ('integerValue' in fv) return Number(fv.integerValue);
+  if ('doubleValue' in fv) return Number(fv.doubleValue);
+  if ('stringValue' in fv) return String(fv.stringValue);
+  if ('timestampValue' in fv) return String(fv.timestampValue);
+  if ('arrayValue' in fv) {
+    const arr = fv.arrayValue?.values;
+    return Array.isArray(arr) ? arr.map((item) => fromFirestoreValue(item)) : [];
+  }
+  if ('mapValue' in fv) {
+    const out = {};
+    const fields = fv.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function fromFirestoreDocument(docJson) {
+  if (!docJson || typeof docJson !== 'object' || !docJson.fields) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(docJson.fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+function pemToArrayBuffer(pem) {
+  const cleaned = String(pem || '')
+    .replace(/\\n/g, '\n')
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const raw = atob(cleaned);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function getGoogleServiceAccountAccessToken(env, fetchImpl = fetch) {
+  const clientEmail = env?.FIREBASE_CLIENT_EMAIL || env?.GCP_SERVICE_ACCOUNT_EMAIL || '';
+  const privateKeyPem = env?.FIREBASE_PRIVATE_KEY || env?.GCP_PRIVATE_KEY || '';
+  if (!clientEmail || !privateKeyPem) {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const headerB64 = uint8ArrayToBase64Url(
+    new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
+  );
+  const claimB64 = uint8ArrayToBase64Url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: clientEmail,
+        scope: 'https://www.googleapis.com/auth/datastore',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    )
+  );
+  const signingInput = `${headerB64}.${claimB64}`;
+  const cryptoKey = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(privateKeyPem),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    new TextEncoder().encode(signingInput)
+  );
+  const assertion = `${signingInput}.${uint8ArrayToBase64Url(new Uint8Array(sigBuf))}`;
+
+  const tokenRes = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`Service account token error (HTTP ${tokenRes.status})`);
+  }
+  const tokenJson = await tokenRes.json();
+  return typeof tokenJson.access_token === 'string' ? tokenJson.access_token : null;
+}
+
+async function firestoreServiceGetDoc(env, accessToken, collectionPath, docId, fetchImpl = fetch) {
+  const projectId = String(env?.FIREBASE_PROJECT_ID || 'pay-verify-bd').trim();
+  const databaseId = String(env?.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DATABASE_ID).trim();
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${collectionPath}/${encodeURIComponent(docId)}`;
+  const headers = { Accept: 'application/json' };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  const res = await fetchImpl(endpoint, { headers });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Firestore read failed (HTTP ${res.status})`);
+  return fromFirestoreDocument(await res.json());
+}
+
+const WORKER_APP_VERSION_REGEX = /^\d+\.\d+(?:\.\d+){0,2}$/;
+
+function isValidWorkerPermanentApkUrl(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed || /^blob:/i.test(trimmed) || !/^https:\/\//i.test(trimmed) || trimmed.length > 2000) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const hostLower = parsed.hostname.toLowerCase();
+    return (
+      parsed.protocol === 'https:' &&
+      Boolean(hostLower) &&
+      hostLower.includes('.') &&
+      hostLower !== 'localhost' &&
+      !hostLower.endsWith('.local') &&
+      !/^127\./.test(hostLower) &&
+      !/^10\./.test(hostLower) &&
+      !/^192\.168\./.test(hostLower)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pure builder for GET /app/version and GET /api/public/app-version.
+ * Reads ONE shared config document (`payPlatform/config`) using the exact shared field names:
+ * `latestAppVersion`, `latestAppVersionCode`, `appApkUrl`, `appVersionNotes`,
+ * `appUpdateMandatory`, `appUpdatePublishedAt`.
+ *
+ * Refuses temporary `blob:` links, empty/non-https URLs, or non-numeric version names
+ * so merchants never receive broken downloads.
+ */
+export function buildPublicAppVersionResponse(platformConfigDoc, options = {}) {
+  const unconfigured = {
+    configured: false,
+    latestAppVersion: '',
+    latestVersion: '',
+    versionName: '',
+    latestAppVersionCode: 0,
+    versionCode: 0,
+    apkUrl: '',
+    appApkUrl: '',
+    appVersionNotes: '',
+    releaseNotes: '',
+    mandatory: false,
+    publishedAt: null,
+    updateAvailable: false,
+    message: 'আপডেট তথ্য এখনো সেট করা হয়নি।',
+  };
+
+  if (!platformConfigDoc || typeof platformConfigDoc !== 'object') {
+    return unconfigured;
+  }
+
+  const rawVersion =
+    typeof platformConfigDoc.latestAppVersion === 'string'
+      ? platformConfigDoc.latestAppVersion.trim()
+      : '';
+  const cleanVersion = /^v\d/i.test(rawVersion) ? rawVersion.slice(1) : rawVersion;
+  const rawApkUrl =
+    typeof platformConfigDoc.appApkUrl === 'string' ? platformConfigDoc.appApkUrl.trim() : '';
+  const rawCode = Number(platformConfigDoc.latestAppVersionCode ?? 0);
+  const versionCode = Number.isFinite(rawCode) && rawCode >= 1 ? Math.trunc(rawCode) : 0;
+
+  if (!WORKER_APP_VERSION_REGEX.test(cleanVersion) || !isValidWorkerPermanentApkUrl(rawApkUrl) || versionCode < 1) {
+    return unconfigured;
+  }
+
+  const notes =
+    typeof platformConfigDoc.appVersionNotes === 'string'
+      ? platformConfigDoc.appVersionNotes.trim().slice(0, 4000)
+      : '';
+  const mandatory = Boolean(platformConfigDoc.appUpdateMandatory);
+  const publishedAt = platformConfigDoc.appUpdatePublishedAt ?? null;
+
+  const installedCodeRaw = Number(options.currentVersionCode ?? NaN);
+  const installedCode =
+    Number.isFinite(installedCodeRaw) && installedCodeRaw > 0 ? Math.trunc(installedCodeRaw) : null;
+  const updateAvailable = installedCode === null ? true : versionCode > installedCode;
+  const message = updateAvailable
+    ? `নতুন ভার্সন v${cleanVersion} পাওয়া গেছে।`
+    : 'আপনার অ্যাপ আপ টু ডেট আছে।';
+
+  return {
+    configured: true,
+    latestAppVersion: cleanVersion,
+    latestVersion: cleanVersion,
+    versionName: cleanVersion,
+    latestAppVersionCode: versionCode,
+    versionCode,
+    apkUrl: rawApkUrl,
+    appApkUrl: rawApkUrl,
+    appVersionNotes: notes,
+    releaseNotes: notes,
+    mandatory,
+    publishedAt,
+    updateAvailable,
+    message,
+  };
+}
+
+async function firestoreServicePatchStoreDoc(
+  env,
+  accessToken,
+  storeId,
+  patchFields,
+  serverTimestampFields = ['updatedAt'],
+  fetchImpl = fetch
+) {
+  const projectId = String(env?.FIREBASE_PROJECT_ID || 'pay-verify-bd').trim();
+  const databaseId = String(env?.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DATABASE_ID).trim();
+  const docName = `projects/${projectId}/databases/${databaseId}/documents/payStores/${storeId}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+
+  const fields = {};
+  const fieldPaths = [];
+  for (const [k, v] of Object.entries(patchFields)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreValue(v);
+      fieldPaths.push(k);
+    }
+  }
+
+  const fieldTransforms = serverTimestampFields.map((fieldPath) => ({
+    fieldPath,
+    setToServerValue: 'REQUEST_TIME',
+  }));
+
+  const res = await fetchImpl(commitUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields,
+          },
+          updateMask: { fieldPaths },
+          updateTransforms: fieldTransforms,
+          currentDocument: { exists: true },
+        },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Firestore commit failed (HTTP ${res.status})`);
+  }
+  return true;
+}
+
+function resolveWorkerCorsOrigin(request, env) {
+  const configured = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN.trim() : '';
+  const reqOrigin = request.headers.get('Origin') || '';
+  if (configured && configured !== '*') {
+    return reqOrigin && configured.split(',').map((s) => s.trim()).includes(reqOrigin)
+      ? reqOrigin
+      : configured.split(',')[0].trim();
+  }
+  if (
+    reqOrigin &&
+    (/^https:\/\/pay-verify-bd\.(web\.app|firebaseapp\.com)$/i.test(reqOrigin) ||
+      /^https:\/\/[a-z0-9-]+\.asia-southeast1\.run\.app$/i.test(reqOrigin) ||
+      /^http:\/\/localhost:\d+$/i.test(reqOrigin))
+  ) {
+    return reqOrigin;
+  }
+  return configured || '*';
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const corsOrigin = resolveWorkerCorsOrigin(request, env);
     const corsHeaders = {
-      'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
+      'Access-Control-Allow-Origin': corsOrigin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-store-key, x-device-key',
+      ...(corsOrigin !== '*' ? { Vary: 'Origin' } : {}),
     };
 
     if (request.method === 'OPTIONS') {
@@ -875,6 +1681,133 @@ export default {
       );
     }
 
+    // Authenticated Merchant Store Save Endpoints (Service Account backed):
+    // - POST /store/:storeId/payment-methods
+    // - POST /store/:storeId/settings
+    // - POST /store/:storeId/webhook
+    // - POST /store/:storeId/rotate-key
+    // Verifies Firebase ID token cryptographically, checks real store ownership (uid, verified email,
+    // or Super Admin) on the server, rejects protected fields, and saves via Firestore Service Account.
+    const merchantSaveMatch = url.pathname.match(
+      /^\/store\/([a-zA-Z0-9_-]{1,128})\/(payment-methods|settings|webhook|rotate-key)$/
+    );
+    if (request.method === 'POST' && merchantSaveMatch) {
+      const storeId = merchantSaveMatch[1];
+      const action = merchantSaveMatch[2];
+      const authHeader = request.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return json({ ok: false, code: 'unauthenticated', error: 'অনুগ্রহ করে পুনরায় সাইন ইন করুন।' }, 401);
+      }
+
+      const idToken = authHeader.slice(7).trim();
+      const tokenResult = await verifyFirebaseIdToken(
+        idToken,
+        env?.FIREBASE_PROJECT_ID || 'pay-verify-bd'
+      );
+      if (!tokenResult.ok) {
+        return json({ ok: false, code: 'invalid_token', error: tokenResult.error }, 401);
+      }
+
+      const body = await request.json().catch(() => ({}));
+      const validated =
+        action === 'payment-methods'
+          ? validateWorkerPaymentMethodsPayload(body)
+          : action === 'settings'
+            ? validateWorkerStoreSettingsPayload(body)
+            : action === 'webhook'
+              ? validateWorkerStoreWebhookPayload(body)
+              : validateWorkerStoreKeyRotationPayload(body);
+
+      if (!validated.ok) {
+        return json(
+          { ok: false, code: 'validation_error', error: validated.error },
+          validated.httpStatus || 400
+        );
+      }
+
+      const accessToken = await getGoogleServiceAccountAccessToken(env).catch(() => null);
+      if (!accessToken) {
+        return json(
+          {
+            ok: false,
+            code: 'service_account_unconfigured',
+            error: 'Worker সার্ভিস অ্যাকাউন্ট এখনো কনফিগার করা হয়নি।',
+          },
+          501
+        );
+      }
+
+      try {
+        const storeDoc = await firestoreServiceGetDoc(env, accessToken, 'payStores', storeId);
+        const callerAccountDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'payAccounts',
+          tokenResult.claims.uid
+        );
+        const ownerAccountDoc =
+          storeDoc &&
+          typeof storeDoc.accountId === 'string' &&
+          storeDoc.accountId &&
+          storeDoc.accountId !== tokenResult.claims.uid &&
+          storeDoc.accountId !== 'platform'
+            ? await firestoreServiceGetDoc(env, accessToken, 'payAccounts', storeDoc.accountId)
+            : null;
+
+        const ownership = verifyWorkerStoreOwner({
+          store: storeDoc,
+          authClaims: tokenResult.claims,
+          callerAccountDoc,
+          ownerAccountDoc,
+          requirePrimaryOwner: action === 'rotate-key',
+        });
+
+        if (!ownership.ok) {
+          return json(
+            { ok: false, code: ownership.code, error: ownership.error },
+            ownership.httpStatus || 403
+          );
+        }
+
+        const timestampFields = ['updatedAt'];
+        if (action === 'webhook') {
+          timestampFields.push('webhookUpdatedAt');
+          if (validated.patch.webhookSecretHash) {
+            timestampFields.push('webhookSecretCreatedAt');
+          }
+        } else if (action === 'rotate-key') {
+          timestampFields.push('storeKeyCreatedAt');
+        } else if (action === 'settings' && validated.patch.webhookSecretHash) {
+          timestampFields.push('webhookSecretCreatedAt', 'webhookUpdatedAt');
+        }
+
+        await firestoreServicePatchStoreDoc(
+          env,
+          accessToken,
+          storeId,
+          validated.patch,
+          timestampFields
+        );
+
+        return json({
+          ok: true,
+          storeId,
+          action,
+          role: ownership.role,
+          updatedAtMs: Date.now(),
+        });
+      } catch {
+        return json(
+          {
+            ok: false,
+            code: 'save_failed',
+            error: 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।',
+          },
+          500
+        );
+      }
+    }
+
     // Store webhook connection test endpoint (POST /store/:storeId/webhook/test)
     // Authenticated via Authorization: Bearer <Firebase ID Token>.
     // Sends a real PayVerify test ping to public HTTPS/HTTP webhookUrl (SSRF-guarded)
@@ -967,6 +1900,56 @@ export default {
           at: nowMs,
           isTestPing: true,
           error: errMessage,
+        });
+      }
+    }
+
+    // Public Android App Update Check Endpoints:
+    // - GET /app/version
+    // - GET /api/public/app-version
+    // Reads the single shared `payPlatform/config` document (`latestAppVersion`, `latestAppVersionCode`,
+    // `appApkUrl`, `appVersionNotes`, `appUpdateMandatory`, `appUpdatePublishedAt`).
+    if (
+      request.method === 'GET' &&
+      (url.pathname === '/app/version' || url.pathname === '/api/public/app-version')
+    ) {
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const currentVersionCodeParam =
+        url.searchParams.get('currentVersionCode') ||
+        url.searchParams.get('versionCode') ||
+        url.searchParams.get('code') ||
+        '';
+      try {
+        const accessToken = await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null);
+        const configDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'payPlatform',
+          'config',
+          fetchImpl
+        );
+        const payload = buildPublicAppVersionResponse(configDoc, {
+          currentVersionCode: currentVersionCodeParam ? Number(currentVersionCodeParam) : undefined,
+        });
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store, max-age=0',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          },
+        });
+      } catch {
+        const fallback = buildPublicAppVersionResponse(null);
+        return new Response(JSON.stringify(fallback), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store, max-age=0',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          },
         });
       }
     }

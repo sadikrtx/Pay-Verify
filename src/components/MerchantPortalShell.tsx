@@ -582,6 +582,11 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
                         </span>
                       )}
                     </div>
+                    {publishedAppRelease.releaseNotes && (
+                      <p className="text-xs text-slate-600 truncate mt-0.5">
+                        {publishedAppRelease.releaseNotes.split(/\r?\n/)[0]}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -597,7 +602,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
                     }`}
                   >
                     <Download className="w-3.5 h-3.5" />
-                    ডাউনলোড
+                    আপডেট ডাউনলোড করুন
                   </button>
                   <button
                     type="button"

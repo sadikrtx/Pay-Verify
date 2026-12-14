@@ -31,8 +31,10 @@ service cloud.firestore {
 
     function hasVerifiedTokenEmail() {
       return isSignedIn()
+        && ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.size() >= 3
+        && ('email_verified' in request.auth.token)
         && request.auth.token.email_verified == true;
     }
 
@@ -95,11 +97,12 @@ service cloud.firestore {
         && (!inc.keys().hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(inc.ownedAddons));
     }
 
-    // Designated verified Super Admins (zero DB reads; safe in allow list & single-doc ops)
+    // Designated verified Super Admins (null-safe & case-insensitive email check)
     function isSuperAdmin() {
       return isSignedIn()
         && (
-          request.auth.token.email in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com'] ||
+          (hasVerifiedTokenEmail()
+            && request.auth.token.email.lower() in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com']) ||
           (exists(/databases/$(database)/documents/payAccounts/$(request.auth.uid)) &&
            get(/databases/$(database)/documents/payAccounts/$(request.auth.uid)).data.isSuperAdmin == true)
         );
@@ -296,7 +299,10 @@ service cloud.firestore {
           'workerBaseUrl', 'migratedFromSettingsMain', 'migratedStoreId',
           'trialPlanId', 'subscriptionStoreId', 'plansSeeded',
           'brandLogoUrl', 'brandLogoDataUrl', 'supportWhatsApp', 'supportPhone',
-          'landing', 'chatWidget', 'updatedAt'
+          'landing', 'chatWidget',
+          'latestAppVersion', 'latestAppVersionCode', 'appApkUrl',
+          'appVersionNotes', 'appUpdateMandatory', 'appUpdatePublishedAt', 'appReleaseId',
+          'updatedAt'
         ])
         && data.workerBaseUrl is string && data.workerBaseUrl.size() <= 256
         && (!data.keys().hasAny(['migratedFromSettingsMain']) || data.migratedFromSettingsMain is bool)
@@ -310,6 +316,13 @@ service cloud.firestore {
         && (!data.keys().hasAny(['supportPhone']) || data.supportPhone == null || (data.supportPhone is string && data.supportPhone.size() <= 32))
         && (!data.keys().hasAny(['landing']) || isValidLandingConfig(data.landing))
         && (!data.keys().hasAny(['chatWidget']) || isValidChatWidgetConfig(data.chatWidget))
+        && (!data.keys().hasAny(['latestAppVersion']) || data.latestAppVersion == null || (data.latestAppVersion is string && data.latestAppVersion.size() <= 40 && (data.latestAppVersion == '' || data.latestAppVersion.matches('^[0-9]+\\.[0-9]+(\\.[0-9]+){0,2}$'))))
+        && (!data.keys().hasAny(['latestAppVersionCode']) || (data.latestAppVersionCode is int && data.latestAppVersionCode >= 0 && data.latestAppVersionCode <= 100000000))
+        && (!data.keys().hasAny(['appApkUrl']) || data.appApkUrl == null || (data.appApkUrl is string && data.appApkUrl.size() <= 2000 && (data.appApkUrl == '' || data.appApkUrl.matches('^https://.+'))))
+        && (!data.keys().hasAny(['appVersionNotes']) || data.appVersionNotes == null || (data.appVersionNotes is string && data.appVersionNotes.size() <= 4000))
+        && (!data.keys().hasAny(['appUpdateMandatory']) || data.appUpdateMandatory is bool)
+        && (!data.keys().hasAny(['appUpdatePublishedAt']) || data.appUpdatePublishedAt == null || data.appUpdatePublishedAt is timestamp || data.appUpdatePublishedAt is int)
+        && (!data.keys().hasAny(['appReleaseId']) || data.appReleaseId == null || (data.appReleaseId is string && data.appReleaseId.size() <= 128))
         && data.updatedAt is timestamp;
     }
 
@@ -319,7 +332,10 @@ service cloud.firestore {
           'workerBaseUrl', 'migratedFromSettingsMain', 'migratedStoreId',
           'trialPlanId', 'subscriptionStoreId', 'plansSeeded',
           'brandLogoUrl', 'brandLogoDataUrl', 'supportWhatsApp', 'supportPhone',
-          'landing', 'chatWidget', 'updatedAt'
+          'landing', 'chatWidget',
+          'latestAppVersion', 'latestAppVersionCode', 'appApkUrl',
+          'appVersionNotes', 'appUpdateMandatory', 'appUpdatePublishedAt', 'appReleaseId',
+          'updatedAt'
         ])
         && data.updatedAt is timestamp
         && (!changed.hasAny(['workerBaseUrl']) || (data.workerBaseUrl is string && data.workerBaseUrl.size() <= 256))
@@ -333,7 +349,14 @@ service cloud.firestore {
         && (!changed.hasAny(['supportWhatsApp']) || data.supportWhatsApp == null || (data.supportWhatsApp is string && data.supportWhatsApp.size() <= 32))
         && (!changed.hasAny(['supportPhone']) || data.supportPhone == null || (data.supportPhone is string && data.supportPhone.size() <= 32))
         && (!changed.hasAny(['landing']) || isValidLandingConfig(data.landing))
-        && (!changed.hasAny(['chatWidget']) || isValidChatWidgetConfig(data.chatWidget));
+        && (!changed.hasAny(['chatWidget']) || isValidChatWidgetConfig(data.chatWidget))
+        && (!changed.hasAny(['latestAppVersion']) || data.latestAppVersion == null || (data.latestAppVersion is string && data.latestAppVersion.size() <= 40 && (data.latestAppVersion == '' || data.latestAppVersion.matches('^[0-9]+\\.[0-9]+(\\.[0-9]+){0,2}$'))))
+        && (!changed.hasAny(['latestAppVersionCode']) || (data.latestAppVersionCode is int && data.latestAppVersionCode >= 0 && data.latestAppVersionCode <= 100000000))
+        && (!changed.hasAny(['appApkUrl']) || data.appApkUrl == null || (data.appApkUrl is string && data.appApkUrl.size() <= 2000 && (data.appApkUrl == '' || data.appApkUrl.matches('^https://.+'))))
+        && (!changed.hasAny(['appVersionNotes']) || data.appVersionNotes == null || (data.appVersionNotes is string && data.appVersionNotes.size() <= 4000))
+        && (!changed.hasAny(['appUpdateMandatory']) || data.appUpdateMandatory is bool)
+        && (!changed.hasAny(['appUpdatePublishedAt']) || data.appUpdatePublishedAt == null || data.appUpdatePublishedAt is timestamp || data.appUpdatePublishedAt is int)
+        && (!changed.hasAny(['appReleaseId']) || data.appReleaseId == null || (data.appReleaseId is string && data.appReleaseId.size() <= 128));
     }
 
     function isValidPayDirectory(data) {
@@ -516,6 +539,17 @@ service cloud.firestore {
         && (!val.keys().hasAny(['lastSuccessAt']) || val.lastSuccessAt == null || val.lastSuccessAt is timestamp || val.lastSuccessAt is int || (val.lastSuccessAt is string && val.lastSuccessAt.size() <= 48));
     }
 
+    function isValidSocialLinksMap(val) {
+      return val is map
+        && val.size() <= 5
+        && val.keys().hasOnly(['facebook', 'whatsapp', 'telegram', 'youtube', 'instagram'])
+        && (!val.keys().hasAny(['facebook']) || (val.facebook is string && val.facebook.size() <= 300 && (val.facebook == '' || val.facebook.matches('^https://.+'))))
+        && (!val.keys().hasAny(['whatsapp']) || (val.whatsapp is string && val.whatsapp.size() <= 300 && (val.whatsapp == '' || val.whatsapp.matches('^https://.+') || val.whatsapp.matches('^\\+?[0-9][0-9\\-\\s]{5,24}$'))))
+        && (!val.keys().hasAny(['telegram']) || (val.telegram is string && val.telegram.size() <= 300 && (val.telegram == '' || val.telegram.matches('^https://.+'))))
+        && (!val.keys().hasAny(['youtube']) || (val.youtube is string && val.youtube.size() <= 300 && (val.youtube == '' || val.youtube.matches('^https://.+'))))
+        && (!val.keys().hasAny(['instagram']) || (val.instagram is string && val.instagram.size() <= 300 && (val.instagram == '' || val.instagram.matches('^https://.+'))));
+    }
+
     function isValidPayStore(data) {
       return data.keys().hasAll([
           'accountId', 'name', 'type', 'numbers', 'numberEnabled',
@@ -527,7 +561,7 @@ service cloud.firestore {
           'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
           'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
-          'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+          'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
           'liveConfirmedManually', 'status', 'suspended', 'apiCredential', 'xadikConnector', 'createdAt', 'updatedAt'
         ])
         && (!data.keys().hasAny(['apiCredential']) || data.apiCredential == null || (
@@ -565,6 +599,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!data.keys().hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
         && (!data.keys().hasAny(['websiteUrl']) || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
+        && (!data.keys().hasAny(['socialLinks']) || data.socialLinks == null || isValidSocialLinksMap(data.socialLinks))
         && (!data.keys().hasAny(['accentColor']) || (data.accentColor is string && data.accentColor.size() <= 16))
         && (!data.keys().hasAny(['memberRoles']) || (data.memberRoles is map && data.memberRoles.size() <= 25))
         && (!data.keys().hasAny(['memberEmails']) || (data.memberEmails is map && data.memberEmails.size() <= 25))
@@ -609,6 +644,7 @@ service cloud.firestore {
         && (!changed.hasAny(['logoUrl']) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 512))
         && (!changed.hasAny(['logoDataUrl']) || data.logoDataUrl == null || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
         && (!changed.hasAny(['websiteUrl']) || data.websiteUrl == null || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
+        && (!changed.hasAny(['socialLinks']) || data.socialLinks == null || isValidSocialLinksMap(data.socialLinks))
         && (!changed.hasAny(['accentColor']) || data.accentColor == null || (data.accentColor is string && data.accentColor.size() <= 16))
         && (!changed.hasAny(['memberRoles']) || (data.memberRoles is map && data.memberRoles.size() <= 25))
         && (!changed.hasAny(['memberEmails']) || (data.memberEmails is map && data.memberEmails.size() <= 25))
@@ -768,6 +804,7 @@ service cloud.firestore {
         && data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40
         && data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 100000000
         && data.apkUrl is string && data.apkUrl.size() >= 1 && data.apkUrl.size() <= 2000
+        && (!data.published || (data.apkUrl.matches('^https://.+') && data.versionName.matches('^[0-9]+\\.[0-9]+(\\.[0-9]+){0,2}$')))
         && (!data.keys().hasAny(['storagePath']) || data.storagePath == null || (data.storagePath is string && data.storagePath.size() <= 512))
         && data.fileSize is int && data.fileSize >= 0 && data.fileSize <= 1000000000
         && data.releaseNotes is string && data.releaseNotes.size() <= 4000
@@ -975,6 +1012,12 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'brandLogoUrl', 'brandLogoDataUrl', 'supportWhatsApp',
               'supportPhone', 'landing', 'chatWidget', 'updatedAt'
+            ])) ||
+          (hasStaffRule('app_updates', 'edit')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'latestAppVersion', 'latestAppVersionCode', 'appApkUrl',
+              'appVersionNotes', 'appUpdateMandatory', 'appUpdatePublishedAt',
+              'appReleaseId', 'updatedAt'
             ]))
         );
       allow delete: if false;
@@ -1213,6 +1256,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         resource.data.accountId == request.auth.uid ||
         (resource.data.keys().hasAny(['ownerUid']) && resource.data.ownerUid == request.auth.uid) ||
+        (hasVerifiedTokenEmail() && resource.data.keys().hasAny(['ownerEmail']) && resource.data.ownerEmail is string && resource.data.ownerEmail.lower() == request.auth.token.email.lower()) ||
         (resource.data.keys().hasAny(['memberUids']) && resource.data.memberUids is list && request.auth.uid in resource.data.memberUids) ||
         isSuperAdmin() ||
         resource.data.accountId != ''
@@ -1243,8 +1287,8 @@ service cloud.firestore {
                 && incoming().type == 'platform'
                 && (!incoming().keys().hasAny(['suspended']) || incoming().suspended == false)
                 && (!incoming().keys().hasAny(['status']) || incoming().status == 'active'))
-            : ((!incoming().keys().hasAny(['accountId']) || incoming().accountId != 'platform')
-                && (!incoming().keys().hasAny(['type']) || incoming().type != 'platform'))
+            : ((!incoming().diff(existing()).affectedKeys().hasAny(['accountId']) || incoming().accountId != 'platform')
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['type']) || incoming().type != 'platform'))
         )
         && (
           // 1) Platform subscription store: Super Admin full control
@@ -1257,7 +1301,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
               'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
-              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
           // 3) Legacy subscription store normalization by Super Admin (migrating type/accountId from 'platform' -> 'customer')
@@ -1271,7 +1315,7 @@ service cloud.firestore {
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
-              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
           // 4) Admin-only suspend/unsuspend (Super Admin or authorized staff — never touches merchant branding/paymentAccounts)
@@ -1289,6 +1333,18 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'accountId', 'ownerUid', 'ownerEmail', 'type', 'updatedAt'
             ])) ||
+          // 5b) Super Admin full store settings, payment numbers, branding, webhook & key management on any merchant store
+          (storeId != 'store_platform_subscription'
+            && isSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'uniquePaisa', 'sessionMinutes',
+              'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+              'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+              'liveConfirmedManually', 'status', 'updatedAt'
+            ])) ||
           // 6) Primary store owner (accountId, ownerUid, verified ownerEmail, or verified same-email owner — works regardless of trial/subscription or Super Admin role)
           // Strictly owner-editable fields ONLY (cannot modify accountId/ownerUid/ownerEmail/type/suspended/status/plan)
           (storeId != 'store_platform_subscription'
@@ -1301,8 +1357,21 @@ service cloud.firestore {
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
-              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
+            ])) ||
+          // 6b) Primary store owner self-repair of own owner metadata (fills missing/mismatched ownerUid/ownerEmail/accountId strictly to caller's own UID + verified email)
+          (storeId != 'store_platform_subscription'
+            && (!existing().keys().hasAny(['type']) || existing().type != 'platform')
+            && isStorePrimaryOwner(existing())
+            && incoming().accountId == request.auth.uid
+            && incoming().ownerUid == request.auth.uid
+            && (!incoming().keys().hasAny(['ownerEmail'])
+              || incoming().ownerEmail == null
+              || incoming().ownerEmail == ''
+              || (hasVerifiedTokenEmail() && incoming().ownerEmail == request.auth.token.email.lower()))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountId', 'ownerUid', 'ownerEmail', 'updatedAt'
             ])) ||
           // 7) Primary store owner lifecycle toggle (active <-> inactive only; cannot clear admin suspension)
           (storeId != 'store_platform_subscription'
@@ -1323,7 +1392,7 @@ service cloud.firestore {
               'uniquePaisa', 'sessionMinutes',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
-              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'liveConfirmedManually', 'updatedAt'
             ])) ||
           // 9) Verified same-email duplicate account merge: transfer store ownership to surviving UID
           (storeId != 'store_platform_subscription'
