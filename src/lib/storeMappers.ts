@@ -385,14 +385,24 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
   const numberEnabled = enforceEnabledRequiresSavedNumber(rawEnabled, paymentAccounts);
   const rawLogoDataUrl = typeof d.logoDataUrl === 'string' ? d.logoDataUrl : '';
 
+  const rawAccountId = typeof d.accountId === 'string' ? d.accountId.trim() : '';
+  const rawType = typeof d.type === 'string' ? d.type.trim() : '';
+  const rawOwnerUid = typeof d.ownerUid === 'string' ? d.ownerUid.trim() : '';
+  const rawOwnerEmail =
+    typeof d.ownerEmail === 'string' ? d.ownerEmail.trim().toLowerCase() : '';
+
   const isPlatformStore =
     id === PLATFORM_SUBSCRIPTION_STORE_ID ||
     d.type === 'platform' ||
-    String(d.accountId || '') === PLATFORM_STORE_ACCOUNT_ID;
+    rawAccountId === PLATFORM_STORE_ACCOUNT_ID;
 
   return {
     id,
-    accountId: isPlatformStore ? PLATFORM_STORE_ACCOUNT_ID : String(d.accountId || ''),
+    accountId: isPlatformStore ? PLATFORM_STORE_ACCOUNT_ID : rawAccountId,
+    ownerUid: rawOwnerUid || null,
+    ownerEmail: rawOwnerEmail || null,
+    rawAccountId,
+    rawType,
     name: String(d.name || 'স্টোর'),
     nameEn: typeof d.nameEn === 'string' ? d.nameEn.trim() : '',
     type: isPlatformStore
@@ -615,6 +625,7 @@ export function mapSession(id: string, d: DocumentData): PaySessionDoc {
     manual: Boolean(d.manual),
     manualNote: typeof d.manualNote === 'string' ? d.manualNote : undefined,
     successUrl: typeof d.successUrl === 'string' ? d.successUrl : undefined,
+    returnUrl: typeof d.returnUrl === 'string' ? d.returnUrl : undefined,
     failUrl: typeof d.failUrl === 'string' ? d.failUrl : undefined,
     memberUids: Array.isArray(d.memberUids) ? d.memberUids.map(String) : undefined,
     isTest: Boolean(d.isTest),

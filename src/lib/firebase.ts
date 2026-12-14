@@ -11,6 +11,7 @@ import {
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { formatFirestoreErrorMessageBn } from './firestoreErrorFormat';
 
 export type FirebasePortalScope = 'merchant' | 'admin';
 
@@ -156,7 +157,11 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const friendlyErr = new Error(
+    formatFirestoreErrorMessageBn(error)
+  ) as Error & { firestoreDebug?: FirestoreErrorInfo };
+  friendlyErr.firestoreDebug = errInfo;
+  throw friendlyErr;
 }
 
 async function testConnection() {

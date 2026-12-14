@@ -334,7 +334,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
             const isCopied = copiedStoreId === store.id;
             const isMenuOpen = openMenuStoreId === store.id;
             const isBusy = lifecycleBusyId === store.id;
-            const connectionStatus = resolveStoreConnectionStatus(store);
+            const connectionStatus = resolveStoreConnectionStatus(store, sessionsForStore);
 
             return (
               <div

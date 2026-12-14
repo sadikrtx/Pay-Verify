@@ -28,5 +28,5 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PAY_VERIFY_BD || secrets.FIREBASE_SERVICE_ACCOUNT_PAY_VERIFY_F5ED7 }}
 
-      - name: Deploy Hosting to Firebase
-        run: npx --yes firebase-tools deploy --only hosting --project pay-verify-bd --non-interactive --force
+      - name: Deploy Firestore Rules & Hosting to Firebase
+        run: npx --yes firebase-tools deploy --only firestore:rules,hosting --project pay-verify-bd --non-interactive --force

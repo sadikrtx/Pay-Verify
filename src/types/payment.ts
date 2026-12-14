@@ -299,6 +299,10 @@ export interface PayAccountDoc {
 export interface PayStoreDoc {
   id: string;
   accountId: string; // Primary owner UID (exactly one primary owner)
+  ownerUid?: string | null;
+  ownerEmail?: string | null;
+  rawAccountId?: string;
+  rawType?: string;
   name: string;
   nameEn?: string;
   type: StoreType;
@@ -498,6 +502,7 @@ export interface PaySessionDoc {
   manual?: boolean;
   manualNote?: string;
   successUrl?: string;
+  returnUrl?: string;
   failUrl?: string;
   memberUids?: string[];
   // Test verification metadata (A7)

@@ -78,6 +78,8 @@ import { SuperAdminPlatformStoreTab } from './SuperAdminPlatformStoreTab';
 import { SuperAdminStaffTab } from './SuperAdminStaffTab';
 import { PlatformStoreActivitySection } from './PlatformStoreActivitySection';
 import { resolveLatestSignInMs } from '../lib/merchantTruth';
+import { auditStoreOwnership } from '../lib/storeOwnershipAudit';
+import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { BanglaDateInput } from './BanglaDateInput';
 import { StoreStatusPill } from './WalletBadge';
@@ -247,6 +249,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     adminUpdateAccount,
     adminDeleteMerchantAccount,
     adminSetStoreSuspended,
+    adminRepairStoreOwnership,
     saveMerchantSupportNote,
     deleteMerchantSupportNote,
     logAdminReportExport,
@@ -396,6 +399,14 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   } | null>(null);
   const [suspendStoreTarget, setSuspendStoreTarget] = useState<PayStoreDoc | null>(null);
   const [storeBusyId, setStoreBusyId] = useState<string | null>(null);
+  const [repairOwnerSelections, setRepairOwnerSelections] = useState<Record<string, string>>({});
+  const [repairingStoreId, setRepairingStoreId] = useState<string | null>(null);
+  const [repairingAllStores, setRepairingAllStores] = useState(false);
+
+  const ownershipAudit = useMemo(
+    () => auditStoreOwnership(allStores, allAccounts),
+    [allStores, allAccounts]
+  );
 
   useEffect(() => {
     if (!openStoreMenu) return;
@@ -739,7 +750,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       setGlobalSuccess(`"${suspendStoreTarget.name}" স্টোরটি স্থগিত করা হয়েছে।`);
       setSuspendStoreTarget(null);
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'স্টোর স্থগিত করা যায়নি।');
+      setGlobalError(formatFirestoreErrorMessageBn(err, 'স্টোর স্থগিত করা যায়নি।'));
     } finally {
       setStoreBusyId(null);
     }
@@ -752,9 +763,53 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       await adminSetStoreSuspended(store.id, false);
       setGlobalSuccess(`"${store.name}" স্টোরের স্থগিতাদেশ তোলা হয়েছে।`);
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'স্থগিতাদেশ তোলা যায়নি।');
+      setGlobalError(formatFirestoreErrorMessageBn(err, 'স্থগিতাদেশ তোলা যায়নি।'));
     } finally {
       setStoreBusyId(null);
+    }
+  };
+
+  const handleRepairSingleStoreOwnership = async (storeId: string, targetAccountId: string) => {
+    if (!targetAccountId) {
+      setGlobalError('মেরামতের জন্য একটি লক্ষ্য মার্চেন্ট অ্যাকাউন্ট নির্বাচন করুন।');
+      return;
+    }
+    setGlobalError(null);
+    setGlobalSuccess(null);
+    setRepairingStoreId(storeId);
+    try {
+      await adminRepairStoreOwnership(storeId, targetAccountId);
+      setGlobalSuccess('স্টোরের মালিকানা তথ্য (accountId, ownerUid, ownerEmail) সফলভাবে ঠিক করা হয়েছে।');
+    } catch (err) {
+      setGlobalError(formatFirestoreErrorMessageBn(err, 'স্টোরের মালিকানা ঠিক করা যায়নি।'));
+    } finally {
+      setRepairingStoreId(null);
+    }
+  };
+
+  const handleRepairAllSuggestedStores = async () => {
+    const repairable = ownershipAudit.items.filter((item) => {
+      const chosen = repairOwnerSelections[item.store.id] || item.suggestedAccountId;
+      return Boolean(chosen);
+    });
+    if (repairable.length === 0) return;
+
+    setGlobalError(null);
+    setGlobalSuccess(null);
+    setRepairingAllStores(true);
+    let fixedCount = 0;
+    try {
+      for (const item of repairable) {
+        const chosen = repairOwnerSelections[item.store.id] || item.suggestedAccountId;
+        if (!chosen) continue;
+        await adminRepairStoreOwnership(item.store.id, chosen);
+        fixedCount += 1;
+      }
+      setGlobalSuccess(`${fixedCount.toLocaleString('bn-BD')}টি স্টোরের মালিকানা তথ্য ব্যাকফিল ও ঠিক করা হয়েছে।`);
+    } catch (err) {
+      setGlobalError(formatFirestoreErrorMessageBn(err, 'কিছু স্টোরের মালিকানা ঠিক করা যায়নি।'));
+    } finally {
+      setRepairingAllStores(false);
     }
   };
 
@@ -1766,7 +1821,145 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         ];
 
         return (
-          <div className="space-y-3">
+          <div className="space-y-4">
+            {/* Super Admin Store Ownership Audit & Backfill Card */}
+            {isSuperAdmin && (
+              <div
+                data-testid="admin-store-ownership-audit-card"
+                className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      {ownershipAudit.items.length === 0 ? (
+                        <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <ShieldAlert className="w-4.5 h-4.5 text-amber-600 shrink-0" />
+                      )}
+                      <h3 className="text-sm font-bold text-slate-900">
+                        স্টোর মালিকানা অডিট ও ব্যাকফিল
+                      </h3>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      মোট {ownershipAudit.totalMerchantStores.toLocaleString('bn-BD')}টি মার্চেন্ট স্টোরের মধ্যে{' '}
+                      {ownershipAudit.healthyCount.toLocaleString('bn-BD')}টি সঠিক
+                      {ownershipAudit.criticalCount > 0
+                        ? ` · ${ownershipAudit.criticalCount.toLocaleString('bn-BD')}টিতে মালিকানা অমিল`
+                        : ''}
+                      {ownershipAudit.backfillCount > 0
+                        ? ` · ${ownershipAudit.backfillCount.toLocaleString('bn-BD')}টিতে ব্যাকফিল বাকি`
+                        : ''}
+                    </p>
+                  </div>
+
+                  {ownershipAudit.items.some(
+                    (i) => Boolean(repairOwnerSelections[i.store.id] || i.suggestedAccountId)
+                  ) && (
+                    <button
+                      type="button"
+                      disabled={repairingAllStores || Boolean(repairingStoreId)}
+                      onClick={() => void handleRepairAllSuggestedStores()}
+                      data-testid="admin-repair-all-stores-btn"
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      {repairingAllStores ? 'মেরামত হচ্ছে...' : 'সব ঠিক ও ব্যাকফিল করুন'}
+                    </button>
+                  )}
+                </div>
+
+                {ownershipAudit.items.length === 0 ? (
+                  <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/70 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+                    সব স্টোরের accountId, ownerUid এবং ownerEmail সঠিকভাবে মিলে আছে।
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
+                          <th className="py-2.5 px-3">স্টোর</th>
+                          <th className="py-2.5 px-3">শনাক্তকৃত সমস্যা</th>
+                          <th className="py-2.5 px-3">লক্ষ্য মালিক (অ্যাকাউন্ট)</th>
+                          <th className="py-2.5 px-3 text-right">অ্যাকশন</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {ownershipAudit.items.map((item) => {
+                          const selectedUid =
+                            repairOwnerSelections[item.store.id] ?? item.suggestedAccountId ?? '';
+                          const busy = repairingStoreId === item.store.id || repairingAllStores;
+                          return (
+                            <tr
+                              key={item.store.id}
+                              data-testid={`ownership-audit-row-${item.store.id}`}
+                              className="hover:bg-slate-50/60"
+                            >
+                              <td className="py-2.5 px-3">
+                                <div className="font-semibold text-slate-900">{item.store.name}</div>
+                                <div className="font-mono text-[11px] text-slate-500">
+                                  {item.store.id}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="flex flex-wrap gap-1">
+                                  {item.issueLabelsBn.map((lbl, idx) => (
+                                    <span
+                                      key={idx}
+                                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                                        item.severity === 'critical'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                      }`}
+                                    >
+                                      {lbl}
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 min-w-[200px]">
+                                <select
+                                  aria-label={`${item.store.name} মালিক নির্বাচন`}
+                                  value={selectedUid}
+                                  disabled={busy}
+                                  onChange={(e) =>
+                                    setRepairOwnerSelections((prev) => ({
+                                      ...prev,
+                                      [item.store.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                                >
+                                  <option value="">অ্যাকাউন্ট নির্বাচন করুন</option>
+                                  {allAccounts.map((acc) => (
+                                    <option key={acc.id} value={acc.id}>
+                                      {acc.email} ({acc.id.slice(0, 8)}…)
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  disabled={busy || !selectedUid}
+                                  onClick={() =>
+                                    void handleRepairSingleStoreOwnership(item.store.id, selectedUid)
+                                  }
+                                  data-testid={`repair-store-owner-btn-${item.store.id}`}
+                                  className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 rounded-lg bg-[#0F766E] hover:bg-[#0B3B36] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                                >
+                                  {repairingStoreId === item.store.id ? 'ঠিক হচ্ছে...' : 'ঠিক করুন'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Status Filter Bar */}
             <div
               data-testid="admin-stores-status-filter"

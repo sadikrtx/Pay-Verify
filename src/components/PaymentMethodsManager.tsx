@@ -37,6 +37,7 @@ import type {
   WalletMethod,
 } from '../types/payment';
 import { PaymentLogo } from './PaymentLogo';
+import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
 
 const PREVIEW_SAMPLE_AMOUNT = '৳১,২৫০';
 
@@ -206,7 +207,7 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
         );
       }, 3500);
     } catch (err) {
-      setRowError(err instanceof Error ? err.message : 'নম্বর সংরক্ষণ করা যায়নি।');
+      setRowError(formatFirestoreErrorMessageBn(err, 'নম্বর সংরক্ষণ করা যায়নি।'));
     } finally {
       setSavingRow(false);
     }
@@ -234,7 +235,7 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
         setJustTurnedOffMethod(null);
       }
     } catch (err) {
-      setGeneralError(err instanceof Error ? err.message : 'নম্বর মুছে ফেলা যায়নি।');
+      setGeneralError(formatFirestoreErrorMessageBn(err, 'নম্বর মুছে ফেলা যায়নি।'));
     } finally {
       setDeletingRow(false);
     }
@@ -263,7 +264,7 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
         setJustTurnedOffMethod(null);
       }
     } catch (err) {
-      setGeneralError(err instanceof Error ? err.message : 'মাধ্যমটি পরিবর্তন করা যায়নি।');
+      setGeneralError(formatFirestoreErrorMessageBn(err, 'মাধ্যমটি পরিবর্তন করা যায়নি।'));
     } finally {
       setTogglingMethod(null);
     }
@@ -296,7 +297,7 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
         setSavedBanner((curr) => (curr && curr.method === method ? null : curr));
       }, 3000);
     } catch (err) {
-      setGeneralError(err instanceof Error ? err.message : 'নিয়ম সংরক্ষণ করা যায়নি।');
+      setGeneralError(formatFirestoreErrorMessageBn(err, 'নিয়ম সংরক্ষণ করা যায়নি।'));
     } finally {
       setSavingRow(false);
     }
@@ -750,7 +751,7 @@ export const PaymentMethodsManager: React.FC<PaymentMethodsManagerProps> = ({
                               className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 transition-colors"
                             >
                               <Pencil className="w-3.5 h-3.5 shrink-0" />
-                              <span>এডিট করুন</span>
+                              <span>সম্পাদনা</span>
                             </button>
                             <button
                               type="button"

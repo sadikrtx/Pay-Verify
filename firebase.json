@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "ai-studio-payverify-bf7f992f-98e1-4e60-bc58-5f0f1fdb16d6",
     "rules": "firestore.rules"
   },
   "storage": {

@@ -319,3 +319,87 @@ test('firestore.rules enforces verified email transfer sync, payDirectory owner 
   assert.match(activityBlock, /'account_security'/);
   assert.match(activityBlock, /'account_merge'/);
 });
+
+test('firestore.rules supports dual-role Super Admin merchant ownership, ownerUid/ownerEmail matching, split owner vs admin fields, and Super Admin owner repair', () => {
+  // Same-verified-email owner helper must NOT block Super Admin accounts
+  const sameOwnerBlock = rules.slice(
+    rules.indexOf('function isSameVerifiedEmailOwner'),
+    rules.indexOf('function isValidPendingEmailChange')
+  );
+  assert.ok(!sameOwnerBlock.includes('isSuperAdmin != true'), 'Dual-role Super Admin owners must not be blocked');
+
+  // isStorePrimaryOwner recognizes accountId, ownerUid, verified ownerEmail, and verified same-email owner
+  const primaryOwnerBlock = rules.slice(
+    rules.indexOf('function isStorePrimaryOwner'),
+    rules.indexOf('function isStoreMember')
+  );
+  assert.match(primaryOwnerBlock, /s\.accountId == request\.auth\.uid/);
+  assert.match(primaryOwnerBlock, /s\.ownerUid == request\.auth\.uid/);
+  assert.match(primaryOwnerBlock, /s\.ownerEmail\.lower\(\) == request\.auth\.token\.email\.lower\(\)/);
+  assert.match(primaryOwnerBlock, /isSameVerifiedEmailOwner\(s\.accountId\)/);
+
+  // Payment accounts allow multiple entries (up to 25) and personal/agent/merchant types
+  const methodBlock = rules.slice(
+    rules.indexOf('function isValidMethodAccountEntry'),
+    rules.indexOf('function isValidPaymentAccountsMap')
+  );
+  assert.match(methodBlock, /arr\.size\(\) <= 25/);
+  assert.match(methodBlock, /'merchant'/);
+
+  const storesBlock = rules.slice(
+    rules.indexOf('match /payStores/{storeId}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  const updateBlock = storesBlock.slice(
+    storesBlock.indexOf('allow update:'),
+    storesBlock.indexOf('allow delete:')
+  );
+
+  // Owner-editable branch strictly excludes admin-only fields (accountId, ownerUid, ownerEmail, type, suspended, status)
+  const ownerEditableMatch = updateBlock.match(
+    /\/\/ 6\) Primary store owner[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(ownerEditableMatch, 'Expected primary owner editable fields allowlist');
+  const ownerEditableKeys = ownerEditableMatch[1];
+  for (const allowedKey of [
+    "'paymentAccounts'",
+    "'numbers'",
+    "'numberEnabled'",
+    "'storeKeyHash'",
+    "'webhookUrl'",
+    "'webhookSecretHash'",
+    "'logoDataUrl'",
+    "'websiteUrl'",
+    "'name'",
+    "'updatedAt'",
+  ]) {
+    assert.ok(ownerEditableKeys.includes(allowedKey), `Owner allowlist must include ${allowedKey}`);
+  }
+  for (const forbiddenKey of ["'accountId'", "'ownerUid'", "'ownerEmail'", "'type'", "'suspended'", "'status'"]) {
+    assert.ok(!ownerEditableKeys.includes(forbiddenKey), `Owner settings allowlist must exclude admin/lifecycle field ${forbiddenKey}`);
+  }
+
+  // Dedicated Super Admin owner-repair branch ONLY modifies owner metadata + type + updatedAt
+  const adminRepairMatch = updateBlock.match(
+    /\/\/ 5\) Super Admin owner-field repair[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+  );
+  assert.ok(adminRepairMatch, 'Expected Super Admin owner-repair allowlist');
+  const repairKeys = adminRepairMatch[1];
+  assert.ok(repairKeys.includes("'accountId'"));
+  assert.ok(repairKeys.includes("'ownerUid'"));
+  assert.ok(repairKeys.includes("'ownerEmail'"));
+  assert.ok(repairKeys.includes("'type'"));
+  assert.ok(!repairKeys.includes("'paymentAccounts'"));
+  assert.ok(!repairKeys.includes("'storeKeyHash'"));
+
+  // Non-platform guard must safely handle missing type/accountId on legacy docs
+  assert.match(updateBlock, /\(!incoming\(\)\.keys\(\)\.hasAny\(\['type'\]\) \|\| incoming\(\)\.type != 'platform'\)/);
+
+  // Workflow & firebase.json auto-deploy firestore:rules to the named database on push
+  const workflow = fs.readFileSync(path.resolve('.github/workflows/firebase-hosting.yml'), 'utf8');
+  assert.match(workflow, /--only\s+firestore:rules,hosting/);
+  const firebaseJson = JSON.parse(fs.readFileSync(path.resolve('firebase.json'), 'utf8'));
+  assert.equal(firebaseJson.firestore.rules, 'firestore.rules');
+  assert.equal(firebaseJson.firestore.database, 'ai-studio-payverify-bf7f992f-98e1-4e60-bc58-5f0f1fdb16d6');
+});
+

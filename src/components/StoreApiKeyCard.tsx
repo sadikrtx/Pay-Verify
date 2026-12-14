@@ -19,6 +19,7 @@ import {
   resolveEffectiveStoreKeyCreatedAtMs,
 } from '../lib/credentialFormat';
 import type { PayStoreDoc } from '../types/payment';
+import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
 
 export interface StoreApiKeyCardProps {
   store: PayStoreDoc;
@@ -67,7 +68,7 @@ export const StoreApiKeyCard: React.FC<StoreApiKeyCardProps> = ({
       setFreshlyRotatedKey(rawKey);
       setCopiedFreshKey(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'স্টোর কী পরিবর্তন করা যায়নি।');
+      setError(formatFirestoreErrorMessageBn(err, 'স্টোর কী পরিবর্তন করা যায়নি।'));
     } finally {
       setRotating(false);
     }

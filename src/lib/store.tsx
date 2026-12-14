@@ -118,6 +118,8 @@ import {
   planLegacySettingsMigration,
 } from './migration';
 import { formatWebhookDestinationHostPath } from './credentialFormat';
+import { resolveWebhookUrlPreservingSaved } from './webhookConnection';
+import { buildStoreOwnershipRepairPatch } from './storeOwnershipAudit';
 import {
   cacheWorkerConfigLocally,
   createStoreApiCredentialViaWorker,
@@ -496,7 +498,10 @@ interface PayVerifyContextValue {
       webhookUrl?: string;
       webhookSecret?: string;
       connectedWebsiteName?: string;
+      websiteUrl?: string;
       clearWebhookUrl?: boolean;
+      clearWebsiteUrl?: boolean;
+      clearConnectedWebsiteName?: boolean;
     }
   ) => Promise<void>;
   testStoreWebhookConnection: (
@@ -604,6 +609,7 @@ interface PayVerifyContextValue {
   ) => Promise<void>;
   adminDeleteMerchantAccount: (targetAccountId: string, note: string) => Promise<void>;
   adminSetStoreSuspended: (storeId: string, suspended: boolean) => Promise<void>;
+  adminRepairStoreOwnership: (storeId: string, targetAccountId: string) => Promise<void>;
   adminSavePlan: (
     draft: PlanDraftInput,
     existingPlanId?: string,
@@ -4774,11 +4780,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const storeType: StoreType = 'customer';
       const nowMs = Date.now();
 
+      const ownerEmailLower = (account.email || activeUser.email || '').trim().toLowerCase();
       const emptyAccounts = buildEmptyPaymentAccounts();
       const emptyEnabled = buildEmptyEnabledMap();
       const newStore: PayStoreDoc = {
         id,
         accountId: account.id,
+        ownerUid: account.id,
+        ownerEmail: ownerEmailLower,
+        rawAccountId: account.id,
+        rawType: storeType,
         name,
         type: storeType,
         numbers: { bkash: '', nagad: '', rocket: '', upay: '' },
@@ -4821,6 +4832,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         await setDoc(doc(getDb(), 'payStores', id), {
           accountId: account.id,
+          ownerUid: account.id,
+          ownerEmail: ownerEmailLower,
           name,
           type: storeType,
           status: 'active',
@@ -4907,20 +4920,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
+        // Strictly owner-editable payment method fields only — never mix admin-only fields (accountId/type/status/suspended)
         await updateDoc(doc(getDb(), 'payStores', storeId), {
           paymentAccounts: cleanedAccounts,
           numbers: syncedNumbers,
           numberEnabled: nextEnabled,
-          ...(storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
-          (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
-            ? {
-                type: 'customer',
-                ...(target.accountId === PLATFORM_STORE_ACCOUNT_ID
-                  ? { accountId: activeUser.uid }
-                  : {}),
-              }
-            : {}),
-          ...(isPlatformSubStoreAdmin
+          ...(storeId === PLATFORM_SUBSCRIPTION_STORE_ID && isPlatformSubStoreAdmin
             ? {
                 uniquePaisa: Boolean(target.uniquePaisa),
                 sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(target.sessionMinutes) || 15))),
@@ -5091,17 +5096,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       try {
+        // Strictly owner-editable settings fields only — never mix admin-only fields
         await updateDoc(doc(getDb(), 'payStores', storeId), {
           ...patch,
-          ...(storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
-          (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
-            ? {
-                type: 'customer',
-                ...(target.accountId === PLATFORM_STORE_ACCOUNT_ID
-                  ? { accountId: activeUser.uid }
-                  : {}),
-              }
-            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -5302,7 +5299,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         webhookUrl?: string;
         webhookSecret?: string;
         connectedWebsiteName?: string;
+        websiteUrl?: string;
         clearWebhookUrl?: boolean;
+        clearWebsiteUrl?: boolean;
+        clearConnectedWebsiteName?: boolean;
       }
     ) => {
       if (!activeUser) throw new Error('সাইন ইন করুন।');
@@ -5325,27 +5325,56 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
-      const nextUrl = input.clearWebhookUrl
-        ? ''
-        : input.webhookUrl !== undefined
-          ? input.webhookUrl.trim().slice(0, 512)
-          : target.webhookUrl;
+      // Safeguard: empty submit keeps existing saved webhookUrl unless explicitly cleared
+      const nextUrl = resolveWebhookUrlPreservingSaved(
+        input.webhookUrl,
+        target.webhookUrl,
+        Boolean(input.clearWebhookUrl)
+      );
       if (nextUrl && !isSafeHttpUrl(nextUrl)) {
         throw new Error('Webhook URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
       }
+
       const newSecretTrimmed = (input.webhookSecret || '').trim();
-      const hasWebsiteNameUpdate = input.connectedWebsiteName !== undefined;
-      const nextConnectedWebsiteName = hasWebsiteNameUpdate
-        ? input.connectedWebsiteName!.trim().slice(0, 80)
-        : target.connectedWebsiteName || '';
+
+      const hasWebsiteNameUpdate = Boolean(
+        input.clearConnectedWebsiteName ||
+          (typeof input.connectedWebsiteName === 'string' &&
+            input.connectedWebsiteName.trim().length > 0)
+      );
+      const nextConnectedWebsiteName = input.clearConnectedWebsiteName
+        ? ''
+        : typeof input.connectedWebsiteName === 'string' &&
+            input.connectedWebsiteName.trim().length > 0
+          ? input.connectedWebsiteName.trim().slice(0, 80)
+          : target.connectedWebsiteName || '';
+
+      let hasWebsiteUrlUpdate = false;
+      let nextWebsiteUrl = target.websiteUrl || '';
+      if (input.clearWebsiteUrl) {
+        hasWebsiteUrlUpdate = true;
+        nextWebsiteUrl = '';
+      } else if (typeof input.websiteUrl === 'string' && input.websiteUrl.trim().length > 0) {
+        const websiteCheck = validateStoreWebsiteUrl(input.websiteUrl);
+        if (!websiteCheck.valid) {
+          throw new Error(websiteCheck.errorBn || 'সঠিক ওয়েবসাইট URL লিখুন (https:// দিয়ে শুরু হতে হবে)।');
+        }
+        hasWebsiteUrlUpdate = true;
+        nextWebsiteUrl = websiteCheck.normalized;
+      }
+
+      const webhookUrlUpdated = Boolean(
+        input.clearWebhookUrl ||
+          (typeof input.webhookUrl === 'string' && input.webhookUrl.trim().length > 0)
+      );
 
       if (
-        !input.clearWebhookUrl &&
-        input.webhookUrl === undefined &&
+        !webhookUrlUpdated &&
         !newSecretTrimmed &&
-        !hasWebsiteNameUpdate
+        !hasWebsiteNameUpdate &&
+        !hasWebsiteUrlUpdate
       ) {
-        throw new Error('নতুন Webhook URL অথবা নতুন Webhook Secret দিন।');
+        throw new Error('সংরক্ষণ করতে অন্তত একটি তথ্য দিন।');
       }
 
       const nowMs = Date.now();
@@ -5356,20 +5385,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (hasWebsiteNameUpdate) {
         patch.connectedWebsiteName = nextConnectedWebsiteName;
       }
+      if (hasWebsiteUrlUpdate) {
+        patch.websiteUrl = nextWebsiteUrl;
+      }
       if (newSecretTrimmed) {
         patch.webhookSecretHash = await sha256Hex(newSecretTrimmed);
         patch.webhookSecretSet = true;
         patch.webhookSecretTail = newSecretTrimmed.slice(-4);
         patch.webhookSecretCreatedAt = serverTimestamp();
-      }
-      if (
-        storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
-        (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
-      ) {
-        patch.type = 'customer';
-        if (target.accountId === PLATFORM_STORE_ACCOUNT_ID) {
-          patch.accountId = activeUser.uid;
-        }
       }
 
       if (isAutoTest) {
@@ -5379,6 +5402,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 ...s,
                 webhookUrl: nextUrl,
                 ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
+                ...(hasWebsiteUrlUpdate ? { websiteUrl: nextWebsiteUrl } : {}),
                 webhookSecretSet: newSecretTrimmed ? true : s.webhookSecretSet,
                 webhookSecretTail: newSecretTrimmed
                   ? newSecretTrimmed.slice(-4)
@@ -5923,15 +5947,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         await updateDoc(doc(getDb(), 'payStores', storeId), {
           liveConfirmedManually: true,
-          ...(storeId === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID &&
-          (target.type === 'platform' || target.accountId === PLATFORM_STORE_ACCOUNT_ID)
-            ? {
-                type: 'customer',
-                ...(target.accountId === PLATFORM_STORE_ACCOUNT_ID
-                  ? { accountId: activeUser.uid }
-                  : {}),
-              }
-            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -6113,7 +6128,6 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const batch = writeBatch(getDb());
         batch.update(doc(getDb(), 'payStores', storeId), {
           status: nextStatus,
-          suspended: false,
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(getDb(), 'payActivity', actId), {
@@ -7515,6 +7529,91 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [canAdmin, getAdminActorMeta, allStores, ownedStores, sharedStores, isAutoTest]
+  );
+
+  const adminRepairStoreOwnership = useCallback(
+    async (storeId: string, targetAccountId: string) => {
+      if (!account?.isSuperAdmin) {
+        throw new Error('স্টোরের মালিকানা মেরামত করার অনুমতি শুধুমাত্র সুপার অ্যাডমিনের।');
+      }
+      const actor = getAdminActorMeta();
+      if (!actor) throw new Error('অ্যাডমিন সেশন পাওয়া যায়নি।');
+      if (storeId === PLATFORM_SUBSCRIPTION_STORE_ID) {
+        throw new Error('প্ল্যাটফর্ম স্টোরের মালিকানা পরিবর্তন করা যাবে না।');
+      }
+      const store = allStores.find((s) => s.id === storeId);
+      if (!store) throw new Error('স্টোরটি খুঁজে পাওয়া যায়নি।');
+      const targetAccount = allAccounts.find((a) => a.id === targetAccountId);
+      if (!targetAccount) throw new Error('লক্ষ্য মার্চেন্ট অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
+
+      const repairPatch = buildStoreOwnershipRepairPatch(store, targetAccount);
+      const actId = generateDocId('act');
+      const nowMs = Date.now();
+      const detail = sanitizeActivityText(
+        `স্টোর "${store.name}" (${store.id}) এর মালিকানা মেরামত: ${store.rawAccountId || store.accountId || 'ফাঁকা'} → ${repairPatch.accountId} (${repairPatch.ownerEmail})`
+      );
+      const note = 'মালিকানা অডিট ও ব্যাকফিল';
+      const auditEntry: PayActivityDoc = {
+        id: actId,
+        ...actor,
+        accountId: repairPatch.accountId,
+        type: 'admin_action',
+        action: 'repair_store_ownership',
+        targetType: 'store',
+        targetId: storeId,
+        detail,
+        note,
+        createdAtMs: nowMs,
+      };
+
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              accountId: repairPatch.accountId,
+              ownerUid: repairPatch.ownerUid,
+              ownerEmail: repairPatch.ownerEmail,
+              rawAccountId: repairPatch.accountId,
+              rawType: repairPatch.type,
+              type: repairPatch.type,
+            }
+          : s;
+
+      if (isAutoTest) {
+        setAllStores((prev) => prev.map(applyLocal));
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setActivityLog((prev) => [auditEntry, ...prev]);
+        return;
+      }
+
+      try {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'payStores', storeId), {
+          ...repairPatch,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(getDb(), 'payActivity', actId), {
+          ...actor,
+          accountId: repairPatch.accountId,
+          type: 'admin_action',
+          action: 'repair_store_ownership',
+          targetType: 'store',
+          targetId: storeId,
+          detail,
+          note,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        setAllStores((prev) => prev.map(applyLocal));
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setActivityLog((prev) => [auditEntry, ...prev.filter((a) => a.id !== auditEntry.id)]);
+      } catch (err) {
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+      }
+    },
+    [account?.isSuperAdmin, getAdminActorMeta, allStores, allAccounts, isAutoTest]
   );
 
   // ─── Super Admin & Staff Plan / Add-on / Coupon / Changelog CRUD ──────
@@ -9982,6 +10081,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminUpdateAccount,
       adminDeleteMerchantAccount,
       adminSetStoreSuspended,
+      adminRepairStoreOwnership,
       adminSavePlan,
       adminReorderPlans,
       adminArchivePlan,
@@ -10137,6 +10237,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminUpdateAccount,
       adminDeleteMerchantAccount,
       adminSetStoreSuspended,
+      adminRepairStoreOwnership,
       adminSavePlan,
       adminReorderPlans,
       adminArchivePlan,

@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
 
 interface State {
   hasError: boolean;
@@ -12,18 +13,10 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   static getDerivedStateFromError(error: Error): State {
-    let message = error.message || 'একটি অপ্রত্যাশিত সমস্যা হয়েছে।';
-    try {
-      const parsed = JSON.parse(error.message);
-      if (parsed && typeof parsed.error === 'string') {
-        message = parsed.error.includes('Quota exceeded')
-          ? 'আজকের Firestore ফ্রি কোটা শেষ হয়েছে। আগামীকাল পুনরায় চালু হবে।'
-          : `ডেটাবেস ত্রুটি (${parsed.operationType || 'read'}): ${parsed.error}`;
-      }
-    } catch {
-      // Plain error message
-    }
-    return { hasError: true, message };
+    return {
+      hasError: true,
+      message: formatFirestoreErrorMessageBn(error, 'একটি অপ্রত্যাশিত সমস্যা হয়েছে।'),
+    };
   }
 
   render() {

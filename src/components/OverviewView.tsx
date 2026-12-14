@@ -358,7 +358,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           data-testid="all-stores-overview-grid"
         >
           {combinedOverview.perStoreCards.map(({ store: st, metrics: stMetrics }) => {
-            const connectionStatus = resolveStoreConnectionStatus(st);
+            const connectionStatus = resolveStoreConnectionStatus(st, accountSessions);
             return (
               <button
                 key={st.id}

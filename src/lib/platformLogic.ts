@@ -185,8 +185,8 @@ export interface StorePermissions {
  * - super admin: platform-level control (convert/reassign/members/view), but NEVER edits another account's sessions/SMS
  */
 export function getStorePermissions(
-  store: Pick<PayStoreDoc, 'accountId' | 'memberRoles'> | null,
-  account: Pick<PayAccountDoc, 'id' | 'isSuperAdmin'> | null
+  store: Pick<PayStoreDoc, 'accountId' | 'ownerUid' | 'ownerEmail' | 'memberRoles'> | null,
+  account: Pick<PayAccountDoc, 'id' | 'isSuperAdmin'> & { email?: string | null } | null
 ): StorePermissions {
   const denyAll: StorePermissions = {
     role: 'none',
@@ -205,7 +205,19 @@ export function getStorePermissions(
 
   if (!store || !account) return denyAll;
 
-  if (store.accountId === account.id) {
+  const accountEmailLower =
+    typeof account.email === 'string' ? account.email.trim().toLowerCase() : '';
+  const storeOwnerEmailLower =
+    typeof store.ownerEmail === 'string' ? store.ownerEmail.trim().toLowerCase() : '';
+
+  const isPrimaryOwner =
+    store.accountId === account.id ||
+    (Boolean(store.ownerUid) && store.ownerUid === account.id) ||
+    (Boolean(accountEmailLower) &&
+      Boolean(storeOwnerEmailLower) &&
+      storeOwnerEmailLower === accountEmailLower);
+
+  if (isPrimaryOwner) {
     return {
       role: 'primary-owner',
       roleLabelBn: 'মূল মালিক',

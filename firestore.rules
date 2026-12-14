@@ -45,6 +45,17 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.email.lower() == request.auth.token.email.lower();
     }
 
+    // Verified same-email ownership check for merchant stores — works even when the owner is ALSO a Super Admin.
+    function isSameVerifiedEmailOwner(targetAccountId) {
+      return hasVerifiedTokenEmail()
+        && isValidId(targetAccountId)
+        && targetAccountId != request.auth.uid
+        && exists(/databases/$(database)/documents/payAccounts/$(targetAccountId))
+        && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.keys().hasAny(['email'])
+        && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.email is string
+        && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.email.lower() == request.auth.token.email.lower();
+    }
+
     function isValidPendingEmailChange(val) {
       return val == null
         || (val is map
@@ -112,7 +123,13 @@ service cloud.firestore {
     }
 
     function isStorePrimaryOwner(s) {
-      return s.accountId == request.auth.uid;
+      return (s.keys().hasAny(['accountId']) && s.accountId == request.auth.uid)
+        || (s.keys().hasAny(['ownerUid']) && s.ownerUid == request.auth.uid)
+        || (hasVerifiedTokenEmail()
+          && s.keys().hasAny(['ownerEmail'])
+          && s.ownerEmail is string
+          && s.ownerEmail.lower() == request.auth.token.email.lower())
+        || (s.keys().hasAny(['accountId']) && isSameVerifiedEmailOwner(s.accountId));
     }
 
     function isStoreMember(s) {
@@ -158,16 +175,16 @@ service cloud.firestore {
         && item.keys().hasAll(['number', 'type', 'active'])
         && item.keys().hasOnly(['number', 'type', 'actionType', 'customInstruction', 'active'])
         && item.number is string && item.number.size() >= 1 && item.number.size() <= 16
-        && item.type in ['personal', 'agent']
+        && item.type in ['personal', 'agent', 'merchant']
         && item.active is bool
-        && (!item.keys().hasAny(['actionType']) || item.actionType in ['send_money', 'cash_in', 'cash_out', 'payment'])
-        && (!item.keys().hasAny(['customInstruction']) || (item.customInstruction is string && item.customInstruction.size() <= 500));
+        && (!item.keys().hasAny(['actionType']) || item.actionType == null || item.actionType in ['send_money', 'cash_in', 'cash_out', 'payment'])
+        && (!item.keys().hasAny(['customInstruction']) || item.customInstruction == null || (item.customInstruction is string && item.customInstruction.size() <= 500));
     }
 
     function isBoundedMethodAccountList(arr) {
       return arr is list
-        && arr.size() <= 10
-        && (arr.size() == 0 || isValidMethodAccountEntry(arr[0]));
+        && arr.size() <= 25
+        && (arr.size() == 0 || (isValidMethodAccountEntry(arr[0]) && isValidMethodAccountEntry(arr[arr.size() - 1])));
     }
 
     function isValidPaymentAccountsMap(m) {
@@ -506,7 +523,7 @@ service cloud.firestore {
           'webhookUrl', 'webhookSecretSet', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'accountId', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
+          'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
           'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
           'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -522,6 +539,8 @@ service cloud.firestore {
               data.xadikConnector.size() <= 12
             ))
         && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+        && (!data.keys().hasAny(['ownerUid']) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!data.keys().hasAny(['ownerEmail']) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && (!data.keys().hasAny(['nameEn']) || (data.nameEn is string && data.nameEn.size() <= 80))
         && data.type in ['own', 'customer', 'platform']
@@ -564,8 +583,10 @@ service cloud.firestore {
     function isValidPayStoreUpdate(data, oldData) {
       let changed = data.diff(oldData).affectedKeys();
       return (!changed.hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
+        && (!changed.hasAny(['ownerUid']) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!changed.hasAny(['ownerEmail']) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
         && (!changed.hasAny(['name']) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 80))
-        && (!changed.hasAny(['nameEn']) || (data.nameEn is string && data.nameEn.size() <= 80))
+        && (!changed.hasAny(['nameEn']) || data.nameEn == null || (data.nameEn is string && data.nameEn.size() <= 80))
         && (!changed.hasAny(['type']) || data.type in ['own', 'customer', 'platform'])
         && (!changed.hasAny(['numbers']) || isValidNumbersMap(data.numbers))
         && (!changed.hasAny(['numberEnabled']) || isValidNumberEnabledMap(data.numberEnabled))
@@ -574,21 +595,21 @@ service cloud.firestore {
         && (!changed.hasAny(['sessionMinutes']) || (data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120))
         && (!changed.hasAny(['storeKeyHash']) || isValidSha256(data.storeKeyHash))
         && (!changed.hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
-        && (!changed.hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp)
-        && (!changed.hasAny(['webhookUrl']) || (data.webhookUrl is string && data.webhookUrl.size() <= 512))
-        && (!changed.hasAny(['webhookSecretHash']) || data.webhookSecretHash == '' || isValidSha256(data.webhookSecretHash))
+        && (!changed.hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp || data.storeKeyCreatedAt is int)
+        && (!changed.hasAny(['webhookUrl']) || data.webhookUrl == null || (data.webhookUrl is string && data.webhookUrl.size() <= 512))
+        && (!changed.hasAny(['webhookSecretHash']) || data.webhookSecretHash == null || data.webhookSecretHash == '' || isValidSha256(data.webhookSecretHash))
         && (!changed.hasAny(['webhookSecretSet']) || data.webhookSecretSet is bool)
         && (!changed.hasAny(['webhookSecretTail']) || data.webhookSecretTail == null || (data.webhookSecretTail is string && data.webhookSecretTail.size() <= 8))
-        && (!changed.hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp)
-        && (!changed.hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp)
+        && (!changed.hasAny(['webhookSecretCreatedAt']) || data.webhookSecretCreatedAt == null || data.webhookSecretCreatedAt is timestamp || data.webhookSecretCreatedAt is int)
+        && (!changed.hasAny(['webhookUpdatedAt']) || data.webhookUpdatedAt == null || data.webhookUpdatedAt is timestamp || data.webhookUpdatedAt is int)
         && (!changed.hasAny(['lastWebhook']) || data.lastWebhook == null || isValidLastWebhookMap(data.lastWebhook))
-        && (!changed.hasAny(['connectedWebsiteName']) || (data.connectedWebsiteName is string && data.connectedWebsiteName.size() <= 80))
+        && (!changed.hasAny(['connectedWebsiteName']) || data.connectedWebsiteName == null || (data.connectedWebsiteName is string && data.connectedWebsiteName.size() <= 80))
         && (!changed.hasAny(['lastWebhookSuccessAt']) || data.lastWebhookSuccessAt == null || data.lastWebhookSuccessAt is timestamp || data.lastWebhookSuccessAt is int)
         && (!changed.hasAny(['webhookFailureCount']) || (data.webhookFailureCount is int && data.webhookFailureCount >= 0 && data.webhookFailureCount <= 1000000))
-        && (!changed.hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 512))
-        && (!changed.hasAny(['logoDataUrl']) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
-        && (!changed.hasAny(['websiteUrl']) || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
-        && (!changed.hasAny(['accentColor']) || (data.accentColor is string && data.accentColor.size() <= 16))
+        && (!changed.hasAny(['logoUrl']) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 512))
+        && (!changed.hasAny(['logoDataUrl']) || data.logoDataUrl == null || (data.logoDataUrl is string && data.logoDataUrl.size() <= 65000))
+        && (!changed.hasAny(['websiteUrl']) || data.websiteUrl == null || (data.websiteUrl is string && data.websiteUrl.size() <= 512 && (data.websiteUrl == '' || data.websiteUrl.matches('^https://.+'))))
+        && (!changed.hasAny(['accentColor']) || data.accentColor == null || (data.accentColor is string && data.accentColor.size() <= 16))
         && (!changed.hasAny(['memberRoles']) || (data.memberRoles is map && data.memberRoles.size() <= 25))
         && (!changed.hasAny(['memberEmails']) || (data.memberEmails is map && data.memberEmails.size() <= 25))
         && (!changed.hasAny(['memberUids']) || isBoundedUidList(data.memberUids))
@@ -1181,7 +1202,7 @@ service cloud.firestore {
         && (
           isStorePrimaryOwner(existing()) ||
           isStoreMember(existing()) ||
-          isSameVerifiedEmailAccount(existing().accountId) ||
+          (existing().keys().hasAny(['accountId']) && isSameVerifiedEmailAccount(existing().accountId)) ||
           isSuperAdmin() ||
           hasStaffRule('merchants', 'view') ||
           hasStaffRule('payments', 'view') ||
@@ -1191,6 +1212,7 @@ service cloud.firestore {
         );
       allow list: if isSignedIn() && (
         resource.data.accountId == request.auth.uid ||
+        (resource.data.keys().hasAny(['ownerUid']) && resource.data.ownerUid == request.auth.uid) ||
         (resource.data.keys().hasAny(['memberUids']) && resource.data.memberUids is list && request.auth.uid in resource.data.memberUids) ||
         isSuperAdmin() ||
         resource.data.accountId != ''
@@ -1202,6 +1224,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (incoming().accountId == request.auth.uid
+            && (!incoming().keys().hasAny(['ownerUid']) || incoming().ownerUid == request.auth.uid)
+            && (!incoming().keys().hasAny(['ownerEmail']) || !hasVerifiedTokenEmail() || incoming().ownerEmail == null || incoming().ownerEmail == '' || incoming().ownerEmail.lower() == request.auth.token.email.lower())
             && (incoming().type == 'customer' || (isSuperAdmin() && incoming().type == 'own'))) ||
           (isSuperAdmin()
             && storeId == 'store_platform_subscription'
@@ -1219,32 +1243,13 @@ service cloud.firestore {
                 && incoming().type == 'platform'
                 && (!incoming().keys().hasAny(['suspended']) || incoming().suspended == false)
                 && (!incoming().keys().hasAny(['status']) || incoming().status == 'active'))
-            : (incoming().accountId != 'platform' && incoming().type != 'platform')
+            : ((!incoming().keys().hasAny(['accountId']) || incoming().accountId != 'platform')
+                && (!incoming().keys().hasAny(['type']) || incoming().type != 'platform'))
         )
         && (
+          // 1) Platform subscription store: Super Admin full control
           (storeId == 'store_platform_subscription' && isSuperAdmin()) ||
-          // Legacy subscription store normalization by Super Admin (allows migrating type/accountId from 'platform' -> 'customer')
-          (storeId == 'store_b87236c9bb6d092a6b9c'
-            && isSuperAdmin()
-            && incoming().type in ['customer', 'own']
-            && (!incoming().keys().hasAny(['accountId']) || incoming().accountId == existing().accountId || existing().accountId == 'platform')
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'type', 'accountId', 'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
-              'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
-              'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
-              'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
-              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
-              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
-              'liveConfirmedManually', 'updatedAt'
-            ])) ||
-          (storeId != 'store_platform_subscription'
-            && (isSuperAdmin() || hasStaffRule('stores', 'edit') || hasStaffRule('merchants', 'edit'))
-            && incoming().accountId == existing().accountId
-            && incoming().type == existing().type
-            && (!incoming().keys().hasAny(['status']) || incoming().status in ['active', 'suspended'])
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'suspended', 'status', 'updatedAt'
-            ])) ||
+          // 2) Platform subscription store: Staff with platform_store.edit
           (storeId == 'store_platform_subscription'
             && hasStaffRule('platform_store', 'edit')
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1255,16 +1260,13 @@ service cloud.firestore {
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
-          (storeId != 'store_platform_subscription'
-            && isStorePrimaryOwner(existing())
-            && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
-            && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
-            && incoming().accountId == existing().accountId
-            && (incoming().type == existing().type || (storeId == 'store_b87236c9bb6d092a6b9c' && existing().type == 'platform' && incoming().type == 'customer'))
-            && (!incoming().keys().hasAny(['suspended']) || incoming().suspended == false)
-            && (!incoming().keys().hasAny(['status']) || incoming().status in ['active', 'inactive'])
+          // 3) Legacy subscription store normalization by Super Admin (migrating type/accountId from 'platform' -> 'customer')
+          (storeId == 'store_b87236c9bb6d092a6b9c'
+            && isSuperAdmin()
+            && (!incoming().keys().hasAny(['type']) || incoming().type in ['customer', 'own'])
+            && (!incoming().keys().hasAny(['accountId']) || incoming().accountId == existing().accountId || existing().accountId == 'platform')
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'nameEn', 'type', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'type', 'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
@@ -1272,15 +1274,50 @@ service cloud.firestore {
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
+          // 4) Admin-only suspend/unsuspend (Super Admin or authorized staff — never touches merchant branding/paymentAccounts)
+          (storeId != 'store_platform_subscription'
+            && (isSuperAdmin() || hasStaffRule('stores', 'edit') || hasStaffRule('merchants', 'edit'))
+            && (!incoming().keys().hasAny(['status']) || incoming().status in ['active', 'suspended'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'suspended', 'status', 'updatedAt'
+            ])) ||
+          // 5) Super Admin owner-field repair / backfill for mismatched stores (admin-only fields strictly separated)
+          (storeId != 'store_platform_subscription'
+            && isSuperAdmin()
+            && incoming().accountId != 'platform'
+            && (!incoming().keys().hasAny(['type']) || incoming().type in ['customer', 'own'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountId', 'ownerUid', 'ownerEmail', 'type', 'updatedAt'
+            ])) ||
+          // 6) Primary store owner (accountId, ownerUid, verified ownerEmail, or verified same-email owner — works regardless of trial/subscription or Super Admin role)
+          // Strictly owner-editable fields ONLY (cannot modify accountId/ownerUid/ownerEmail/type/suspended/status/plan)
+          (storeId != 'store_platform_subscription'
+            && isStorePrimaryOwner(existing())
+            && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
+            && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'uniquePaisa', 'sessionMinutes',
+              'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+              'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
+              'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
+              'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
+              'liveConfirmedManually', 'updatedAt'
+            ])) ||
+          // 7) Primary store owner lifecycle toggle (active <-> inactive only; cannot clear admin suspension)
+          (storeId != 'store_platform_subscription'
+            && isStorePrimaryOwner(existing())
+            && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
+            && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
+            && incoming().status in ['active', 'inactive']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'updatedAt'
+            ])) ||
+          // 8) Store co-owner editable fields (no key rotation, no member management, no lifecycle/admin fields)
           (storeId != 'store_platform_subscription'
             && storeMemberRole(existing()) == 'co-owner'
             && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
             && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
-            && incoming().accountId == existing().accountId
-            && incoming().type == existing().type
-            && (!existing().keys().hasAny(['storeKeyHash']) || incoming().storeKeyHash == existing().storeKeyHash)
-            && (!incoming().keys().hasAny(['suspended']) || incoming().suspended == existing().suspended)
-            && (!incoming().keys().hasAny(['status']) || (existing().keys().hasAny(['status']) && incoming().status == existing().status))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'uniquePaisa', 'sessionMinutes',
@@ -1288,17 +1325,19 @@ service cloud.firestore {
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'accentColor', 'liveConfirmedManually', 'updatedAt'
             ])) ||
-          // Verified same-email duplicate account merge: transfer store ownership to surviving UID
+          // 9) Verified same-email duplicate account merge: transfer store ownership to surviving UID
           (storeId != 'store_platform_subscription'
-            && existing().type != 'platform'
-            && isSameVerifiedEmailAccount(existing().accountId)
+            && (!existing().keys().hasAny(['type']) || existing().type != 'platform')
+            && existing().keys().hasAny(['accountId'])
+            && isSameVerifiedEmailOwner(existing().accountId)
             && incoming().accountId == request.auth.uid
-            && incoming().type == existing().type
-            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'updatedAt']))
+            && (!incoming().keys().hasAny(['ownerUid']) || incoming().ownerUid == request.auth.uid)
+            && (!incoming().keys().hasAny(['ownerEmail']) || incoming().ownerEmail == null || incoming().ownerEmail.lower() == request.auth.token.email.lower())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'ownerUid', 'ownerEmail', 'updatedAt']))
         );
       allow delete: if isValidId(storeId) && isSignedIn()
         && storeId != 'store_platform_subscription'
-        && existing().type != 'platform'
+        && (!existing().keys().hasAny(['type']) || existing().type != 'platform')
         && isStorePrimaryOwner(existing())
         && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
         && (!existing().keys().hasAny(['status']) || existing().status != 'suspended');
