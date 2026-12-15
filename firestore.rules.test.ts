@@ -637,5 +637,36 @@ test('firestore.rules validates paymentCategories, bankDetails, and banglaQr on 
   );
 });
 
+test('firestore.rules isSuperAdmin() accepts verified token email or Google sign-in provider strictly for designated emails without widening other rules', () => {
+  const googleHelper = rules.slice(
+    rules.indexOf('function isGoogleSignedInTokenEmail()'),
+    rules.indexOf('function isSuperAdmin()')
+  );
+  assert.match(googleHelper, /'firebase' in request\.auth\.token/);
+  assert.match(googleHelper, /'sign_in_provider' in request\.auth\.token\.firebase/);
+  assert.match(googleHelper, /request\.auth\.token\.firebase\.sign_in_provider == 'google\.com'/);
+
+  const superAdminFn = rules.slice(
+    rules.indexOf('function isSuperAdmin()'),
+    rules.indexOf('function isActiveStaff()')
+  );
+  assert.match(
+    superAdminFn,
+    /\(hasVerifiedTokenEmail\(\) \|\| isGoogleSignedInTokenEmail\(\)\)/
+  );
+  assert.match(
+    superAdminFn,
+    /request\.auth\.token\.email\.lower\(\) in \['ayshamukta00@gmail\.com', 'sadikrtx3060@gmail\.com'\]/
+  );
+
+  // hasVerifiedTokenEmail() itself remains strictly email_verified == true for all other rules
+  const verifiedEmailFn = rules.slice(
+    rules.indexOf('function hasVerifiedTokenEmail()'),
+    rules.indexOf('function isSameVerifiedEmailAccount(')
+  );
+  assert.match(verifiedEmailFn, /request\.auth\.token\.email_verified == true/);
+  assert.ok(!verifiedEmailFn.includes('isGoogleSignedInTokenEmail'));
+});
+
 
 

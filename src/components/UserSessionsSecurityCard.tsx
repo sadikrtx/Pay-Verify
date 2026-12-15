@@ -135,7 +135,7 @@ export const UserSessionsSecurityCard: React.FC<UserSessionsSecurityCardProps> =
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <History className="w-4 h-4 text-indigo-700" />
+          <History className="w-4 h-4 text-[#0F766E]" />
           <h2 className="text-base font-bold text-slate-900">লগইন ও সেশন নিরাপত্তা</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -272,8 +272,8 @@ export const UserSessionsSecurityCard: React.FC<UserSessionsSecurityCardProps> =
                         <span
                           className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
                             session.portal === 'admin'
-                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                              : 'bg-teal-50 text-teal-800 border-teal-200'
+                              ? 'bg-slate-100 text-slate-700 border-slate-200'
+                              : 'bg-teal-50 text-[#0F766E] border-teal-200'
                           }`}
                         >
                           {session.portal === 'admin' ? 'অ্যাডমিন পোর্টাল' : 'মার্চেন্ট পোর্টাল'}

@@ -308,10 +308,10 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
 
       {!createCheck.allowed && createCheck.reasonBn && (
         <div
-          className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-xs text-slate-800"
+          className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"
           data-testid="store-limit-warning"
         >
-          <AlertCircle className="w-4 h-4 shrink-0 text-[#F2A007]" />
+          <AlertCircle className="w-4 h-4 shrink-0 text-[#B45309]" />
           <span>{createCheck.reasonBn}</span>
         </div>
       )}
@@ -341,14 +341,14 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
               <div
                 key={store.id}
                 data-testid={`my-store-card-${store.id}`}
-                className={`bg-white rounded-2xl border p-5 shadow-xs flex flex-col justify-between gap-4 transition-colors ${
+                className={`bg-white rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-colors ${
                   menuCtrl.isAdminSuspended
-                    ? 'border-[#F2A007]/60 bg-[#FFF9EC]/30'
+                    ? 'border-amber-300 bg-amber-50/30'
                     : isPaused
-                      ? 'border-[#F2A007]/50 bg-[#FFF9EC]/20'
+                      ? 'border-amber-200 bg-amber-50/20'
                       : isSelected
                         ? 'border-[#0F766E] ring-1 ring-[#0F766E]/20'
-                        : 'border-slate-200/80'
+                        : 'border-slate-200'
                 }`}
               >
                 <div className="space-y-3">
@@ -391,7 +391,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                             </span>
                           )}
                           {isPaused && (
-                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#FFF9EC] text-slate-800 border border-[#F2A007]/50">
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-[#B45309] border border-amber-200">
                               প্ল্যান লিমিটের বাইরে — পজ
                             </span>
                           )}
@@ -484,7 +484,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                   {menuCtrl.isAdminSuspended && menuCtrl.lockedNoteBn && (
                     <div
                       data-testid={`my-store-suspended-note-${store.id}`}
-                      className="px-3 py-2 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/50 text-xs font-medium text-slate-800"
+                      className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-900"
                     >
                       {menuCtrl.lockedNoteBn}
                     </div>
@@ -695,19 +695,22 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       {/* Prompt 65: Safe-Delete Refusal Dialog (centred desktop, bottom sheet mobile) */}
       {deleteRefusalModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          className="pv-modal-backdrop"
           data-testid="store-delete-refusal-modal"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-5 sm:p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-sm p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">স্টোর মুছে ফেলা যাবে না</h2>
+              <h2 className="text-base font-bold text-[#0F172A]">স্টোর মুছে ফেলা যাবে না</h2>
               <button
                 type="button"
                 aria-label="বন্ধ করুন"
                 onClick={() => setDeleteRefusalModal(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -715,7 +718,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
 
             <div
               data-testid="store-delete-refusal-reason"
-              className="p-3.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-sm text-slate-800"
+              className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900"
             >
               {deleteRefusalModal.eligibility.reasonBn}
             </div>
@@ -748,14 +751,17 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       {/* Prompt 65: Two-Step Type-the-Name Delete Confirmation Dialog */}
       {deleteConfirmTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          className="pv-modal-backdrop"
           data-testid="store-delete-confirm-modal"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-5 sm:p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-sm p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">স্টোর মুছে ফেলুন</h2>
+              <h2 className="text-base font-bold text-[#0F172A]">স্টোর মুছে ফেলুন</h2>
               <button
                 type="button"
                 aria-label="বন্ধ করুন"
@@ -763,7 +769,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                   setDeleteConfirmTarget(null);
                   setDeleteConfirmInput('');
                 }}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -771,7 +777,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
 
             <div
               data-testid="store-delete-confirm-target-name"
-              className="px-3.5 py-2.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-sm font-bold text-slate-900"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-[#0F172A]"
             >
               {deleteConfirmTarget.name}
             </div>
@@ -828,14 +834,17 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       {/* + New Store Modal */}
       {showCreate && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          className="pv-modal-backdrop"
           data-testid="create-store-modal"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">নতুন স্টোর তৈরি করুন</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">নতুন স্টোর তৈরি করুন</h2>
               <button
                 type="button"
                 aria-label="বন্ধ করুন"
@@ -843,7 +852,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                   resetCreateForm();
                   setShowCreate(false);
                 }}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -960,12 +969,15 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
 
       {/* Newly Created Store One-Time Key Modal */}
       {createdKeyModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
-            <h2 className="text-lg font-bold text-slate-900">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
               {createdKeyModal.storeName} তৈরি হয়েছে
             </h2>
-            <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-xs text-slate-800">
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
               নিচের Store Key-টি শুধুমাত্র <strong>একবারই</strong> দেখানো হচ্ছে। সংরক্ষণ করে রাখুন (পরে স্টোর সেটিংস থেকে রোটেট করা যাবে)।
             </div>
             <div className="flex items-center gap-2">

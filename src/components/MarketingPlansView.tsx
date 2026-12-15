@@ -37,7 +37,7 @@ export const MarketingPlansView: React.FC<MarketingPlansViewProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[#F6F8FB] pt-8 pb-24 px-4 sm:px-6 lg:px-8" data-testid="marketing-plans-page">
+    <div className="min-h-screen bg-[#F6F8F7] pt-8 pb-24 px-4 sm:px-6 lg:px-8" data-testid="marketing-plans-page">
       <div className="max-w-6xl mx-auto space-y-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -61,8 +61,8 @@ export const MarketingPlansView: React.FC<MarketingPlansViewProps> = ({
                 onClick={() => setBillingCycle('monthly')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   billingCycle === 'monthly'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-[#334155] hover:text-[#0F172A]'
                 }`}
               >
                 মাসিক
@@ -72,8 +72,8 @@ export const MarketingPlansView: React.FC<MarketingPlansViewProps> = ({
                 onClick={() => setBillingCycle('yearly')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   billingCycle === 'yearly'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-[#334155] hover:text-[#0F172A]'
                 }`}
               >
                 বাৎসরিক
@@ -248,8 +248,8 @@ export const MarketingPlansView: React.FC<MarketingPlansViewProps> = ({
                       }
                       className={`w-full py-2.5 px-4 rounded-xl text-sm font-semibold transition-colors ${
                         plan.highlight
-                          ? 'bg-teal-600 text-white hover:bg-teal-700'
-                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                          ? 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                          : 'bg-white border border-slate-300 text-[#0F172A] hover:bg-slate-50'
                       }`}
                     >
                       {isCurrent ? 'এই প্ল্যান নবায়ন করুন' : actionLabel}

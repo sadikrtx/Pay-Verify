@@ -326,6 +326,13 @@ export async function fetchSessionStatus(
     websiteUrl: validatedWebsite.valid && validatedWebsite.normalized ? validatedWebsite.normalized : undefined,
     accentColor: typeof data.accentColor === 'string' ? data.accentColor : undefined,
     orderId: typeof data.orderId === 'string' ? data.orderId : undefined,
+    displayOrderId:
+      typeof data.displayOrderId === 'string' && data.displayOrderId.trim()
+        ? data.displayOrderId.trim()
+        : null,
+    paidAt: parseTimestampMs(data.paidAt),
+    sender:
+      typeof data.sender === 'string' && data.sender.trim() ? data.sender.trim() : null,
     amountPaisa: typeof data.amountPaisa === 'number' ? Math.trunc(data.amountPaisa) : undefined,
     uniquePaisa: typeof data.uniquePaisa === 'boolean' ? data.uniquePaisa : undefined,
     successUrl:
@@ -675,6 +682,10 @@ export async function createWorkerSession(
 
   return {
     sessionId: String(body.sessionId || ''),
+    displayOrderId:
+      typeof body.displayOrderId === 'string' && body.displayOrderId.trim()
+        ? body.displayOrderId.trim()
+        : null,
     payablePaisa: Math.trunc(Number(body.payablePaisa || payload.amountPaisa)),
     number: String(body.number || ''),
     expiresAt: parseTimestampMs(body.expiresAt) ?? Date.now() + 15 * 60_000,
@@ -744,6 +755,10 @@ export async function createTestWorkerSession(
       supported: true,
       session: {
         sessionId: String(body.sessionId),
+        displayOrderId:
+          typeof body.displayOrderId === 'string' && body.displayOrderId.trim()
+            ? body.displayOrderId.trim()
+            : null,
         payablePaisa: Math.trunc(Number(body.payablePaisa || payload.amountPaisa)),
         number: String(body.number || ''),
         expiresAt: parseTimestampMs(body.expiresAt) ?? Date.now() + 15 * 60_000,

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import { formatBdt, formatCountdown, takaToPaisa } from '../lib/money';
+import { resolvePrimaryOrderId } from '../lib/checkoutFlow';
 import {
   getStoreEnabledMethodOptions,
   getTestSessionDisplayState,
@@ -204,15 +205,15 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="pv-modal-backdrop"
       data-testid="test-verification-modal"
     >
-      <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div className="pv-modal-sheet sm:max-w-lg overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 bg-gradient-to-r from-[#0B3B36] to-[#0F766E] text-white flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 sm:px-6 py-4 bg-[#0F766E] text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-              <FlaskConical className="w-5 h-5 text-[#F2A007]" />
+              <FlaskConical className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -224,16 +225,16 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-white/80 hover:text-white hover:bg-white/10"
             aria-label="বন্ধ করুন"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Orange TEST safety notice */}
-        <div className="px-6 py-2.5 bg-orange-50 border-b border-orange-200 text-xs text-orange-950 flex items-center gap-2 shrink-0">
-          <ShieldCheck className="w-4 h-4 text-orange-700 shrink-0" />
+        {/* Amber TEST safety notice */}
+        <div className="px-5 sm:px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center gap-2 shrink-0">
+          <ShieldCheck className="w-4 h-4 text-[#B45309] shrink-0" />
           <span>
             টেস্ট সেশন ১৫ মিনিটে শেষ হয়, বিক্রয় বা কোটায় যোগ হয় না এবং প্রোডাকশন ওয়েববুক চালায় না।
           </span>
@@ -247,7 +248,7 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
                   <div className="flex items-center gap-2">
                     <TestModeBadge />
                     <span className="font-mono text-xs font-bold text-slate-900">
-                      {liveSession.orderId}
+                      {resolvePrimaryOrderId(liveSession)}
                     </span>
                   </div>
                   <TestResultChip
@@ -328,7 +329,7 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid="open-test-pay-page-link"
-                      className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#F2A007] text-[#0B3B36] text-sm font-extrabold hover:bg-[#dfa006] transition-colors"
+                      className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] transition-colors"
                     >
                       <ExternalLink className="w-4 h-4" />
                       পেমেন্ট পেজ খুলুন (নতুন ট্যাব)
@@ -360,7 +361,7 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
                       disabled={sendingSim}
                       onClick={() => void handleSendSampleSms()}
                       data-testid="send-simulated-sms-btn"
-                      className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-[#F2A007] text-[#0B3B36] text-sm font-extrabold hover:bg-[#dfa006] disabled:opacity-50 transition-colors shadow-xs"
+                      className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] disabled:opacity-50 transition-colors"
                     >
                       <Send className="w-4 h-4" />
                       {sendingSim ? 'নমুনা SMS পাঠানো হচ্ছে...' : 'নমুনা SMS পাঠান'}
@@ -579,7 +580,7 @@ export const TestVerificationModal: React.FC<TestVerificationModalProps> = ({ op
                   type="submit"
                   disabled={creating || enabledMethodOptions.length === 0 || !chosenStore}
                   data-testid="start-test-verification-btn"
-                  className="px-5 py-2.5 rounded-xl bg-[#F2A007] text-[#0B3B36] text-sm font-extrabold hover:bg-[#dfa006] disabled:opacity-50 transition-colors"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] disabled:opacity-50 transition-colors"
                 >
                   {creating ? 'তৈরি হচ্ছে...' : 'টেস্ট শুরু করুন'}
                 </button>

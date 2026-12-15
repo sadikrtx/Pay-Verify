@@ -49,16 +49,19 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="pv-modal-backdrop"
       data-testid="reauth-modal"
     >
-      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+      <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+        <div className="sm:hidden flex justify-center -mt-1">
+          <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+        </div>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-[#B45309] flex items-center justify-center shrink-0">
               <Lock className="w-4 h-4" />
             </span>
-            <h2 className="text-base font-bold text-slate-900">{actionTitle}</h2>
+            <h2 className="text-base font-bold text-[#0F172A]">{actionTitle}</h2>
           </div>
           <button
             type="button"
@@ -68,7 +71,7 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
               setError(null);
               onCancel();
             }}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
             aria-label="বন্ধ করুন"
           >
             <X className="w-4 h-4" />
@@ -97,12 +100,12 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="আপনার বর্তমান পাসওয়ার্ড"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
               />
             </div>
           ) : (
             <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 flex items-start gap-2">
-              <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+              <ShieldCheck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
               <span>
                 এই সংবেদনশীল কাজটি সম্পন্ন করতে Google অ্যাকাউন্ট দিয়ে পুনরায় যাচাই করতে হবে।
               </span>
@@ -125,7 +128,7 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
                 setError(null);
                 onCancel();
               }}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
               বাতিল
             </button>
@@ -133,7 +136,7 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
               type="submit"
               disabled={busy}
               data-testid="reauth-confirm-btn"
-              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] disabled:opacity-50"
             >
               {busy
                 ? 'যাচাই হচ্ছে...'

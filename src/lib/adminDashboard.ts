@@ -723,6 +723,7 @@ export function computeDashboardRecentLists(params: {
           refAcc?.displayName?.trim() ||
           refAcc?.email?.trim() ||
           purchase?.buyerPhone?.trim() ||
+          session.displayOrderId?.trim() ||
           session.orderId;
         const planLabel = purchase
           ? `${purchase.planName} (${purchase.billingCycle === 'yearly' ? 'বাৎসরিক' : 'মাসিক'})`

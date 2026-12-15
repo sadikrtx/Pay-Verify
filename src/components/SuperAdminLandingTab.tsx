@@ -1344,7 +1344,7 @@ export const SuperAdminLandingTab: React.FC<SuperAdminLandingTabProps> = ({ onNa
 
           <div className="p-4 bg-slate-100/80 flex justify-center">
             <div
-              className={`bg-[#FFF9EC] border border-slate-300 rounded-2xl overflow-y-auto max-h-[680px] shadow-md transition-all ${
+              className={`bg-[#F6F8F7] border border-slate-200 rounded-2xl overflow-y-auto max-h-[680px] transition-all ${
                 previewViewport === 'mobile' ? 'w-[375px] max-w-full' : 'w-full'
               }`}
             >

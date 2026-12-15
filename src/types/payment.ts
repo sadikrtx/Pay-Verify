@@ -539,6 +539,7 @@ export interface PaySessionDoc {
   accountId: string;
   storeId: string;
   orderId: string;
+  displayOrderId?: string | null;
   method: WalletMethod | null;
   number: string;
   amountPaisa: number;
@@ -655,6 +656,9 @@ export interface WorkerSessionStatusResponse {
   websiteUrl?: string;
   accentColor?: string;
   orderId?: string;
+  displayOrderId?: string | null;
+  paidAt?: number | null;
+  sender?: string | null;
   amountPaisa?: number;
   uniquePaisa?: boolean;
   successUrl?: string | null;
@@ -690,6 +694,7 @@ export interface WorkerSessionStatusResponse {
 
 export interface WorkerCreateSessionResponse {
   sessionId: string;
+  displayOrderId?: string | null;
   payablePaisa: number;
   number: string;
   expiresAt: number | string;

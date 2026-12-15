@@ -173,11 +173,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="h-8 w-44 rounded-xl bg-slate-200/80 animate-pulse" />
           <div className="h-9 w-64 rounded-xl bg-slate-200/80 animate-pulse" />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
           {Array.from({ length: 5 }).map((_, i) => (
             <div
               key={i}
-              className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3"
+              className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3"
             >
               <div className="h-4 w-24 rounded bg-slate-200/80 animate-pulse" />
               <div className="h-7 w-28 rounded bg-slate-200/80 animate-pulse" />
@@ -207,7 +207,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             />
           )}
           <h1
-            className="text-2xl font-bold text-slate-900 tracking-tight truncate"
+            className="text-xl sm:text-[22px] font-bold text-[#0F172A] tracking-tight truncate"
             data-testid="overview-page-title"
           >
             {showingAllStores
@@ -224,7 +224,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               role="group"
               aria-label="তারিখ ফিল্টার"
               data-testid="overview-date-filter"
-              className="inline-flex items-center rounded-xl bg-white border border-slate-200/90 p-1 shadow-2xs"
+              className="inline-flex items-center rounded-xl bg-white border border-slate-200 p-1"
             >
               {OVERVIEW_DATE_RANGE_OPTIONS.map((opt) => {
                 const active = dateRange === opt.id;
@@ -235,9 +235,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     data-testid={`overview-range-${opt.id}`}
                     aria-pressed={active}
                     onClick={() => setDateRange(opt.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                       active
-                        ? 'bg-teal-700 text-white shadow-2xs'
+                        ? 'bg-[#0F766E] text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                     }`}
                   >
@@ -252,7 +252,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('my_stores')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700"
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] transition-colors"
             >
               <Store className="w-4 h-4" />
               প্রথম স্টোর তৈরি করুন
@@ -261,51 +261,51 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </div>
 
-      {/* 5 Live Stat Cards (exact parity between Combined and Single Store views) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+      {/* 5 Live Stat Cards (2-col on mobile, 4-5 on desktop) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
         <div
-          className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs"
+          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5"
           data-testid="overview-stat-today"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">আজকের পেমেন্ট</span>
-            <span className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+            <span className="text-xs sm:text-sm font-medium text-slate-600 truncate">আজকের পেমেন্ট</span>
+            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center shrink-0">
               <Wallet className="w-4 h-4" />
             </span>
           </div>
-          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
+          <div className="mt-2.5 sm:mt-3 text-xl sm:text-2xl font-bold text-[#0F172A] tabular-nums truncate">
             {formatBdt(metrics.todayTotalPaisa)}
           </div>
         </div>
 
         <div
-          className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs"
+          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5"
           data-testid="overview-stat-period"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">
+            <span className="text-xs sm:text-sm font-medium text-slate-600 truncate">
               {periodLabels.periodCardTitleBn}
             </span>
-            <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#059669] flex items-center justify-center shrink-0">
               <CalendarRange className="w-4 h-4" />
             </span>
           </div>
-          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
+          <div className="mt-2.5 sm:mt-3 text-xl sm:text-2xl font-bold text-[#0F172A] tabular-nums truncate">
             {formatBdt(metrics.rangePaidPaisa)}
           </div>
         </div>
 
         <div
-          className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs"
+          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5"
           data-testid="overview-stat-success-rate"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">সফলতার হার</span>
-            <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+            <span className="text-xs sm:text-sm font-medium text-slate-600 truncate">সফলতার হার</span>
+            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center shrink-0">
               <Percent className="w-4 h-4" />
             </span>
           </div>
-          <div className="mt-3 text-2xl font-bold text-slate-900 tabular-nums">
+          <div className="mt-2.5 sm:mt-3 text-xl sm:text-2xl font-bold text-[#0F172A] tabular-nums">
             {formatSuccessRateBn(metrics.successRatePct)}
           </div>
         </div>
@@ -314,16 +314,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           type="button"
           onClick={() => onNavigate('sessions')}
           data-testid="overview-stat-live-sessions"
-          className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-amber-300 transition-colors"
+          className="text-left bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 hover:border-amber-300 transition-colors"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">লাইভ সেশন</span>
-            <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+            <span className="text-xs sm:text-sm font-medium text-slate-600 truncate">লাইভ সেশন</span>
+            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 text-[#B45309] flex items-center justify-center shrink-0">
               <Activity className="w-4 h-4" />
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+          <div className="mt-2.5 sm:mt-3 flex items-baseline justify-between">
+            <span className="text-xl sm:text-2xl font-bold text-[#0F172A] tabular-nums">
               {metrics.liveSessionsCount.toLocaleString('bn-BD')}
             </span>
             <ArrowUpRight className="w-4 h-4 text-slate-400" />
@@ -334,16 +334,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           type="button"
           onClick={() => onNavigate('sms')}
           data-testid="overview-stat-sms-count"
-          className="text-left bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-teal-300 transition-colors"
+          className="col-span-2 lg:col-span-1 text-left bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 hover:border-teal-300 transition-colors"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-600">SMS লগ সংখ্যা</span>
-            <span className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+            <span className="text-xs sm:text-sm font-medium text-slate-600 truncate">SMS লগ সংখ্যা</span>
+            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
               <MessageSquareText className="w-4 h-4" />
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+          <div className="mt-2.5 sm:mt-3 flex items-baseline justify-between">
+            <span className="text-xl sm:text-2xl font-bold text-[#0F172A] tabular-nums">
               {metrics.smsLogCount.toLocaleString('bn-BD')}
             </span>
             <ArrowUpRight className="w-4 h-4 text-slate-400" />
@@ -470,7 +470,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         type="button"
                         onClick={onStartTestVerification}
                         data-testid="checklist-test-verify-btn"
-                        className="text-xs font-bold text-orange-700 hover:text-orange-900 inline-flex items-center gap-1"
+                        className="text-xs font-bold text-[#B45309] hover:text-amber-900 inline-flex items-center gap-1"
                       >
                         <span>{step.actionLabelBn}</span>
                         <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
@@ -599,7 +599,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <div className="w-full max-w-[42px] h-28 bg-slate-100 rounded-lg flex items-end overflow-hidden">
                       <div
                         className={`w-full rounded-t-lg transition-all duration-300 ${
-                          bucket.totalPaisa > 0 ? 'bg-teal-500' : 'bg-slate-200'
+                          bucket.totalPaisa > 0 ? 'bg-[#0F766E]' : 'bg-slate-200'
                         }`}
                         style={{ height: `${heightPct}%` }}
                         title={`${bucket.label}: ${formatBdt(bucket.totalPaisa)} (${bucket.count})`}

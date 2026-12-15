@@ -37,17 +37,17 @@ interface SuperAdminDashboardTabProps {
 }
 
 const PLAN_SEGMENT_COLORS = [
-  'bg-teal-600',
-  'bg-indigo-600',
-  'bg-amber-500',
+  'bg-[#0F766E]',
+  'bg-teal-500',
+  'bg-amber-600',
   'bg-slate-600',
   'bg-emerald-600',
 ];
 
 const PLAN_DOT_COLORS = [
-  'bg-teal-600',
-  'bg-indigo-600',
-  'bg-amber-500',
+  'bg-[#0F766E]',
+  'bg-teal-500',
+  'bg-amber-600',
   'bg-slate-600',
   'bg-emerald-600',
 ];
@@ -528,16 +528,16 @@ export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
             {attentionAlerts.map((alert) => {
               const badgeCls =
                 alert.tone === 'rose'
-                  ? 'bg-rose-100 text-rose-800 border-rose-200'
+                  ? 'bg-rose-50 text-rose-800 border-rose-200'
                   : alert.tone === 'amber'
-                    ? 'bg-amber-100 text-amber-900 border-amber-200'
-                    : 'bg-indigo-100 text-indigo-800 border-indigo-200';
+                    ? 'bg-amber-50 text-amber-900 border-amber-200'
+                    : 'bg-teal-50 text-[#0F766E] border-teal-200';
               const dotCls =
                 alert.tone === 'rose'
                   ? 'bg-rose-500'
                   : alert.tone === 'amber'
                     ? 'bg-amber-500'
-                    : 'bg-indigo-500';
+                    : 'bg-[#0F766E]';
               return (
                 <button
                   key={alert.id}
@@ -771,15 +771,15 @@ export const SuperAdminDashboardTab: React.FC<SuperAdminDashboardTabProps> = ({
           >
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <CreditCard className="w-4 h-4 text-indigo-700 shrink-0" />
-                <h2 className="text-sm font-bold text-slate-900 truncate">
+                <CreditCard className="w-4 h-4 text-[#0F766E] shrink-0" />
+                <h2 className="text-sm font-bold text-[#0F172A] truncate">
                   সাম্প্রতিক সাবস্ক্রিপশন কেনা
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => navigateTarget(subscriptionsTargetTab)}
-                className="inline-flex items-center gap-1 min-h-[36px] px-2 text-xs font-bold text-indigo-700 hover:text-indigo-800 shrink-0"
+                className="inline-flex items-center gap-1 min-h-[36px] px-2 text-xs font-bold text-[#0F766E] hover:text-[#115E59] shrink-0"
               >
                 সব দেখুন
                 <ArrowRight className="w-3.5 h-3.5" />

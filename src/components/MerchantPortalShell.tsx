@@ -2,13 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bell,
   BookOpen,
   CreditCard,
   Download,
   Inbox,
   LayoutDashboard,
   LogOut,
-  Menu,
   MessageSquareText,
   Settings,
   ShieldAlert,
@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
+import { buildMerchantMobileNavModel } from '../lib/mobileNav';
+import { MobileBottomNav } from './MobileBottomNav';
 import {
   countActivePendingSessions,
   getMerchantPlanBadgeLabel,
@@ -118,7 +120,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     }
     return 'overview';
   });
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [showInAppPlans, setShowInAppPlans] = useState(false);
   const [autoOpenTestModal, setAutoOpenTestModal] = useState(false);
   const [dismissedAppReleaseCode, setDismissedAppReleaseCode] = useState<number | null>(() => {
@@ -258,8 +260,10 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     { id: 'account', label: 'অ্যাকাউন্ট', icon: UserCircle2 },
   ];
 
+  const mobileNavModel = buildMerchantMobileNavModel(navItems, activeTab);
+
   const selectTab = (tab: MerchantTab) => {
-    setMobileMenuOpen(false);
+    setMoreSheetOpen(false);
     if (isAllStoresOverview) {
       if (tab === 'overview') {
         setActiveTab('overview');
@@ -331,12 +335,12 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
 
   return (
     <div
-      className="min-h-screen bg-[#F6F8FB] text-slate-900 flex flex-col lg:flex-row"
+      className="min-h-screen bg-[#F6F8F7] text-[#334155] flex flex-col lg:flex-row"
       data-testid="merchant-portal-shell"
     >
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200/80 z-30">
-        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-100">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
+        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-200">
           <div className="min-w-0">
             <PayVerifyBrandMark
               logoUrl={platformConfig.brandLogoUrl}
@@ -371,16 +375,16 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
                 type="button"
                 data-testid={`nav-${item.id}`}
                 onClick={() => selectTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
+                className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
                   active
-                    ? 'bg-teal-50 text-teal-800 border border-teal-200/70'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+                    ? 'bg-teal-50 text-[#0F766E] border border-teal-200'
+                    : 'text-[#334155] hover:bg-slate-50 hover:text-[#0F172A] border border-transparent'
                 }`}
               >
                 <span className="flex items-center gap-3 min-w-0">
                   <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      active ? 'text-teal-700' : 'text-slate-400'
+                    className={`w-[18px] h-[18px] shrink-0 ${
+                      active ? 'text-[#0F766E]' : 'text-slate-400'
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
@@ -388,13 +392,13 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
                 <span className="flex items-center gap-1.5 shrink-0">
                   {item.unreadDot && (
                     <span
-                      className="w-2.5 h-2.5 rounded-full bg-teal-500 ring-2 ring-teal-100"
+                      className="w-2.5 h-2.5 rounded-full bg-[#0F766E] ring-2 ring-teal-100"
                       data-testid="changelog-unread-dot"
                       aria-label="নতুন অপঠিত আপডেট"
                     />
                   )}
                   {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 tabular-nums">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 border border-amber-200 text-[#B45309] tabular-nums">
                       {item.badge.toLocaleString('bn-BD')}
                     </span>
                   )}
@@ -404,50 +408,50 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-100 space-y-2">
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
           {planEvaluation && (
-            <div className="flex items-center justify-between text-[11px] gap-2">
-              <span className="text-slate-500 truncate">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="text-[#64748B] truncate">
                 {effectivePlan?.plan.name || 'প্ল্যান'}
               </span>
               <span
-                className={`font-bold shrink-0 ${
+                className={`font-semibold shrink-0 ${
                   inGrace
-                    ? 'text-amber-700'
+                    ? 'text-[#B45309]'
                     : planEvaluation.isActive
-                      ? 'text-emerald-700'
-                      : 'text-rose-700'
+                      ? 'text-[#059669]'
+                      : 'text-[#E11D48]'
                 }`}
               >
                 {getMerchantPlanBadgeLabel(planEvaluation)}
               </span>
             </div>
           )}
-          <div className="text-xs text-slate-500 truncate font-mono">{user?.email}</div>
+          <div className="text-xs text-[#64748B] truncate font-mono">{user?.email}</div>
           <button
             type="button"
             data-testid="merchant-portal-signout-btn"
             onClick={onSignOut}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
             সাইন আউট
           </button>
         </div>
       </aside>
 
-      {/* Mobile Top Bar */}
-      <header className="lg:hidden sticky top-0 z-30 h-14 bg-white border-b border-slate-200/80 px-4 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Mobile Slim Top Bar (logo left, updates + profile right — no hamburger menu) */}
+      <header
+        className="lg:hidden sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-2"
+        data-testid="merchant-mobile-top-header"
+      >
+        <div className="flex items-center gap-2 min-w-0">
           <PayVerifyBrandMark
             logoUrl={platformConfig.brandLogoUrl}
             logoDataUrl={platformConfig.brandLogoDataUrl}
             variant="dark"
             size="sm"
           />
-        </div>
-
-        <div className="flex items-center gap-2">
           {showStoreSwitcher && (
             <StoreSwitcher
               stores={accessibleStores}
@@ -458,72 +462,47 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
               variant="mobile"
             />
           )}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            data-testid="merchant-mobile-menu-btn"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className="relative p-2 rounded-lg text-slate-600 hover:bg-slate-100"
-            aria-label="মেনু"
+            data-testid="merchant-mobile-updates-btn"
+            onClick={() => selectTab('changelog')}
+            className={`relative min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-colors ${
+              activeTab === 'changelog'
+                ? 'bg-teal-50 text-[#0F766E]'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+            aria-label="নতুন কি এসেছে"
           >
-            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            {hasUnreadChangelog && !mobileMenuOpen && (
-              <span className="w-2 h-2 rounded-full bg-teal-500 absolute top-1.5 right-1.5" />
+            <Bell className="w-5 h-5" />
+            {hasUnreadChangelog && (
+              <span
+                className="w-2.5 h-2.5 rounded-full bg-[#0F766E] ring-2 ring-white absolute top-2.5 right-2.5"
+                aria-hidden="true"
+              />
             )}
+          </button>
+          <button
+            type="button"
+            data-testid="merchant-mobile-profile-btn"
+            onClick={() => selectTab('account')}
+            className={`min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-colors ${
+              activeTab === 'account'
+                ? 'bg-teal-50 text-[#0F766E]'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+            aria-label="অ্যাকাউন্ট"
+          >
+            <UserCircle2 className="w-5 h-5" />
           </button>
         </div>
       </header>
 
-      {/* Mobile Slide-down Menu */}
-      {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-x-0 top-14 z-40 bg-white border-b border-slate-200 shadow-lg p-3 space-y-1 max-h-[80vh] overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold ${
-                  active ? 'bg-teal-50 text-teal-800' : 'text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon className="w-4 h-4" />
-                  {item.label}
-                </span>
-                <span className="flex items-center gap-1.5">
-                  {item.unreadDot && <span className="w-2.5 h-2.5 rounded-full bg-teal-500" />}
-                  {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 tabular-nums">
-                      {item.badge.toLocaleString('bn-BD')}
-                    </span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-
-          <div className="pt-2 mt-2 border-t border-slate-100 px-1 space-y-2">
-            <div className="text-xs text-slate-500 truncate font-mono">{user?.email}</div>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onSignOut();
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100"
-            >
-              <LogOut className="w-4 h-4" />
-              সাইন আউট
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Main Content */}
       <main className="flex-1 lg:pl-64 min-w-0">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 sm:pb-20 space-y-5">
+        <div className="max-w-6xl mx-auto px-4 lg:px-6 pt-4 sm:pt-6 pb-24 lg:pb-12 space-y-4">
           {/* Plain Suspended Store Banner for Merchant */}
           {selectedStore?.suspended && (
             <div
@@ -691,15 +670,15 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
 
           {/* New Device / Browser Login In-App Notification */}
           {newDeviceLoginAlert && (
-            <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs">
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-teal-50 border border-teal-200 text-[#0F172A] text-xs">
               <div className="flex items-center gap-2.5 min-w-0">
-                <ShieldAlert className="w-4 h-4 text-indigo-700 shrink-0" />
+                <ShieldAlert className="w-4 h-4 text-[#0F766E] shrink-0" />
                 <span>
                   নতুন ডিভাইস বা ব্রাউজার থেকে আপনার অ্যাকাউন্টে লগইন হয়েছে। বিস্তারিত জানতে{' '}
                   <button
                     type="button"
                     onClick={() => selectTab('account')}
-                    className="underline font-bold"
+                    className="underline font-bold text-[#0F766E]"
                   >
                     অ্যাকাউন্ট নিরাপত্তা
                   </button>{' '}
@@ -709,7 +688,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
               <button
                 type="button"
                 onClick={dismissNewDeviceLoginAlert}
-                className="p-1 rounded-lg text-indigo-700 hover:bg-indigo-100 shrink-0"
+                className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#0F766E] hover:bg-teal-100 shrink-0"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -788,6 +767,49 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
           )}
         </div>
       </main>
+
+      {/* Fixed Mobile Bottom Navigation + আরও Sheet (< lg) */}
+      <MobileBottomNav
+        portal="merchant"
+        model={mobileNavModel}
+        activeTab={activeTab}
+        onSelectTab={selectTab}
+        moreOpen={moreSheetOpen}
+        onMoreOpenChange={setMoreSheetOpen}
+        sheetTitle="আরও মেনু"
+        sheetHeaderContent={
+          <div className="px-3 py-2.5 rounded-xl bg-[#F6F8F7] border border-slate-200 flex items-center justify-between gap-2 text-xs">
+            <span className="font-mono text-[#64748B] truncate">{user?.email}</span>
+            {planEvaluation && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 border ${
+                  inGrace
+                    ? 'bg-amber-50 text-[#B45309] border-amber-200'
+                    : planEvaluation.isActive
+                      ? 'bg-emerald-50 text-[#059669] border-emerald-200'
+                      : 'bg-rose-50 text-[#E11D48] border-rose-200'
+                }`}
+              >
+                {getMerchantPlanBadgeLabel(planEvaluation)}
+              </span>
+            )}
+          </div>
+        }
+        sheetFooterContent={
+          <button
+            type="button"
+            data-testid="merchant-portal-mobile-signout-btn"
+            onClick={() => {
+              setMoreSheetOpen(false);
+              onSignOut();
+            }}
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-sm font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            সাইন আউট
+          </button>
+        }
+      />
 
       {renderSupportWidget?.(activeSectionLabel)}
     </div>

@@ -97,9 +97,21 @@ service cloud.firestore {
         && (!inc.keys().hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(inc.ownedAddons));
     }
 
-    // Designated verified Super Admins ONLY (exact allowlist; never trusts self-writable flags)
+    function isGoogleSignedInTokenEmail() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && ('firebase' in request.auth.token)
+        && ('sign_in_provider' in request.auth.token.firebase)
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    // Designated verified Super Admins ONLY (exact allowlist; never trusts self-writable flags).
+    // Accepts either email_verified == true OR a Google-authenticated token (google.com provider),
+    // while unverified email/password sign-in stays strictly denied until verified.
     function isSuperAdmin() {
-      return hasVerifiedTokenEmail()
+      return (hasVerifiedTokenEmail() || isGoogleSignedInTokenEmail())
         && request.auth.token.email.lower() in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com'];
     }
 

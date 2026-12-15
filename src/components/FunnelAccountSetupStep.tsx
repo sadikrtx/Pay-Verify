@@ -212,10 +212,10 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
 
   return (
     <div
-      className="min-h-screen bg-[#FFF9EC] text-[#142523] flex flex-col"
+      className="min-h-screen bg-[#F6F8F7] text-[#0F172A] flex flex-col"
       data-testid="step4-setup-account-page"
     >
-      <header className="bg-[#FFF9EC] border-b border-[#E8DEC8]">
+      <header className="bg-white border-b border-slate-200">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <PayVerifyBrandMark
             logoUrl={platformConfig.brandLogoUrl}
@@ -226,7 +226,7 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
           <button
             type="button"
             onClick={onBackToLanding}
-            className="min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-bold text-[#0B3B36] hover:bg-[#0B3B36]/8 inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-bold text-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1.5 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             মূল পাতায় ফিরুন
@@ -236,25 +236,25 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
 
       <main className="flex-1 flex items-center justify-center px-4 pt-10 pb-24">
         {checkingToken ? (
-          <div className="w-full max-w-md bg-white rounded-3xl border border-[#E8DEC8] p-8 text-center space-y-4 shadow-sm">
+          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4 shadow-sm">
             <Loader2 className="w-8 h-8 text-[#0F766E] animate-spin mx-auto" />
-            <p className="text-base font-bold text-[#0B3B36]">
+            <p className="text-base font-bold text-[#0F172A]">
               আপনার পেমেন্ট লিংক যাচাই করা হচ্ছে...
             </p>
           </div>
         ) : !tokenValid ? (
           <div
-            className="w-full max-w-md bg-white rounded-3xl border border-[#E8DEC8] p-8 text-center space-y-5 shadow-sm"
+            className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-5 shadow-sm"
             data-testid="invalid-setup-token-card"
           >
             <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
               <ShieldAlert className="w-7 h-7" />
             </div>
             <div className="space-y-2">
-              <h1 className="text-xl font-bold text-[#0B3B36]">
+              <h1 className="text-xl font-bold text-[#0F172A]">
                 এই লিংকটি আর ব্যবহার করা যাবে না
               </h1>
-              <p className="text-sm text-[#4F6360] leading-relaxed">
+              <p className="text-sm text-[#64748B] leading-relaxed">
                 লিংকটি মেয়াদোত্তীর্ণ, অসম্পূর্ণ, অথবা আগেই ব্যবহার করা হয়েছে। নতুন করে শুরু করতে প্যাকেজ নির্বাচন করুন।
               </p>
             </div>
@@ -262,14 +262,14 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
               type="button"
               onClick={onBackToLanding}
               data-testid="back-to-landing-btn"
-              className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-[#F2A007] hover:bg-[#DC9005] text-[#1A1611] font-bold text-base transition-colors"
+              className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-base transition-colors"
             >
               প্যাকেজ দেখুন
             </button>
           </div>
         ) : (
-          <div className="w-full max-w-md bg-white rounded-3xl border border-[#E8DEC8] shadow-sm overflow-hidden">
-            <div className="bg-gradient-to-r from-[#0B3B36] to-[#0F766E] text-white p-6 space-y-2">
+          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="bg-[#0F766E] text-white p-6 space-y-2">
               <h1 className="text-2xl font-bold">আপনার অ্যাকাউন্ট তৈরি করুন</h1>
             </div>
 
@@ -279,7 +279,7 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                 className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-bold flex items-start gap-2.5"
                 data-testid="step4-verified-banner"
               >
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0 mt-0.5" />
                 <span>
                   {isTrialMode
                     ? 'আপনার ফ্রি ট্রায়াল শুরু হয়েছে।'
@@ -301,12 +301,12 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                 <div>
                   <label
                     htmlFor="setup-email"
-                    className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                    className="block text-sm font-bold text-[#0F172A] mb-1.5"
                   >
                     ইমেইল ঠিকানা
                   </label>
                   <div className="relative">
-                    <Mail className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Mail className="w-4.5 h-4.5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       id="setup-email"
                       type="email"
@@ -322,8 +322,8 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                       data-testid="setup-email-input"
                       className={`w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border text-base focus:outline-none ${
                         isEmailReadOnly
-                          ? 'border-[#DDD2BC] bg-[#FFF9EC] text-[#39504D] font-medium cursor-not-allowed'
-                          : 'border-[#DDD2BC] bg-white text-[#142523] focus:ring-2 focus:ring-[#0F766E]'
+                          ? 'border-slate-200 bg-[#F6F8F7] text-[#334155] font-medium cursor-not-allowed'
+                          : 'border-slate-300 bg-white text-[#0F172A] focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]'
                       }`}
                     />
                   </div>
@@ -332,12 +332,12 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                 <div>
                   <label
                     htmlFor="setup-password"
-                    className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                    className="block text-sm font-bold text-[#0F172A] mb-1.5"
                   >
                     পাসওয়ার্ড
                   </label>
                   <div className="relative">
-                    <Lock className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-4.5 h-4.5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       id="setup-password"
                       type={showPassword ? 'text' : 'password'}
@@ -347,13 +347,13 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="কমপক্ষে ৬ অক্ষর"
-                      className="w-full min-h-[48px] pl-11 pr-12 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                      className="w-full min-h-[48px] pl-11 pr-12 py-3 rounded-xl border border-slate-300 bg-white text-base text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#4F6360] hover:bg-slate-100"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#64748B] hover:bg-slate-100"
                     >
                       {showPassword ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
                     </button>
@@ -363,12 +363,12 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                 <div>
                   <label
                     htmlFor="setup-confirm-password"
-                    className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                    className="block text-sm font-bold text-[#0F172A] mb-1.5"
                   >
                     পাসওয়ার্ড নিশ্চিত করুন
                   </label>
                   <div className="relative">
-                    <Lock className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-4.5 h-4.5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       id="setup-confirm-password"
                       type={showConfirm ? 'text' : 'password'}
@@ -378,13 +378,13 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="একই পাসওয়ার্ড আবার লিখুন"
-                      className="w-full min-h-[48px] pl-11 pr-12 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                      className="w-full min-h-[48px] pl-11 pr-12 py-3 rounded-xl border border-slate-300 bg-white text-base text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowConfirm((v) => !v)}
                       aria-label={showConfirm ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#4F6360] hover:bg-slate-100"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#64748B] hover:bg-slate-100"
                     >
                       {showConfirm ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
                     </button>
@@ -395,7 +395,7 @@ export const FunnelAccountSetupStep: React.FC<FunnelAccountSetupStepProps> = ({
                   type="submit"
                   disabled={submitting}
                   data-testid="step4-create-account-btn"
-                  className="w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-[#F2A007] hover:bg-[#DC9005] text-[#1A1611] font-bold text-base shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors mt-2"
+                  className="w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-base shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors mt-2"
                 >
                   {submitting ? (
                     <>

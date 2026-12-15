@@ -647,6 +647,10 @@ export function mapSession(id: string, d: DocumentData): PaySessionDoc {
     accountId: String(d.accountId || ''),
     storeId: String(d.storeId || ''),
     orderId: String(d.orderId || ''),
+    displayOrderId:
+      typeof d.displayOrderId === 'string' && d.displayOrderId.trim()
+        ? d.displayOrderId.trim()
+        : null,
     method,
     number: String(d.number || ''),
     amountPaisa: Math.trunc(Number(d.amountPaisa || 0)),

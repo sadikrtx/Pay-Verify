@@ -1,13 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   buildActionHeadlineBn,
   buildActionStepsBn,
   buildCompactThreeStepsBn,
   buildEmptyEnabledMap,
   buildEmptyPaymentAccounts,
+  buildFatalRetryFeedbackBn,
   buildMerchantReturnUrl,
+  buildPaymentSlipFileName,
   buildTrxIdHintBn,
+  BUTTON_WAITING_LABEL_BN,
   CLAIM_ACTIVE_POLL_INTERVAL_MS,
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
   CLAIM_WAIT_TIMEOUT_MS,
@@ -16,6 +20,7 @@ import {
   DEFAULT_CLAIM_WAIT_SECONDS,
   deleteMethodNumberRow,
   enforceEnabledRequiresSavedNumber,
+  evaluateShopReturnUrl,
   formatBanglaTaka,
   formatClaimAmountMismatchBn,
   formatClaimFailureHeadlineBn,
@@ -25,6 +30,9 @@ import {
   hasSavedNumberForMethod,
   isValidLogoDataUrl,
   mapFailureReasonBn,
+  maskSenderPhone,
+  matchesSessionOrderSearch,
+  NO_RETURN_URL_GUIDANCE_BN,
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
@@ -37,11 +45,17 @@ import {
   resolveClaimPollOutcome,
   resolveDisplayOrderId,
   resolveEnabledPaymentCategories,
+  resolveHostedCheckoutEffectiveStep,
+  resolveMerchantReturnTarget,
+  resolvePrimaryOrderId,
+  resolveSecondaryMerchantOrderId,
   resolveSessionCheckoutOptions,
   resolveStoreCheckoutOptions,
+  sanitizeBuyerFacingErrorBn,
   saveMethodNumberRow,
   syncLegacyNumbersFromAccounts,
   toggleStoreMethodEnabled,
+  UNSAFE_RETURN_URL_MSG_BN,
   validateClaimWaitSecondsInput,
   validateSenderPhone,
   validateStoreBanglaQr,
@@ -50,7 +64,8 @@ import {
   validateStoreWebsiteUrl,
   validateTrxId,
 } from './checkoutFlow.ts';
-import { mapPlatformConfig, mapStore } from './storeMappers.ts';
+import { buildPaymentSlipData } from './paymentSlip.ts';
+import { mapPlatformConfig, mapSession, mapStore } from './storeMappers.ts';
 import { buildWorkerStoreCheckoutPayload } from '../../worker/payment-worker.js';
 import type { PayStoreDoc, WorkerSessionStatusResponse } from '../types/payment.ts';
 
@@ -644,7 +659,7 @@ describe('checkoutFlow pure logic', () => {
     assert.equal(CLAIM_WAIT_TIMEOUT_MS, 30_000);
     assert.equal(CLAIM_ACTIVE_POLL_INTERVAL_MS, 3_000);
     assert.equal(CLAIM_BACKGROUND_POLL_INTERVAL_MS, 10_000);
-    assert.equal(PAID_REDIRECT_DELAY_SECONDS, 2);
+    assert.equal(PAID_REDIRECT_DELAY_SECONDS, 5);
 
     const t0 = 1_750_000_000_000;
     const expiresAt = t0 + 15 * 60_000;
@@ -929,6 +944,411 @@ describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, 
     });
   });
 });
+
+describe('Hosted payment page terminal buttons, return URL safety, and clock expiry', () => {
+  it('Case 1: unknown/random session errors sanitize technical leaks and retry feedback is always visible and timestamp-free', () => {
+    const rawWorkerLeak =
+      'Failed to fetch https://pay-verify.sadikulislam45974.workers.dev/session/ses_abc123/status (404) {"error":"not_found"}';
+    const sanitized404 = sanitizeBuyerFacingErrorBn(rawWorkerLeak);
+    assert.ok(sanitized404.includes('পেমেন্ট সেশনটি খুঁজে পাওয়া যায়নি'));
+    assert.ok(!sanitized404.includes('workers.dev'));
+    assert.ok(!sanitized404.includes('/session/'));
+    assert.ok(!sanitized404.includes('{'));
+    assert.ok(!sanitized404.includes('ses_abc123'));
+
+    const raw500Json = 'HTTP 500 {"code":"INTERNAL","worker":"pay-verify"}';
+    const sanitized500 = sanitizeBuyerFacingErrorBn(raw500Json);
+    assert.ok(!sanitized500.includes('500'));
+    assert.ok(!sanitized500.includes('{'));
+    assert.ok(!sanitized500.includes('worker'));
+    assert.ok(/[\u0980-\u09FF]/.test(sanitized500));
+
+    const feedback1 = buildFatalRetryFeedbackBn(sanitized404, 1);
+    const feedback2 = buildFatalRetryFeedbackBn(sanitized404, 2);
+    assert.notEqual(feedback1, feedback2);
+    assert.ok(feedback1.includes('সেশনটি এখনো পাওয়া যায়নি'));
+    assert.ok(!/\d{1,2}:\d{2}/.test(feedback1));
+    assert.ok(!/\d{1,2}:\d{2}/.test(feedback2));
+    assert.ok(!feedback1.includes('workers.dev'));
+    assert.ok(!feedback2.includes('workers.dev'));
+  });
+
+  it('Case 2: expired session resolves safe shop return URL or clean guidance when absent', () => {
+    const safeExpired = resolveMerchantReturnTarget({
+      status: 'expired',
+      failUrl: 'https://sendxbd.com/payment/failed',
+      successUrl: 'https://sendxbd.com/payment/success',
+      workerBaseUrl: 'https://pay-verify.sadikulislam45974.workers.dev',
+      sessionId: 'ps_exp_1',
+      orderId: 'SXB-101',
+    });
+    assert.equal(safeExpired.kind, 'safe');
+    if (safeExpired.kind === 'safe') {
+      assert.ok(safeExpired.href.startsWith('https://sendxbd.com/payment/failed?'));
+      assert.ok(safeExpired.href.includes('status=expired'));
+      assert.ok(safeExpired.href.includes('orderId=SXB-101'));
+    }
+
+    const noUrlExpired = resolveMerchantReturnTarget({
+      status: 'expired',
+      failUrl: null,
+      successUrl: null,
+      fallbackFailUrl: null,
+      fallbackSuccessUrl: null,
+      workerBaseUrl: 'https://pay-verify.sadikulislam45974.workers.dev',
+      sessionId: 'ps_exp_2',
+    });
+    assert.equal(noUrlExpired.kind, 'none');
+    assert.ok(NO_RETURN_URL_GUIDANCE_BN.includes('নতুন করে পেমেন্ট শুরু করুন'));
+  });
+
+  it('Case 3: blocks workers.dev, custom worker host, API/webhook paths, JSON endpoints, and non-http schemes', () => {
+    const blockedCandidates = [
+      'https://pay-verify.sadikulislam45974.workers.dev/session/ps_123/status',
+      'https://custom-pay.example.workers.dev/return',
+      'https://worker-proxy.mycustomdomain.com/anything',
+      'https://shop.example.com/api/payment/fail',
+      'https://shop.example.com/v1/orders/callback',
+      'https://shop.example.com/webhook/payverify',
+      'https://shop.example.com/session/abc/status',
+      'https://shop.example.com/checkout/result.json',
+      'https://shop.example.com/checkout/result?format=json',
+      'https://api.shop.example.com/return',
+      'javascript:alert(1)',
+      'data:text/html,<h1>x</h1>',
+    ];
+
+    for (const candidate of blockedCandidates) {
+      const evaluated = evaluateShopReturnUrl(candidate, {
+        workerBaseUrl: 'https://worker-proxy.mycustomdomain.com',
+      });
+      assert.equal(
+        evaluated.kind,
+        'unsafe',
+        `Expected unsafe classification for candidate: ${candidate}`
+      );
+
+      // Even if a safe successUrl exists, an explicit unsafe failUrl MUST NOT silently redirect anywhere
+      const target = resolveMerchantReturnTarget({
+        status: 'expired',
+        failUrl: candidate,
+        successUrl: 'https://shop.example.com/thank-you',
+        workerBaseUrl: 'https://worker-proxy.mycustomdomain.com',
+        sessionId: 'ps_unsafe_1',
+      });
+      assert.equal(target.kind, 'unsafe', `Expected unsafe target for candidate: ${candidate}`);
+      if (target.kind === 'unsafe') {
+        assert.equal(target.messageBn, UNSAFE_RETURN_URL_MSG_BN);
+      }
+
+      // Direct buildMerchantReturnUrl also refuses unsafe URLs
+      assert.equal(
+        buildMerchantReturnUrl(candidate, {
+          status: 'expired',
+          sessionId: 'ps_unsafe_1',
+          workerBaseUrl: 'https://worker-proxy.mycustomdomain.com',
+        }),
+        null
+      );
+    }
+
+    // Legitimate shop web pages remain allowed
+    const allowedShopPages = [
+      'https://shop.example.com/',
+      'https://shop.example.com/checkout/callback?ref=1',
+      'https://sendxbd.com/order-received/9912',
+      'https://myshop.com.bd/payment/success',
+      'https://myshop.com.bd/payment/failed',
+    ];
+    for (const page of allowedShopPages) {
+      const evaluated = evaluateShopReturnUrl(page, {
+        workerBaseUrl: 'https://pay-verify.sadikulislam45974.workers.dev',
+      });
+      assert.equal(evaluated.kind, 'safe', `Expected safe shop page: ${page}`);
+    }
+  });
+
+  it('Case 4: failed + clock expiry and verifying + clock expiry cleanly transition to expired', () => {
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'failed', isExpiredByClock: true }),
+      'expired'
+    );
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'verifying', isExpiredByClock: true }),
+      'expired'
+    );
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'not_found', isExpiredByClock: true }),
+      'expired'
+    );
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'network_error', isExpiredByClock: true }),
+      'expired'
+    );
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'method', isExpiredByClock: true }),
+      'expired'
+    );
+    // Paid and cancelled remain terminal and are never overwritten by clock expiry
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'paid', isExpiredByClock: true }),
+      'paid'
+    );
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'cancelled', isExpiredByClock: true }),
+      'cancelled'
+    );
+    // Active failed session before expiry remains failed
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'failed', isExpiredByClock: false }),
+      'failed'
+    );
+  });
+
+  it('Case 5: paid session resolves safe successUrl with status/trxId/orderId and blocks unsafe successUrl', () => {
+    const safePaid = resolveMerchantReturnTarget({
+      status: 'paid',
+      successUrl: 'https://sendxbd.com/checkout/thank-you?cart=1',
+      failUrl: 'https://sendxbd.com/checkout/failed',
+      workerBaseUrl: 'https://pay-verify.sadikulislam45974.workers.dev',
+      sessionId: 'ps_paid_1',
+      orderId: 'SXB-555',
+      trxId: 'BKA9X7Y2Z1',
+      method: 'bkash',
+    });
+    assert.equal(safePaid.kind, 'safe');
+    if (safePaid.kind === 'safe') {
+      const parsed = new URL(safePaid.href);
+      assert.equal(parsed.origin, 'https://sendxbd.com');
+      assert.equal(parsed.pathname, '/checkout/thank-you');
+      assert.equal(parsed.searchParams.get('cart'), '1');
+      assert.equal(parsed.searchParams.get('status'), 'paid');
+      assert.equal(parsed.searchParams.get('orderId'), 'SXB-555');
+      assert.equal(parsed.searchParams.get('trxId'), 'BKA9X7Y2Z1');
+      assert.equal(parsed.searchParams.get('method'), 'bkash');
+    }
+
+    const unsafePaid = resolveMerchantReturnTarget({
+      status: 'paid',
+      successUrl: 'https://pay-verify.sadikulislam45974.workers.dev/session/ps_paid_1/status',
+      workerBaseUrl: 'https://pay-verify.sadikulislam45974.workers.dev',
+      sessionId: 'ps_paid_1',
+    });
+    assert.equal(unsafePaid.kind, 'unsafe');
+    if (unsafePaid.kind === 'unsafe') {
+      assert.equal(unsafePaid.messageBn, UNSAFE_RETURN_URL_MSG_BN);
+    }
+  });
+
+  it('HostedPaymentPage wires button loading labels, single-flight locks, cancellable auto-redirect, and safe return blocks', () => {
+    const src = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.equal(BUTTON_WAITING_LABEL_BN, 'অপেক্ষা করুন…');
+    assert.ok(src.includes('resolveMerchantReturnTarget'));
+    assert.ok(src.includes('resolveHostedCheckoutEffectiveStep'));
+    assert.ok(src.includes('sanitizeBuyerFacingErrorBn'));
+    assert.ok(src.includes('buildFatalRetryFeedbackBn'));
+    assert.ok(src.includes('BUTTON_WAITING_LABEL_BN'));
+    assert.ok(src.includes('handleRetryFatalLoad'));
+    assert.ok(src.includes('handleSafeReturn'));
+    assert.ok(src.includes('cancelOnInteraction'));
+    assert.ok(src.includes('checkout-unsafe-return-notice'));
+    assert.ok(src.includes('checkout-no-return-guidance'));
+    assert.ok(src.includes('checkout-fatal-retry-feedback'));
+    // Ensure old unsafe direct <a href={getReturnHref...}> links and failed-expiry bypass are gone
+    assert.ok(!src.includes("isExpiredByClock && step !== 'failed'"));
+    assert.ok(!src.includes('href={getReturnHref('));
+  });
+});
+
+describe('Prompt 18: Payment Success Experience, Slip Generation & Human displayOrderId', () => {
+  it('Case 1: resolves human displayOrderId (SE-1001 / KE-1001), preserves merchant orderId secondarily, and supports search across merchant & admin views', () => {
+    const mapped = mapSession('ps_sendx_1001', {
+      accountId: 'acc_1',
+      storeId: 'store_sendx',
+      orderId: 'SXB-99421',
+      displayOrderId: 'SE-1001',
+      amountPaisa: 14900,
+      payablePaisa: 14900,
+      method: 'bkash',
+      number: '01711223344',
+      status: 'paid',
+      trxId: 'BKA8X9Y1Z2',
+      sender: '01712345678',
+      paidAt: 1_750_000_000_000,
+    });
+    assert.equal(mapped.displayOrderId, 'SE-1001');
+    assert.equal(mapped.orderId, 'SXB-99421');
+    assert.equal(resolvePrimaryOrderId(mapped), 'SE-1001');
+    assert.equal(resolveSecondaryMerchantOrderId(mapped), 'SXB-99421');
+
+    // Same displayOrderId as orderId -> secondary is null (no redundant duplication)
+    assert.equal(
+      resolveSecondaryMerchantOrderId({ displayOrderId: 'KE-1001', orderId: 'KE-1001' }),
+      null
+    );
+
+    // Search matches displayOrderId (case-insensitive), merchant orderId, TrxID, and number
+    assert.equal(matchesSessionOrderSearch(mapped, 'SE-1001'), true);
+    assert.equal(matchesSessionOrderSearch(mapped, 'se-100'), true);
+    assert.equal(matchesSessionOrderSearch(mapped, 'SXB-99421'), true);
+    assert.equal(matchesSessionOrderSearch(mapped, 'BKA8X9Y1Z2'), true);
+    assert.equal(matchesSessionOrderSearch(mapped, 'KE-1001'), false);
+
+    // Wiring across hosted payment page, merchant dashboard, and admin panel
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    const sessionsSrc = readFileSync(
+      new URL('../components/SessionsView.tsx', import.meta.url),
+      'utf8'
+    );
+    const adminActivitySrc = readFileSync(
+      new URL('../components/PlatformStoreActivitySection.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(hostedSrc.includes('resolvePrimaryOrderId'));
+    assert.ok(hostedSrc.includes('sessionData?.displayOrderId'));
+    assert.ok(sessionsSrc.includes('matchesSessionOrderSearch'));
+    assert.ok(sessionsSrc.includes('resolvePrimaryOrderId'));
+    assert.ok(sessionsSrc.includes('resolveSecondaryMerchantOrderId'));
+    assert.ok(adminActivitySrc.includes('row.session.displayOrderId'));
+    assert.ok(adminActivitySrc.includes('resolvePrimaryOrderId'));
+  });
+
+  it('Case 2: success page enforces 5-second countdown with progress bar, immediate return button, and pause on slip/copy interaction', () => {
+    assert.equal(PAID_REDIRECT_DELAY_SECONDS, 5);
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(hostedSrc.includes('পেমেন্ট সফল হয়েছে'));
+    assert.ok(hostedSrc.includes('সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…'));
+    assert.ok(hostedSrc.includes('এখনই দোকানে ফিরুন'));
+    assert.ok(hostedSrc.includes('countdownProgressPct'));
+    assert.ok(hostedSrc.includes('checkout-paid-redirect-countdown'));
+    assert.ok(hostedSrc.includes('setAutoRedirectCancelled(true)'));
+    assert.ok(hostedSrc.includes('PAID_REDIRECT_DELAY_SECONDS'));
+  });
+
+  it('Case 3: slip data & filename include all required fields, mask sender digits, support TEST badge, and never expose secrets or worker URL', () => {
+    assert.equal(maskSenderPhone('01712345678'), '017****5678');
+    assert.equal(maskSenderPhone('+8801712345678'), '017****5678');
+    assert.equal(maskSenderPhone('01899887766'), '018****7766');
+    assert.equal(maskSenderPhone(''), '');
+
+    assert.equal(buildPaymentSlipFileName('SE-1001'), 'payment-slip-SE-1001.png');
+    assert.equal(buildPaymentSlipFileName('KE-2045'), 'payment-slip-KE-2045.png');
+
+    const slip = buildPaymentSlipData({
+      storeName: 'SendX BD',
+      displayOrderId: 'SE-1001',
+      orderId: 'SXB-99421',
+      sessionId: 'ps_secret_sess_99',
+      payablePaisa: 14900,
+      method: 'bkash',
+      trxId: 'BKA8X9Y1Z2',
+      sender: '01712345678',
+      paidAtMs: 1_750_000_000_000,
+      isTest: true,
+    });
+
+    assert.equal(slip.titleBn, 'পেমেন্ট স্লিপ');
+    assert.equal(slip.statusLabel, 'সফল');
+    assert.equal(slip.footerText, 'PayVerify দ্বারা যাচাইকৃত');
+    assert.equal(slip.storeName, 'SendX BD');
+    assert.equal(slip.orderId, 'SE-1001');
+    assert.equal(slip.fileName, 'payment-slip-SE-1001.png');
+    assert.equal(slip.methodLabel, 'বিকাশ');
+    assert.equal(slip.trxId, 'BKA8X9Y1Z2');
+    assert.equal(slip.maskedSender, '017****5678');
+    assert.equal(slip.isTest, true);
+
+    const serialized = JSON.stringify(slip);
+    assert.ok(!serialized.includes('01712345678'), 'Full sender phone must never appear in slip');
+    assert.ok(!serialized.includes('ps_secret_sess_99'), 'Raw sessionId must never appear in slip');
+    assert.ok(!serialized.includes('workers.dev'), 'Worker URL must never appear in slip');
+
+    const slipSrc = readFileSync(new URL('./paymentSlip.ts', import.meta.url), 'utf8');
+    const sessionsSrc = readFileSync(
+      new URL('../components/SessionsView.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(slipSrc.includes('navigator.canShare'));
+    assert.ok(slipSrc.includes('navigator.share'));
+    assert.ok(slipSrc.includes('URL.createObjectURL'));
+    assert.ok(sessionsSrc.includes('পেমেন্ট স্লিপ ডাউনলোড করুন'));
+    assert.ok(sessionsSrc.includes('স্লিপ শেয়ার করুন'));
+    assert.ok(sessionsSrc.includes('buildPaymentSlipData'));
+  });
+
+  it('Case 4: refreshing an already-paid session link stays on success screen with slip (never expired/closed/error)', () => {
+    const pastExpiry = 1_750_000_000_000 - 3_600_000;
+    const outcome = resolveClaimPollOutcome({
+      status: 'paid',
+      claimedAtMs: pastExpiry - 60_000,
+      waitAnchorMs: pastExpiry - 60_000,
+      nowMs: 1_750_000_000_000,
+      expiresAtMs: pastExpiry,
+      hasActiveClaim: false,
+      isVerifying: false,
+    });
+    assert.equal(outcome, 'paid');
+    assert.equal(
+      resolveHostedCheckoutEffectiveStep({ step: 'paid', isExpiredByClock: true }),
+      'paid'
+    );
+
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    const workerClientSrc = readFileSync(new URL('./workerClient.ts', import.meta.url), 'utf8');
+    assert.ok(hostedSrc.includes('isAlreadyPaidSession'));
+    assert.ok(hostedSrc.includes('paidObservedAtMs'));
+    assert.ok(hostedSrc.includes('পেমেন্ট স্লিপ ডাউনলোড করুন'));
+    assert.ok(workerClientSrc.includes('displayOrderId'));
+    assert.ok(workerClientSrc.includes('paidAt'));
+    assert.ok(workerClientSrc.includes('sender'));
+  });
+
+  it('Case 5: legacy sessions without displayOrderId fall back cleanly to orderId without blank or crash', () => {
+    const legacy = mapSession('ps_legacy_001', {
+      accountId: 'acc_1',
+      storeId: 'store_old',
+      orderId: 'OLD-ORD-55',
+      amountPaisa: 50000,
+      payablePaisa: 50000,
+      method: 'nagad',
+      number: '01811223344',
+      status: 'paid',
+      trxId: 'NGD1122334',
+    });
+    assert.equal(legacy.displayOrderId, null);
+    assert.equal(resolvePrimaryOrderId(legacy), 'OLD-ORD-55');
+    assert.equal(resolveSecondaryMerchantOrderId(legacy), null);
+    assert.equal(matchesSessionOrderSearch(legacy, 'OLD-ORD-55'), true);
+
+    const legacySlip = buildPaymentSlipData({
+      storeName: 'Legacy Shop',
+      displayOrderId: undefined,
+      orderId: legacy.orderId,
+      sessionId: legacy.id,
+      payablePaisa: legacy.payablePaisa,
+      method: legacy.method,
+      trxId: legacy.trxId,
+      sender: null,
+      paidAtMs: null,
+    });
+    assert.equal(legacySlip.orderId, 'OLD-ORD-55');
+    assert.equal(legacySlip.fileName, 'payment-slip-OLD-ORD-55.png');
+    assert.equal(legacySlip.maskedSender, '');
+  });
+});
+
 
 
 

@@ -777,6 +777,104 @@ export function validateSenderPhone(raw: string): FieldValidationResult {
 
 export type MerchantReturnStatus = 'paid' | 'failed' | 'cancelled' | 'expired';
 
+export const BUTTON_WAITING_LABEL_BN = 'অপেক্ষা করুন…';
+export const UNSAFE_RETURN_URL_MSG_BN =
+  'দোকানের পেজে ফেরা যায়নি। অনুগ্রহ করে দোকানের ওয়েবসাইটে ফিরে আবার চেষ্টা করুন।';
+export const NO_RETURN_URL_GUIDANCE_BN =
+  'নতুন করে পেমেন্ট শুরু করুন — অনুগ্রহ করে দোকানের ওয়েবসাইটে ফিরে আবার অর্ডার করুন।';
+
+export type UnsafeReturnUrlReason =
+  | 'invalid_scheme'
+  | 'worker_host'
+  | 'api_host'
+  | 'api_path'
+  | 'json_endpoint';
+
+export type ShopReturnUrlEvaluation =
+  | { kind: 'missing' }
+  | { kind: 'safe'; url: string }
+  | { kind: 'unsafe'; reason: UnsafeReturnUrlReason };
+
+const KNOWN_PAYVERIFY_WORKER_HOSTS = new Set(['pay-verify.sadikulislam45974.workers.dev']);
+
+const API_HOST_PREFIX_RE = /^(api|webhooks?|gateway|rpc|worker|workers)\./i;
+const API_PATH_PREFIX_RE =
+  /^\/(api|v[1-9]\d*|graphql|rpc|rest|wp-json|_api|sessions?|webhooks?|ingest)(\/|$)/i;
+const API_PATH_SUFFIX_RE = /\/(status|claim|verify|ingest|health|ping|metrics|webhook|webhooks)\/?$/i;
+const RAW_DATA_EXT_RE = /\.(json|ndjson|xml|js|mjs|cjs|ts|txt|yaml|yml|csv)$/i;
+
+/**
+ * Validates that a merchant return URL (successUrl / failUrl) points to a real shop web page
+ * and NEVER to a Cloudflare Worker, API endpoint, webhook, or raw JSON/code response.
+ */
+export function evaluateShopReturnUrl(
+  rawUrl: string | null | undefined,
+  options?: { workerBaseUrl?: string | null }
+): ShopReturnUrlEvaluation {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) return { kind: 'missing' };
+
+  const safe = sanitizeRedirectUrl(trimmed);
+  if (!safe) return { kind: 'unsafe', reason: 'invalid_scheme' };
+
+  try {
+    const parsed = new URL(safe);
+    if (parsed.username || parsed.password) {
+      return { kind: 'unsafe', reason: 'invalid_scheme' };
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    if (!host) {
+      return { kind: 'unsafe', reason: 'invalid_scheme' };
+    }
+
+    if (host === 'workers.dev' || host.endsWith('.workers.dev') || KNOWN_PAYVERIFY_WORKER_HOSTS.has(host)) {
+      return { kind: 'unsafe', reason: 'worker_host' };
+    }
+
+    if (options?.workerBaseUrl) {
+      try {
+        const workerHost = new URL(options.workerBaseUrl.trim()).hostname.toLowerCase();
+        if (workerHost && host === workerHost) {
+          return { kind: 'unsafe', reason: 'worker_host' };
+        }
+      } catch {
+        // ignore invalid workerBaseUrl
+      }
+    }
+
+    if (API_HOST_PREFIX_RE.test(host)) {
+      return { kind: 'unsafe', reason: 'api_host' };
+    }
+
+    const pathname = parsed.pathname || '/';
+    if (RAW_DATA_EXT_RE.test(pathname)) {
+      return { kind: 'unsafe', reason: 'json_endpoint' };
+    }
+
+    const formatParam = (
+      parsed.searchParams.get('format') ||
+      parsed.searchParams.get('output') ||
+      parsed.searchParams.get('alt') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const rawParam = (parsed.searchParams.get('raw') || '').trim().toLowerCase();
+    if (formatParam === 'json' || formatParam === 'xml' || rawParam === '1' || rawParam === 'true') {
+      return { kind: 'unsafe', reason: 'json_endpoint' };
+    }
+
+    if (API_PATH_PREFIX_RE.test(pathname) || API_PATH_SUFFIX_RE.test(pathname)) {
+      return { kind: 'unsafe', reason: 'api_path' };
+    }
+
+    return { kind: 'safe', url: parsed.toString() };
+  } catch {
+    return { kind: 'unsafe', reason: 'invalid_scheme' };
+  }
+}
+
 export function buildMerchantReturnUrl(
   baseUrl: string | null | undefined,
   params: {
@@ -786,12 +884,13 @@ export function buildMerchantReturnUrl(
     trxId?: string | null;
     method?: string;
     reason?: string | null;
+    workerBaseUrl?: string | null;
   }
 ): string | null {
-  const safe = sanitizeRedirectUrl(baseUrl);
-  if (!safe) return null;
+  const checked = evaluateShopReturnUrl(baseUrl, { workerBaseUrl: params.workerBaseUrl });
+  if (checked.kind !== 'safe') return null;
   try {
-    const parsed = new URL(safe);
+    const parsed = new URL(checked.url);
     parsed.searchParams.set('status', params.status);
     parsed.searchParams.set('sessionId', params.sessionId);
     if (params.orderId) parsed.searchParams.set('orderId', params.orderId);
@@ -802,6 +901,79 @@ export function buildMerchantReturnUrl(
   } catch {
     return null;
   }
+}
+
+export type MerchantReturnTarget =
+  | { kind: 'safe'; href: string }
+  | { kind: 'unsafe'; reason: UnsafeReturnUrlReason; messageBn: string }
+  | { kind: 'none' };
+
+/**
+ * Resolves the buyer return destination for any checkout outcome.
+ * - Rejects workers.dev, Worker hosts, API/webhook endpoints, and raw JSON endpoints.
+ * - If an explicit failUrl/successUrl was supplied but is unsafe/API-like, returns `{ kind: 'unsafe' }`
+ *   so the UI shows a clean Bangla message instead of navigating the buyer to raw JSON/code.
+ */
+export function resolveMerchantReturnTarget(input: {
+  status: MerchantReturnStatus;
+  successUrl?: string | null;
+  failUrl?: string | null;
+  fallbackSuccessUrl?: string | null;
+  fallbackFailUrl?: string | null;
+  workerBaseUrl?: string | null;
+  sessionId: string;
+  orderId?: string;
+  trxId?: string | null;
+  method?: string;
+  reason?: string | null;
+}): MerchantReturnTarget {
+  const buildForCandidate = (candidate: string): MerchantReturnTarget => {
+    const evaluated = evaluateShopReturnUrl(candidate, { workerBaseUrl: input.workerBaseUrl });
+    if (evaluated.kind === 'missing') return { kind: 'none' };
+    if (evaluated.kind === 'unsafe') {
+      return {
+        kind: 'unsafe',
+        reason: evaluated.reason,
+        messageBn: UNSAFE_RETURN_URL_MSG_BN,
+      };
+    }
+    const href = buildMerchantReturnUrl(evaluated.url, {
+      status: input.status,
+      sessionId: input.sessionId,
+      orderId: input.orderId,
+      trxId: input.trxId,
+      method: input.method,
+      reason: input.reason,
+      workerBaseUrl: input.workerBaseUrl,
+    });
+    if (!href) {
+      return {
+        kind: 'unsafe',
+        reason: 'invalid_scheme',
+        messageBn: UNSAFE_RETURN_URL_MSG_BN,
+      };
+    }
+    return { kind: 'safe', href };
+  };
+
+  const primarySuccess = (input.successUrl || '').trim();
+  const secondarySuccess = (input.fallbackSuccessUrl || '').trim();
+  const primaryFail = (input.failUrl || '').trim();
+  const secondaryFail = (input.fallbackFailUrl || '').trim();
+
+  if (input.status === 'paid') {
+    if (primarySuccess) return buildForCandidate(primarySuccess);
+    if (secondarySuccess) return buildForCandidate(secondarySuccess);
+    return { kind: 'none' };
+  }
+
+  // Non-paid outcomes (failed / expired / cancelled):
+  // Prefer failUrl; if an explicit failUrl is unsafe, DO NOT silently fall back to successUrl.
+  if (primaryFail) return buildForCandidate(primaryFail);
+  if (secondaryFail) return buildForCandidate(secondaryFail);
+  if (primarySuccess) return buildForCandidate(primarySuccess);
+  if (secondarySuccess) return buildForCandidate(secondarySuccess);
+  return { kind: 'none' };
 }
 
 /**
@@ -897,7 +1069,7 @@ export const CLAIM_WAIT_TIMEOUT_MS = DEFAULT_CLAIM_WAIT_SECONDS * 1000;
 export const PRE_CLAIM_POLL_INTERVAL_MS = 5_000;
 export const CLAIM_ACTIVE_POLL_INTERVAL_MS = 3_000;
 export const CLAIM_BACKGROUND_POLL_INTERVAL_MS = 10_000;
-export const PAID_REDIRECT_DELAY_SECONDS = 2;
+export const PAID_REDIRECT_DELAY_SECONDS = 5;
 
 const BN_DIGIT_TO_ASCII: Record<string, string> = {
   '০': '0',
@@ -1673,4 +1845,191 @@ export function resolveDisplayOrderId(
   if (cleanSession && cleanOrder === cleanSession) return '';
   return cleanOrder;
 }
+
+export type HostedCheckoutStep =
+  | 'choose'
+  | 'method'
+  | 'verifying'
+  | 'not_found'
+  | 'network_error'
+  | 'paid'
+  | 'failed'
+  | 'expired'
+  | 'cancelled';
+
+/**
+ * Resolves the effective rendered step for the hosted payment page.
+ * Ensures that once the session clock expires, EVERY non-paid / non-cancelled state
+ * (including `failed`, `verifying`, `not_found`, and `network_error`) transitions cleanly to `expired`.
+ */
+export function resolveHostedCheckoutEffectiveStep(input: {
+  step: HostedCheckoutStep;
+  isExpiredByClock: boolean;
+}): HostedCheckoutStep {
+  if (input.step === 'paid') return 'paid';
+  if (input.step === 'cancelled') return 'cancelled';
+  if (input.isExpiredByClock) return 'expired';
+  return input.step;
+}
+
+const TECHNICAL_ERROR_LEAK_RE =
+  /(https?:\/\/|workers\.dev|\/session\/|\/api\/|\/v[1-9]\d*\/|\{.*\}|\[.*\]|typeerror|syntaxerror|referenceerror|failed to fetch|networkerror|aborterror|err_|econn|status\s*\(?\d{3}\)?|http\s+\d{3}|\bworker\b|\bjson\b|\bstack\b|\bses_[a-z0-9_-]+)/i;
+
+const HAS_BANGLA_CHAR_RE = /[\u0980-\u09FF]/;
+
+/**
+ * Guarantees that buyer-facing error messages on the hosted payment page are always
+ * clean, plain Bangla without timestamps, worker URLs, API paths, session IDs, or raw JSON.
+ */
+export function sanitizeBuyerFacingErrorBn(
+  rawMessage: string | null | undefined,
+  fallbackBn = 'সার্ভারের সাথে সংযোগ করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+): string {
+  const trimmed = typeof rawMessage === 'string' ? rawMessage.trim() : '';
+  if (!trimmed) return fallbackBn;
+
+  // Map common technical/HTTP error patterns to friendly Bangla
+  if (/(404|not[\s_-]*found|খুঁজে পাওয়া যায়নি)/i.test(trimmed) && !/মার্চেন্ট তথ্য/.test(trimmed)) {
+    return 'পেমেন্ট সেশনটি খুঁজে পাওয়া যায়নি। অনুগ্রহ করে দোকানের ওয়েবসাইট থেকে নতুন করে পেমেন্ট শুরু করুন।';
+  }
+  if (/(\(410\)|expired|মেয়াদ শেষ)/i.test(trimmed)) {
+    return 'এই পেমেন্ট সেশনের সময় শেষ হয়ে গেছে। অনুগ্রহ করে দোকানের ওয়েবসাইট থেকে নতুন করে পেমেন্ট শুরু করুন।';
+  }
+
+  // Block any message containing URLs, worker/API paths, JSON, raw HTTP status codes, or non-Bangla technical errors
+  if (TECHNICAL_ERROR_LEAK_RE.test(trimmed) || !HAS_BANGLA_CHAR_RE.test(trimmed)) {
+    return fallbackBn;
+  }
+
+  // Strip trailing parenthetical numeric status codes like "(500)" if any slipped through
+  const cleaned = trimmed.replace(/\s*\(\d{3}\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || fallbackBn;
+}
+
+/**
+ * Produces clear, timestamp-free Bangla feedback after a manual retry on the fatal error screen
+ * so clicking "আবার চেষ্টা করুন" NEVER appears silent even if the same error repeats.
+ */
+export function buildFatalRetryFeedbackBn(
+  sanitizedErrorBn: string,
+  attemptCount: number
+): string {
+  const isNotFound = /খুঁজে পাওয়া যায়নি|পাওয়া যায়নি/.test(sanitizedErrorBn);
+  if (isNotFound) {
+    if (attemptCount <= 1) {
+      return 'আবার যাচাই করা হয়েছে — সেশনটি এখনো পাওয়া যায়নি। অনুগ্রহ করে দোকানের ওয়েবসাইট থেকে নতুন করে পেমেন্ট শুরু করুন।';
+    }
+    return 'পুনরায় যাচাই করেও এই পেমেন্ট সেশনটি খোলা যায়নি। লিঙ্কটি অকার্যকর বা মেয়াদোত্তীর্ণ হয়ে থাকতে পারে — দোকানের ওয়েবসাইটে ফিরে নতুন করে শুরু করুন।';
+  }
+  if (attemptCount <= 1) {
+    return 'আবার চেষ্টা করা হয়েছে, তবে এখনো সার্ভারের সাথে সংযোগ পাওয়া যায়নি। ইন্টারনেট সংযোগ দেখে একটু পর আবার চেষ্টা করুন।';
+  }
+  return 'পুনরায় চেষ্টা করেও সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে দোকানের ওয়েবসাইটে ফিরে নতুন করে পেমেন্ট শুরু করুন।';
+}
+
+/**
+ * Resolves the primary human-friendly Order ID for display everywhere:
+ * prefers Worker-generated `displayOrderId` (e.g. `SE-1001`, `KE-1001`),
+ * and cleanly falls back to merchant `orderId` for older sessions without `displayOrderId`.
+ * Never returns internal `sessionId` when `excludeSessionId` is provided.
+ */
+export function resolvePrimaryOrderId(input: {
+  displayOrderId?: string | null;
+  orderId?: string | null;
+  sessionId?: string | null;
+}): string {
+  const cleanSession = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const cleanDisplay = typeof input.displayOrderId === 'string' ? input.displayOrderId.trim() : '';
+  if (cleanDisplay && (!cleanSession || cleanDisplay !== cleanSession)) {
+    return cleanDisplay;
+  }
+  const cleanOrder = typeof input.orderId === 'string' ? input.orderId.trim() : '';
+  if (cleanOrder && (!cleanSession || cleanOrder !== cleanSession)) {
+    return cleanOrder;
+  }
+  return '';
+}
+
+/**
+ * Returns the merchant's own original `orderId` as a secondary reference ONLY when
+ * a distinct human `displayOrderId` is already being displayed as primary.
+ */
+export function resolveSecondaryMerchantOrderId(input: {
+  displayOrderId?: string | null;
+  orderId?: string | null;
+}): string | null {
+  const cleanDisplay = typeof input.displayOrderId === 'string' ? input.displayOrderId.trim() : '';
+  const cleanOrder = typeof input.orderId === 'string' ? input.orderId.trim() : '';
+  if (!cleanDisplay || !cleanOrder) return null;
+  if (cleanDisplay.toLowerCase() === cleanOrder.toLowerCase()) return null;
+  return cleanOrder;
+}
+
+/**
+ * Masks the middle digits of a sender mobile number so the full sender number is
+ * NEVER exposed on buyer success pages or downloaded payment slips.
+ * Examples:
+ * - "01712345678" -> "017****5678"
+ * - "+8801712345678" -> "017****5678"
+ * - "8801812345678" -> "018****5678"
+ */
+export function maskSenderPhone(raw: string | null | undefined): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return '';
+  const ascii = toAsciiDigits(trimmed);
+  const digits = ascii.replace(/\D/g, '');
+  if (!digits) return '';
+  let normalized = digits;
+  if (normalized.startsWith('8801') && normalized.length === 13) {
+    normalized = normalized.slice(2);
+  }
+  if (normalized.length >= 10) {
+    return `${normalized.slice(0, 3)}****${normalized.slice(-4)}`;
+  }
+  if (normalized.length >= 6) {
+    return `${normalized.slice(0, 2)}****${normalized.slice(-2)}`;
+  }
+  return '****';
+}
+
+/**
+ * Case-insensitive search matcher across `displayOrderId`, merchant `orderId`,
+ * `id`, receiving `number`, `trxId`, and `sender`.
+ */
+export function matchesSessionOrderSearch(
+  session: {
+    id: string;
+    orderId?: string | null;
+    displayOrderId?: string | null;
+    number?: string | null;
+    trxId?: string | null;
+    sender?: string | null;
+  },
+  rawQuery: string
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    (session.displayOrderId || '').toLowerCase().includes(q) ||
+    (session.orderId || '').toLowerCase().includes(q) ||
+    (session.id || '').toLowerCase().includes(q) ||
+    (session.number || '').toLowerCase().includes(q) ||
+    (session.trxId || '').toLowerCase().includes(q) ||
+    (session.sender || '').toLowerCase().includes(q)
+  );
+}
+
+/**
+ * Builds the canonical PNG download file name `payment-slip-<displayOrderId>.png`
+ * with unsafe filesystem characters stripped cleanly.
+ */
+export function buildPaymentSlipFileName(orderId: string | null | undefined): string {
+  const clean = (typeof orderId === 'string' ? orderId.trim() : '')
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return `payment-slip-${clean || 'receipt'}.png`;
+}
+
+
 

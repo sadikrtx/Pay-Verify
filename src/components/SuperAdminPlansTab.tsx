@@ -763,14 +763,14 @@ export const SuperAdminPlansTab: React.FC = () => {
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <PackagePlus className="w-4 h-4 text-indigo-700" />
-            <h2 className="text-base font-bold text-slate-900">অ্যাড-অন প্যাকসমূহ</h2>
+            <PackagePlus className="w-4 h-4 text-[#0F766E]" />
+            <h2 className="text-base font-bold text-[#0F172A]">অ্যাড-অন প্যাকসমূহ</h2>
           </div>
           <button
             type="button"
             onClick={() => openAddonModal()}
             data-testid="create-addon-btn"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs sm:text-sm font-semibold hover:bg-[#115E59] transition-colors"
           >
             <Plus className="w-4 h-4" />
             নতুন অ্যাড-অন
@@ -963,16 +963,19 @@ export const SuperAdminPlansTab: React.FC = () => {
 
       {/* Plan Create / Edit Modal */}
       {planModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 max-h-[92vh] overflow-y-auto space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-2xl p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                 {editingPlanId ? 'প্ল্যান সম্পাদনা করুন' : 'নতুন প্ল্যান তৈরি করুন'}
               </h2>
               <button
                 type="button"
                 onClick={() => setPlanModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1235,16 +1238,19 @@ export const SuperAdminPlansTab: React.FC = () => {
 
       {/* Add-on Modal */}
       {addonModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                 {editingAddonId ? 'অ্যাড-অন সম্পাদনা' : 'নতুন অ্যাড-অন প্যাক'}
               </h2>
               <button
                 type="button"
                 onClick={() => setAddonModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1328,7 +1334,7 @@ export const SuperAdminPlansTab: React.FC = () => {
                 <button
                   type="submit"
                   disabled={addonSaving}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] disabled:opacity-50"
                 >
                   {addonSaving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
                 </button>
@@ -1340,16 +1346,19 @@ export const SuperAdminPlansTab: React.FC = () => {
 
       {/* Coupon Modal */}
       {couponModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                 {editingCouponId ? 'কুপন সম্পাদনা' : 'নতুন কুপন কোড'}
               </h2>
               <button
                 type="button"
                 onClick={() => setCouponModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>

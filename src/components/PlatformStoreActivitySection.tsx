@@ -13,7 +13,11 @@ import {
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import { formatBanglaDateTime, formatBdt } from '../lib/money';
-import { toBanglaDigits } from '../lib/checkoutFlow';
+import {
+  resolvePrimaryOrderId,
+  resolveSecondaryMerchantOrderId,
+  toBanglaDigits,
+} from '../lib/checkoutFlow';
 import { maskSmsWalletBalance } from '../lib/merchantTruth';
 import {
   buildPlatformActivitySummary,
@@ -148,6 +152,7 @@ export const PlatformStoreActivitySection: React.FC = () => {
         (row.payerName || '').toLowerCase().includes(q) ||
         (row.payerPhone || '').toLowerCase().includes(q) ||
         (row.payerEmail || '').toLowerCase().includes(q) ||
+        (row.session.displayOrderId || '').toLowerCase().includes(q) ||
         row.session.orderId.toLowerCase().includes(q) ||
         row.session.id.toLowerCase().includes(q) ||
         (row.session.trxId || '').toLowerCase().includes(q) ||
@@ -165,6 +170,7 @@ export const PlatformStoreActivitySection: React.FC = () => {
         row.sms.trxId.toLowerCase().includes(q) ||
         row.sms.sender.toLowerCase().includes(q) ||
         row.sms.raw.toLowerCase().includes(q) ||
+        (row.matchedSession?.displayOrderId || '').toLowerCase().includes(q) ||
         (row.matchedSession?.orderId || '').toLowerCase().includes(q)
       );
     });
@@ -206,11 +212,12 @@ export const PlatformStoreActivitySection: React.FC = () => {
     setActionSuccess(null);
     setDeleteBusy(true);
     try {
+      const primaryOrderLabel = resolvePrimaryOrderId(deleteTarget);
       await adminDeletePaymentSession(
         deleteTarget.id,
-        `অর্ডার ${deleteTarget.orderId} মুছে ফেলা হয়েছে`
+        `অর্ডার ${primaryOrderLabel} মুছে ফেলা হয়েছে`
       );
-      setActionSuccess(`সেশন (${deleteTarget.orderId}) মুছে ফেলা হয়েছে।`);
+      setActionSuccess(`সেশন (${primaryOrderLabel}) মুছে ফেলা হয়েছে।`);
       setDeleteTarget(null);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'সেশন মুছে ফেলা যায়নি।');
@@ -403,6 +410,8 @@ export const PlatformStoreActivitySection: React.FC = () => {
                 {filteredSessionRows.map((row) => {
                   const s = row.session;
                   const v = row.verification;
+                  const primaryOrderId = resolvePrimaryOrderId(s);
+                  const secondaryOrderId = resolveSecondaryMerchantOrderId(s);
                   return (
                     <div
                       key={s.id}
@@ -412,7 +421,7 @@ export const PlatformStoreActivitySection: React.FC = () => {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-bold text-slate-900 text-sm truncate">
-                            {row.payerName || s.orderId}
+                            {row.payerName || primaryOrderId}
                           </div>
                           {row.payerPhone && (
                             <div className="font-mono text-slate-600 mt-0.5">{row.payerPhone}</div>
@@ -420,10 +429,15 @@ export const PlatformStoreActivitySection: React.FC = () => {
                           {row.payerEmail && (
                             <div className="text-[11px] text-slate-500 mt-0.5 truncate">{row.payerEmail}</div>
                           )}
-                          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
-                            {s.orderId}
+                          <div className="text-[11px] text-slate-700 font-semibold mt-0.5 font-mono">
+                            {primaryOrderId}
                             {row.planSummary ? ` · ${row.planSummary}` : ''}
                           </div>
+                          {secondaryOrderId && (
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              মার্চেন্ট অর্ডার: {secondaryOrderId}
+                            </div>
+                          )}
                         </div>
                         <div className="text-right shrink-0">
                           <div className="font-bold text-teal-800 text-sm tabular-nums">
@@ -515,6 +529,8 @@ export const PlatformStoreActivitySection: React.FC = () => {
                     {filteredSessionRows.map((row) => {
                       const s = row.session;
                       const v = row.verification;
+                      const primaryOrderId = resolvePrimaryOrderId(s);
+                      const secondaryOrderId = resolveSecondaryMerchantOrderId(s);
                       return (
                         <tr
                           key={s.id}
@@ -533,10 +549,15 @@ export const PlatformStoreActivitySection: React.FC = () => {
                                 {row.payerEmail}
                               </div>
                             )}
-                            <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
-                              {s.orderId}
+                            <div className="text-[11px] text-slate-700 font-semibold mt-0.5 font-mono">
+                              {primaryOrderId}
                               {row.planSummary ? ` · ${row.planSummary}` : ''}
                             </div>
+                            {secondaryOrderId && (
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                মার্চেন্ট অর্ডার: {secondaryOrderId}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 font-bold text-teal-800 tabular-nums whitespace-nowrap">
                             {formatBdt(s.payablePaisa)}
@@ -840,17 +861,20 @@ export const PlatformStoreActivitySection: React.FC = () => {
       {/* Modal: Manual Verify / Note Session */}
       {verifyTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="pv-modal-backdrop"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">ম্যানুয়াল যাচাই / নোট</h3>
+              <h3 className="text-base font-bold text-[#0F172A]">ম্যানুয়াল যাচাই / নোট</h3>
               <button
                 type="button"
                 onClick={() => setVerifyTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -859,8 +883,14 @@ export const PlatformStoreActivitySection: React.FC = () => {
 
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
               <div>
-                অর্ডার: <strong className="font-mono">{verifyTarget.orderId}</strong>
+                Order ID: <strong className="font-mono">{resolvePrimaryOrderId(verifyTarget)}</strong>
               </div>
+              {resolveSecondaryMerchantOrderId(verifyTarget) && (
+                <div>
+                  মার্চেন্ট অর্ডার:{' '}
+                  <strong className="font-mono">{resolveSecondaryMerchantOrderId(verifyTarget)}</strong>
+                </div>
+              )}
               <div>
                 পরিমাণ: <strong>{formatBdt(verifyTarget.payablePaisa)}</strong>
               </div>
@@ -937,17 +967,20 @@ export const PlatformStoreActivitySection: React.FC = () => {
       {/* Modal: Confirm Delete Session */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="pv-modal-backdrop"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-sm p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">সেশন মুছবেন?</h3>
+              <h3 className="text-base font-bold text-[#0F172A]">সেশন মুছবেন?</h3>
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -955,8 +988,14 @@ export const PlatformStoreActivitySection: React.FC = () => {
             </div>
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1">
               <div>
-                অর্ডার: <strong className="font-mono">{deleteTarget.orderId}</strong>
+                Order ID: <strong className="font-mono">{resolvePrimaryOrderId(deleteTarget)}</strong>
               </div>
+              {resolveSecondaryMerchantOrderId(deleteTarget) && (
+                <div>
+                  মার্চেন্ট অর্ডার:{' '}
+                  <strong className="font-mono">{resolveSecondaryMerchantOrderId(deleteTarget)}</strong>
+                </div>
+              )}
               <div>
                 পরিমাণ: <strong>{formatBdt(deleteTarget.payablePaisa)}</strong>
               </div>
@@ -986,17 +1025,20 @@ export const PlatformStoreActivitySection: React.FC = () => {
       {/* Modal: Match Unmatched SMS to Platform Session */}
       {matchSmsTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="pv-modal-backdrop"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">সেশনের সাথে মিলিয়ে দাও</h3>
+              <h3 className="text-base font-bold text-[#0F172A]">সেশনের সাথে মিলিয়ে দাও</h3>
               <button
                 type="button"
                 onClick={() => setMatchSmsTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -1035,11 +1077,16 @@ export const PlatformStoreActivitySection: React.FC = () => {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
                   >
                     <option value="">— সেশন বাছাই করুন —</option>
-                    {matchableSessions.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.orderId} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
-                      </option>
-                    ))}
+                    {matchableSessions.map((s) => {
+                      const primary = resolvePrimaryOrderId(s);
+                      const secondary = resolveSecondaryMerchantOrderId(s);
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {primary}
+                          {secondary ? ` (${secondary})` : ''} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 

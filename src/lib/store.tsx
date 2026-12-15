@@ -13,6 +13,7 @@ import {
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   reload,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -201,10 +202,12 @@ import {
   ADMIN_ACCESS_DENIED_BN,
   clearAdminSignInMethod,
   evaluateAdminAllowlist,
+  isSuperAdminEmailVerified,
   isVerifiedSuperAdminSession,
   readAdminSignInMethod,
   shouldRequireStaffPasswordChange,
   writeAdminSignInMethod,
+  type AdminAllowlistDecision,
   type AdminSignInMethod,
 } from './adminAccess';
 import {
@@ -403,6 +406,8 @@ interface PayVerifyContextValue {
   isAdminPortalUser: boolean;
   mustChangeStaffPassword: boolean;
   adminSignInMethod: AdminSignInMethod;
+  superAdminEmailVerificationPending: boolean;
+  superAdminVerificationEmail: string | null;
   staffBlockedReason: string | null;
   clearStaffBlockedReason: () => void;
   canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean;
@@ -510,6 +515,7 @@ interface PayVerifyContextValue {
     currentPassword?: string;
   }) => Promise<{ newEmail: string; previousEmail: string; hadGoogleLinked: boolean }>;
   refreshAuthUserStatus: () => Promise<{ emailSynced: boolean; currentEmail: string }>;
+  resendSuperAdminVerificationEmail: () => Promise<void>;
   signOutUser: () => Promise<void>;
   revokeUserSession: (sessionId: string) => Promise<void>;
   revokeOtherUserSessions: () => Promise<number>;
@@ -902,6 +908,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
   const [staffBlockedReason, setStaffBlockedReason] = useState<string | null>(null);
   const [adminSignInMethod, setAdminSignInMethod] = useState<AdminSignInMethod>('unknown');
+  const [superAdminVerificationState, setSuperAdminVerificationState] = useState<{
+    required: boolean;
+    email: string | null;
+  }>({ required: false, email: null });
+  const superAdminVerificationSentUidRef = useRef<string | null>(null);
   const [merchantSupportNotes, setMerchantSupportNotes] = useState<MerchantSupportNoteDoc[]>([]);
 
   const [account, setAccount] = useState<PayAccountDoc | null>(() => {
@@ -1297,6 +1308,69 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearStaffBlockedReason = useCallback(() => setStaffBlockedReason(null), []);
 
+  const refreshSuperAdminTokenIfNeeded = useCallback(async (u: User): Promise<void> => {
+    const emailLower = normalizeAuthEmail(u.email);
+    if (!isSuperAdminEmail(emailLower)) return;
+    try {
+      await reload(u);
+    } catch {
+      // Non-fatal on transient offline/network error
+    }
+    try {
+      await u.getIdToken(true);
+    } catch {
+      // Non-fatal on transient offline/network error
+    }
+  }, []);
+
+  const clearSuperAdminVerificationHold = useCallback((resetSentGuard = false) => {
+    setSuperAdminVerificationState({ required: false, email: null });
+    if (resetSentGuard) {
+      superAdminVerificationSentUidRef.current = null;
+    }
+  }, []);
+
+  const enterSuperAdminVerificationHold = useCallback(
+    async (u: User) => {
+      const emailDisplay = normalizeAuthEmail(u.email) || u.email || null;
+      // Preserve strict pre-verification lock: zero admin portal context or datasets ever render
+      clearStoredPortalContext('admin');
+      clearPortalLastActiveAt('admin', u.uid);
+      clearTabBrowserSessionId('admin');
+      setPortalContext(null);
+      setAccount(null);
+      setCurrentStaff(null);
+      setAllAccounts([]);
+      setAllStores([]);
+      clearPlatformPaymentSlices();
+      setAllDevices([]);
+      setActivityLog([]);
+      setSubscriptionPurchases([]);
+      setStaffRoles([]);
+      setStaffMembers([]);
+      setMerchantSupportNotes([]);
+      setAppReleases([]);
+      setCoupons([]);
+      setStaffBlockedReason(null);
+      setDataLoading(false);
+
+      // Automatically send Firebase verification email once on reaching this screen
+      if (superAdminVerificationSentUidRef.current !== u.uid) {
+        superAdminVerificationSentUidRef.current = u.uid;
+        try {
+          await sendEmailVerification(u);
+        } catch {
+          // Even if Firebase rate-limits an immediate duplicate send, keep recovery screen with resend CTA
+        }
+      }
+
+      setSuperAdminVerificationState({ required: true, email: emailDisplay });
+      setFbUser(u);
+      setAuthReady(true);
+    },
+    [clearPlatformPaymentSlices]
+  );
+
   const setRoutePortalScope = useCallback(
     (nextPortal: FirebasePortalScope) => {
       if (nextPortal === routePortalRef.current) return;
@@ -1305,6 +1379,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (isAutoTest) return;
       loginLoggedUidRef.current = null;
       reattributedSmsIdsRef.current.clear();
+      setSuperAdminVerificationState({ required: false, email: null });
       setAuthReady(false);
       setDataLoading(true);
       setFbUser(null);
@@ -1701,7 +1776,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const verifyAdminAllowlistPreRender = async (
       u: User,
       signInMethod: AdminSignInMethod
-    ): Promise<boolean> => {
+    ): Promise<AdminAllowlistDecision> => {
+      await refreshSuperAdminTokenIfNeeded(u);
       const emailLower = normalizeAuthEmail(u.email);
       let staffDoc: StaffMemberDoc | null = null;
       if (!isSuperAdminEmail(emailLower)) {
@@ -1714,13 +1790,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           staffDoc = null;
         }
       }
-      const decision = evaluateAdminAllowlist({
+      return evaluateAdminAllowlist({
         email: emailLower,
         emailVerified: u.emailVerified === true,
         staffDoc,
         signInMethod,
+        providerData: u.providerData,
       });
-      return decision.allowed;
     };
 
     const unsub = onAuthStateChanged(activeAuth, (u) => {
@@ -1749,6 +1825,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (routePortal === 'admin') {
             clearAdminSignInMethod(u.uid);
             setAdminSignInMethod('unknown');
+            clearSuperAdminVerificationHold(true);
           }
           setPortalContext(null);
           setFbUser(null);
@@ -1770,9 +1847,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // or setting fbUser/portalContext so ZERO admin UI or data ever renders for non-allowlisted users.
         if (routePortal === 'admin') {
           const storedMethod = readAdminSignInMethod(u.uid);
-          void verifyAdminAllowlistPreRender(u, storedMethod).then((allowed) => {
+          void verifyAdminAllowlistPreRender(u, storedMethod).then((decision) => {
             if (cancelled) return;
-            if (!allowed) {
+            if (!decision.allowed) {
+              if (decision.needsEmailVerification) {
+                void enterSuperAdminVerificationHold(u);
+                return;
+              }
+              clearSuperAdminVerificationHold(true);
               clearStoredPortalContext('admin');
               clearPortalLastActiveAt('admin', u.uid);
               clearTabBrowserSessionId('admin');
@@ -1792,6 +1874,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               return;
             }
 
+            clearSuperAdminVerificationHold(true);
             if (storedPortal === 'admin') {
               writePortalLastActiveAt('admin', u.uid, Date.now());
               setPortalSessionExpiredNotice('admin', null);
@@ -1829,6 +1912,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (routePortal === 'admin') {
         clearAdminSignInMethod();
         setAdminSignInMethod('unknown');
+        clearSuperAdminVerificationHold(true);
       }
       setPortalContext(null);
       setFbUser(null);
@@ -1839,7 +1923,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       cancelled = true;
       unsub();
     };
-  }, [isAutoTest, activeAuth, routePortal, clearPlatformPaymentSlices, setPortalSessionExpiredNotice]);
+  }, [
+    isAutoTest,
+    activeAuth,
+    routePortal,
+    clearPlatformPaymentSlices,
+    setPortalSessionExpiredNotice,
+    refreshSuperAdminTokenIfNeeded,
+    enterSuperAdminVerificationHold,
+    clearSuperAdminVerificationHold,
+  ]);
 
   // While signed in, refresh lastActive on real activity (pointer/keyboard, route change, tab visibility)
   // throttled to at most once every 5 minutes, and keep same-portal multi-tab sign-in/sign-out in sync.
@@ -1849,6 +1942,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const uid = fbUser.uid;
     if (!portalContext) {
+      if (superAdminVerificationState.required) {
+        return;
+      }
       // If another tab of the same portal just completed login, pick up its portal context cleanly
       const onLoggedOutStorage = (e: StorageEvent) => {
         if (e.storageArea !== window.localStorage) return;
@@ -1928,7 +2024,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('storage', onStorageSync);
     };
-  }, [isAutoTest, authReady, fbUser, portalContext, routePortal, setPortalSessionExpiredNotice]);
+  }, [
+    isAutoTest,
+    authReady,
+    fbUser,
+    portalContext,
+    routePortal,
+    superAdminVerificationState.required,
+    setPortalSessionExpiredNotice,
+  ]);
 
   // Bootstrap account or staff profile, run idempotent migrations, record login event, and attach listeners
   useEffect(() => {
@@ -1995,8 +2099,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const uid = fbUser.uid;
       const emailLower = (fbUser.email || '').trim().toLowerCase();
       const displayName = (fbUser.displayName || emailLower.split('@')[0] || 'মার্চেন্ট').slice(0, 80);
-      const isBootstrappedSuperAdmin =
-        isSuperAdminEmail(emailLower) && fbUser.emailVerified === true;
+      const isBootstrappedSuperAdmin = isSuperAdminEmailVerified({
+        email: emailLower,
+        emailVerified: fbUser.emailVerified === true,
+        signInMethod: isAdminSession ? readAdminSignInMethod(uid) : 'unknown',
+        providerData: fbUser.providerData,
+      });
 
       const attachUserSessionMonitor = async (
         targetUid: string,
@@ -2148,6 +2256,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           emailVerified: fbUser.emailVerified === true,
           staffDoc,
           signInMethod: readAdminSignInMethod(uid),
+          providerData: fbUser.providerData,
         });
 
         if (!allowDecision.allowed || allowDecision.role !== 'staff') {
@@ -2229,6 +2338,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               emailVerified: fbUser.emailVerified === true,
               staffDoc: updatedStaff,
               signInMethod: readAdminSignInMethod(uid),
+              providerData: fbUser.providerData,
             });
             if (!liveCheck.allowed || liveCheck.role !== 'staff') {
               void rejectUnauthorizedAdminSession();
@@ -2929,7 +3039,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         accountRef,
         (snap) => {
           if (snap.exists()) {
-            setAccount(mapAccount(snap.id, snap.data()));
+            const mapped = mapAccount(snap.id, snap.data());
+            // Preserve dual-role separation: if a designated verified Super Admin also owns a
+            // merchant payAccounts doc (whose stored isSuperAdmin may be false), project Super Admin
+            // role ONLY inside Admin Portal without mutating or downgrading the merchant record.
+            setAccount(
+              isAdminSession && isBootstrappedSuperAdmin
+                ? { ...mapped, isSuperAdmin: true }
+                : mapped
+            );
           }
           setDataLoading(false);
         },
@@ -3706,8 +3824,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         accountIsSuperAdmin: account?.isSuperAdmin,
         email: fbUser?.email || account?.email,
         emailVerified: Boolean(fbUser?.emailVerified),
+        signInMethod: adminSignInMethod,
+        providerData: fbUser?.providerData,
       }),
-    [isAutoTest, account?.isSuperAdmin, account?.email, fbUser?.email, fbUser?.emailVerified]
+    [
+      isAutoTest,
+      account?.isSuperAdmin,
+      account?.email,
+      fbUser?.email,
+      fbUser?.emailVerified,
+      fbUser?.providerData,
+      adminSignInMethod,
+    ]
   );
 
   const canAdmin = useCallback(
@@ -4074,9 +4202,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (
       signedInUser: User,
       options?: { isNewUser?: boolean; signInMethod?: AdminSignInMethod }
-    ): Promise<void> => {
+    ): Promise<'allowed' | 'verification_required'> => {
       const adminDb = adminFirebaseRuntime.db;
       const adminAuth = adminFirebaseRuntime.auth;
+      await refreshSuperAdminTokenIfNeeded(signedInUser);
       const emailLower = normalizeAuthEmail(signedInUser.email);
       let staffDoc: StaffMemberDoc | null = null;
 
@@ -4096,9 +4225,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         emailVerified: signedInUser.emailVerified === true,
         staffDoc,
         signInMethod: options?.signInMethod ?? 'unknown',
+        providerData: signedInUser.providerData,
       });
 
       if (!decision.allowed) {
+        if (decision.needsEmailVerification) {
+          return 'verification_required';
+        }
+        clearSuperAdminVerificationHold(true);
         clearStoredPortalContext('admin');
         clearPortalLastActiveAt('admin', signedInUser.uid);
         clearTabBrowserSessionId('admin');
@@ -4119,9 +4253,58 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await signOut(adminAuth).catch(() => {});
         throw new Error(ADMIN_ACCESS_DENIED_BN);
       }
+
+      clearSuperAdminVerificationHold(true);
+      return 'allowed';
     },
-    []
+    [refreshSuperAdminTokenIfNeeded, clearSuperAdminVerificationHold]
   );
+
+  const resendSuperAdminVerificationEmail = useCallback(async () => {
+    if (isAutoTest) return;
+    const current = adminFirebaseRuntime.auth.currentUser;
+    if (!current) {
+      throw new Error('যাচাই লিংক পাঠাতে অনুগ্রহ করে আবার সাইন ইন করুন।');
+    }
+    await refreshSuperAdminTokenIfNeeded(current);
+    if (
+      isSuperAdminEmailVerified({
+        email: current.email,
+        emailVerified: current.emailVerified === true,
+        providerData: current.providerData,
+      })
+    ) {
+      clearSuperAdminVerificationHold(true);
+      writeStoredPortalContext(current.uid, 'admin');
+      writePortalLastActiveAt('admin', current.uid, Date.now());
+      setPortalSessionExpiredNotice('admin', null);
+      if (routePortalRef.current === 'admin') {
+        setDataLoading(true);
+        setPortalContext('admin');
+        setFbUser(current);
+        setAuthReady(true);
+        setAuthRefreshTick((t) => t + 1);
+      }
+      return;
+    }
+    try {
+      await sendEmailVerification(current);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/too-many-requests') {
+        throw new Error('অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।');
+      }
+      throw new Error('যাচাই লিংক পাঠানো যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।');
+    }
+  }, [
+    isAutoTest,
+    refreshSuperAdminTokenIfNeeded,
+    clearSuperAdminVerificationHold,
+    setPortalSessionExpiredNotice,
+  ]);
 
   const verifyMerchantPortalAuthorization = useCallback(async (signedInUser: User): Promise<void> => {
     const merchantDb = merchantFirebaseRuntime.db;
@@ -4170,10 +4353,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             createGoogleAuthProvider()
           );
           const isNewUser = Boolean(getAdditionalUserInfo(cred)?.isNewUser);
-          await verifyAdminPortalAuthorization(cred.user, {
+          const authStatus = await verifyAdminPortalAuthorization(cred.user, {
             isNewUser,
             signInMethod: 'google',
           });
+          if (authStatus === 'verification_required') {
+            adminPortalCheckingRef.current = false;
+            await enterSuperAdminVerificationHold(cred.user);
+            return;
+          }
           writeStoredPortalContext(cred.user.uid, 'admin');
           writePortalLastActiveAt('admin', cred.user.uid, Date.now());
           writeAdminSignInMethod(cred.user.uid, 'google');
@@ -4253,7 +4441,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw err;
       }
     },
-    [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization, setPortalSessionExpiredNotice]
+    [
+      isAutoTest,
+      verifyAdminPortalAuthorization,
+      verifyMerchantPortalAuthorization,
+      setPortalSessionExpiredNotice,
+      enterSuperAdminVerificationHold,
+    ]
   );
 
   const completePendingGoogleLink = useCallback(
@@ -4298,10 +4492,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await reload(emailCred.user).catch(() => {});
 
         if (isAdmin) {
-          await verifyAdminPortalAuthorization(emailCred.user, {
+          const authStatus = await verifyAdminPortalAuthorization(emailCred.user, {
             isNewUser: false,
             signInMethod: 'google',
           });
+          if (authStatus === 'verification_required') {
+            adminPortalCheckingRef.current = false;
+            await enterSuperAdminVerificationHold(emailCred.user);
+            pendingGoogleCredentialRef.current = null;
+            setPendingGoogleLink(null);
+            return;
+          }
           writeStoredPortalContext(emailCred.user.uid, 'admin');
           writePortalLastActiveAt('admin', emailCred.user.uid, Date.now());
           writeAdminSignInMethod(emailCred.user.uid, 'google');
@@ -4371,6 +4572,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       verifyAdminPortalAuthorization,
       verifyMerchantPortalAuthorization,
       setPortalSessionExpiredNotice,
+      enterSuperAdminVerificationHold,
     ]
   );
 
@@ -4387,10 +4589,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             cleanEmail,
             password
           );
-          await verifyAdminPortalAuthorization(cred.user, {
+          const authStatus = await verifyAdminPortalAuthorization(cred.user, {
             isNewUser: false,
             signInMethod: 'password',
           });
+          if (authStatus === 'verification_required') {
+            adminPortalCheckingRef.current = false;
+            await enterSuperAdminVerificationHold(cred.user);
+            return;
+          }
           writeStoredPortalContext(cred.user.uid, 'admin');
           writePortalLastActiveAt('admin', cred.user.uid, Date.now());
           writeAdminSignInMethod(cred.user.uid, 'password');
@@ -4457,7 +4664,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw err;
       }
     },
-    [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization]
+    [
+      isAutoTest,
+      verifyAdminPortalAuthorization,
+      verifyMerchantPortalAuthorization,
+      setPortalSessionExpiredNotice,
+      enterSuperAdminVerificationHold,
+    ]
   );
 
   const signUpWithEmail = useCallback(
@@ -5003,6 +5216,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (targetPortal === 'admin') {
       clearAdminSignInMethod(uidToClear);
       setAdminSignInMethod('unknown');
+      clearSuperAdminVerificationHold(true);
     }
     setPortalSessionExpiredNotice(targetPortal, null);
     setPortalContext(null);
@@ -5040,6 +5254,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     getPortalAuth,
     isAutoTest,
     setPortalSessionExpiredNotice,
+    clearSuperAdminVerificationHold,
   ]);
 
   const revokeUserSession = useCallback(
@@ -11101,6 +11316,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isAdminPortalUser,
       mustChangeStaffPassword,
       adminSignInMethod,
+      superAdminEmailVerificationPending: superAdminVerificationState.required,
+      superAdminVerificationEmail: superAdminVerificationState.email,
       staffBlockedReason,
       clearStaffBlockedReason,
       canAdmin,
@@ -11173,6 +11390,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       changeOrSetAccountPassword,
       requestAccountEmailChange,
       refreshAuthUserStatus,
+      resendSuperAdminVerificationEmail,
       signOutUser,
       revokeUserSession,
       revokeOtherUserSessions,
@@ -11264,6 +11482,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isAdminPortalUser,
       mustChangeStaffPassword,
       adminSignInMethod,
+      superAdminVerificationState.required,
+      superAdminVerificationState.email,
       staffBlockedReason,
       clearStaffBlockedReason,
       canAdmin,
@@ -11335,6 +11555,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       changeOrSetAccountPassword,
       requestAccountEmailChange,
       refreshAuthUserStatus,
+      resendSuperAdminVerificationEmail,
       signOutUser,
       revokeUserSession,
       revokeOtherUserSessions,

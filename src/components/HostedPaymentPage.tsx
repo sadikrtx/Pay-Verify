@@ -8,12 +8,14 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   FlaskConical,
   Landmark,
   Loader2,
   Lock,
   QrCode,
   RefreshCw,
+  Share2,
   Smartphone,
   X,
   XCircle,
@@ -26,10 +28,11 @@ import {
   selectSessionMethod,
   submitSessionVerification,
 } from '../lib/workerClient';
-import { formatCountdown, parseTimestampMs } from '../lib/money';
+import { formatBanglaDateTime, formatCountdown, parseTimestampMs } from '../lib/money';
 import {
   buildCompactThreeStepsBn,
-  buildMerchantReturnUrl,
+  buildFatalRetryFeedbackBn,
+  BUTTON_WAITING_LABEL_BN,
   CHECKOUT_METHOD_BRANDS,
   CLAIM_ACTIVE_POLL_INTERVAL_MS,
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
@@ -40,6 +43,8 @@ import {
   formatClaimFailureHeadlineBn,
   formatCopyableAmount,
   mapFailureReasonBn,
+  maskSenderPhone,
+  NO_RETURN_URL_GUIDANCE_BN,
   normalizeClaimWaitSeconds,
   normalizePaymentActionType,
   normalizeStoreBanglaQr,
@@ -51,12 +56,19 @@ import {
   resolveClaimPollOutcome,
   resolveDisplayOrderId,
   resolveEnabledPaymentCategories,
+  resolveHostedCheckoutEffectiveStep,
+  resolveMerchantReturnTarget,
+  resolvePrimaryOrderId,
   resolveSessionCheckoutOptions,
+  sanitizeBuyerFacingErrorBn,
   toBanglaDigits,
+  UNSAFE_RETURN_URL_MSG_BN,
   validateSenderPhone,
   validateTrxId,
   type CheckoutMethodOption,
+  type HostedCheckoutStep,
   type MerchantReturnStatus,
+  type MerchantReturnTarget,
 } from '../lib/checkoutFlow';
 import type {
   PaymentCategoryKey,
@@ -68,6 +80,11 @@ import type {
 } from '../types/payment';
 import { STORE_CLOSED_HOSTED_PAGE_MSG_BN } from '../lib/storeSuspension';
 import { copyTextToClipboard } from '../lib/clipboard';
+import {
+  buildPaymentSlipData,
+  canSharePaymentSlipFile,
+  downloadOrSharePaymentSlip,
+} from '../lib/paymentSlip';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { PaymentLogo } from './PaymentLogo';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
@@ -79,6 +96,7 @@ export interface PreviewCheckoutConfig {
   logoDataUrl?: string;
   websiteUrl?: string;
   orderId?: string;
+  displayOrderId?: string;
   payablePaisa?: number;
   sessionMinutes?: number;
   storeSuspended?: boolean;
@@ -103,16 +121,16 @@ interface HostedPaymentPageProps {
   ) => void;
 }
 
-type CheckoutStep =
-  | 'choose'
-  | 'method'
-  | 'verifying'
-  | 'not_found'
-  | 'network_error'
-  | 'paid'
-  | 'failed'
-  | 'expired'
-  | 'cancelled';
+type CheckoutStep = HostedCheckoutStep;
+
+type BusyButtonAction =
+  | null
+  | 'retry_error'
+  | 'return_shop'
+  | 'cancel_return'
+  | 'reverify'
+  | 'edit_trx'
+  | 'retry_network';
 
 const CATEGORY_TAB_ICONS: Record<PaymentCategoryKey, React.FC<{ className?: string }>> = {
   mobile_banking: Smartphone,
@@ -209,10 +227,48 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const claimSeqRef = useRef(0);
   const hasHydratedExistingClaimRef = useRef(false);
 
-  // Live clock & redirect countdown
+  // Live clock, button single-flight lock, retry feedback, & cancellable redirect countdown
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
+  const [autoRedirectCancelled, setAutoRedirectCancelled] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyButtonAction>(null);
+  const [fatalRetryCount, setFatalRetryCount] = useState(0);
+  const [fatalRetryFeedback, setFatalRetryFeedback] = useState<string | null>(null);
+  const [returnActionNotice, setReturnActionNotice] = useState<string | null>(null);
+  const [paidObservedAtMs, setPaidObservedAtMs] = useState<number | null>(
+    previewConfig?.initialStep === 'paid' ? () => Date.now() : null
+  );
+  const [slipAction, setSlipAction] = useState<null | 'download' | 'share'>(null);
+  const [slipError, setSlipError] = useState<string | null>(null);
+  const canShareSlip = useMemo(() => canSharePaymentSlipFile(), []);
+  const busyActionRef = useRef<BusyButtonAction>(null);
   const hasAutoRedirectedRef = useRef(false);
+  const failedBeforeExpiryRef = useRef(false);
+  const latestFatalErrorRef = useRef<string | null>(null);
+  const navRecoveryTimerRef = useRef<number | null>(null);
+
+  const setActionBusy = useCallback((action: BusyButtonAction) => {
+    busyActionRef.current = action;
+    setBusyAction(action);
+  }, []);
+
+  // Reset per-session transient button/redirect state when sessionId changes
+  useEffect(() => {
+    hasAutoRedirectedRef.current = false;
+    failedBeforeExpiryRef.current = false;
+    hasHydratedExistingClaimRef.current = false;
+    notifiedTerminalRef.current = null;
+    latestFatalErrorRef.current = null;
+    setAutoRedirectCancelled(false);
+    setRedirectCountdown(null);
+    setFatalRetryCount(0);
+    setFatalRetryFeedback(null);
+    setReturnActionNotice(null);
+    setPaidObservedAtMs(previewConfig?.initialStep === 'paid' ? Date.now() : null);
+    setSlipAction(null);
+    setSlipError(null);
+    setActionBusy(null);
+  }, [sessionId, previewConfig?.initialStep, setActionBusy]);
 
   // Tick every second for session timer & claim wait watchdog
   useEffect(() => {
@@ -223,6 +279,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (navRecoveryTimerRef.current) window.clearTimeout(navRecoveryTimerRef.current);
     };
   }, []);
 
@@ -245,39 +302,30 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     nowMs,
   ]);
 
-  // Notify optional parent funnel listener once on terminal status
-  useEffect(() => {
-    if (isPreview || !onTerminalStatus) return;
-    if (step === 'paid' || step === 'failed' || step === 'expired' || step === 'cancelled') {
-      if (notifiedTerminalRef.current !== step) {
-        notifiedTerminalRef.current = step;
-        onTerminalStatus(step, {
-          trxId: submittedTrxId,
-          failureReason,
-        });
-      }
-    }
-  }, [isPreview, onTerminalStatus, step, submittedTrxId, failureReason]);
-
   // Poll Worker for real sessions ONLY (never reads Firestore)
-  const pollStatus = useCallback(async () => {
-    if (isPreview) return;
+  const pollStatus = useCallback(async (): Promise<boolean> => {
+    if (isPreview) return true;
     const seqAtStart = claimSeqRef.current;
     try {
       const res = await fetchSessionStatus(workerBaseUrl, sessionId);
-      if (seqAtStart !== claimSeqRef.current) return;
+      if (seqAtStart !== claimSeqRef.current) return false;
 
       // Hard Rule: NEVER fall back to another merchant's name/logo/numbers or demo data.
       if (!res.storeName || !res.storeName.trim()) {
+        const missingMerchantMsg =
+          'এই পেমেন্ট সেশনের মার্চেন্ট তথ্য পাওয়া যায়নি। নিরাপত্তার স্বার্থে পেমেন্ট প্রক্রিয়া বন্ধ রাখা হয়েছে।';
         setSessionData(null);
         setLoading(false);
-        setFatalError(
-          'এই পেমেন্ট সেশনের মার্চেন্ট তথ্য পাওয়া যায়নি। নিরাপত্তার স্বার্থে পেমেন্ট প্রক্রিয়া বন্ধ রাখা হয়েছে।'
-        );
-        return;
+        latestFatalErrorRef.current = missingMerchantMsg;
+        setFatalError(missingMerchantMsg);
+        return false;
       }
       setSessionData(res);
+      latestFatalErrorRef.current = null;
       setFatalError(null);
+      setFatalRetryFeedback(null);
+      setFatalRetryCount(0);
+      setReturnActionNotice(null);
       setPollWarning(null);
       setLoading(false);
 
@@ -318,9 +366,14 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       if (outcome === 'paid') {
         const resolvedTrx = res.trxId || res.claimedTrxId;
         if (resolvedTrx) setSubmittedTrxId(resolvedTrx);
+        if (res.method) {
+          setSelectedMethod((prev) => prev ?? res.method);
+        }
+        setPaidObservedAtMs((prev) => res.paidAt ?? prev ?? Date.now());
         setClaimNetworkError(null);
         setStep('paid');
       } else if (outcome === 'expired') {
+        if (currentStep === 'failed') failedBeforeExpiryRef.current = true;
         setClaimNetworkError(null);
         setStep('expired');
       } else if (outcome === 'cancelled') {
@@ -335,19 +388,23 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       } else if (outcome === 'not_found') {
         setStep('not_found');
       }
+      return true;
     } catch (err) {
-      if (seqAtStart !== claimSeqRef.current) return;
-      const msg = err instanceof Error ? err.message : 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।';
+      if (seqAtStart !== claimSeqRef.current) return false;
+      const rawMsg = err instanceof Error ? err.message : '';
+      const safeMsg = sanitizeBuyerFacingErrorBn(rawMsg);
       if (!hasSessionDataRef.current) {
-        setFatalError(msg);
+        latestFatalErrorRef.current = safeMsg;
+        setFatalError(safeMsg);
       } else if (stepRef.current === 'verifying') {
         setClaimErrorSource('status');
-        setClaimNetworkError(msg);
+        setClaimNetworkError(safeMsg);
         setStep('network_error');
       } else {
-        setPollWarning(msg);
+        setPollWarning(safeMsg);
       }
       setLoading(false);
+      return false;
     }
   }, [isPreview, workerBaseUrl, sessionId]);
 
@@ -391,8 +448,19 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const logoUrl = previewConfig ? previewConfig.logoUrl || '' : sessionData?.logoUrl || '';
   const logoDataUrl = previewConfig ? previewConfig.logoDataUrl || '' : sessionData?.logoDataUrl || '';
 
-  // Display order ID strictly from status/preview — NEVER leak sessionId anywhere in the UI
+  // Primary human Order ID (prefers Worker displayOrderId e.g. SE-1001, falls back to merchant orderId; NEVER sessionId)
   const displayOrderId = useMemo(
+    () =>
+      resolvePrimaryOrderId({
+        displayOrderId: previewConfig ? previewConfig.displayOrderId : sessionData?.displayOrderId,
+        orderId: previewConfig ? previewConfig.orderId : sessionData?.orderId,
+        sessionId,
+      }),
+    [previewConfig, sessionData?.displayOrderId, sessionData?.orderId, sessionId]
+  );
+
+  // Merchant's original system orderId remains the return-URL system reference
+  const systemOrderId = useMemo(
     () =>
       resolveDisplayOrderId(
         previewConfig ? previewConfig.orderId : sessionData?.orderId,
@@ -471,51 +539,99 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const isExpiredByClock =
     expiresAtMs > 0 && remainingMs <= 0 && step !== 'paid' && step !== 'cancelled';
 
-  const effectiveStep: CheckoutStep =
-    step === 'paid'
-      ? 'paid'
-      : step === 'cancelled'
-        ? 'cancelled'
-        : isExpiredByClock && step !== 'failed'
-          ? 'expired'
-          : step;
+  const effectiveStep: CheckoutStep = resolveHostedCheckoutEffectiveStep({
+    step,
+    isExpiredByClock,
+  });
 
-  // Build return URLs safely (sessionId stays only in URL query params)
-  const successBaseUrl = isPreview ? null : sessionData?.successUrl || urlFallbacks.successUrl;
-  const failBaseUrl = isPreview ? null : sessionData?.failUrl || urlFallbacks.failUrl;
+  // Sync step cleanly to 'expired' whenever the clock runs out (including from 'failed' or 'verifying')
+  useEffect(() => {
+    if (isPreview) return;
+    if (effectiveStep === 'expired' && step !== 'expired') {
+      if (step === 'failed') {
+        failedBeforeExpiryRef.current = true;
+      }
+      setSubmitting(false);
+      if (busyActionRef.current && busyActionRef.current !== 'return_shop') {
+        setActionBusy(null);
+      }
+      setStep('expired');
+    }
+  }, [isPreview, effectiveStep, step, setActionBusy]);
 
-  const getReturnHref = useCallback(
-    (status: MerchantReturnStatus) => {
-      const base = status === 'paid' ? successBaseUrl : failBaseUrl || successBaseUrl;
-      return buildMerchantReturnUrl(base, {
+  // Notify optional parent funnel listener once on terminal status
+  useEffect(() => {
+    if (isPreview || !onTerminalStatus) return;
+    if (
+      effectiveStep === 'paid' ||
+      effectiveStep === 'failed' ||
+      effectiveStep === 'expired' ||
+      effectiveStep === 'cancelled'
+    ) {
+      if (notifiedTerminalRef.current !== effectiveStep) {
+        notifiedTerminalRef.current = effectiveStep;
+        onTerminalStatus(effectiveStep, {
+          trxId: submittedTrxId,
+          failureReason,
+        });
+      }
+    }
+  }, [isPreview, onTerminalStatus, effectiveStep, submittedTrxId, failureReason]);
+
+  // Validate & resolve merchant return targets safely (never workers.dev, API, or JSON endpoints)
+  const getReturnTarget = useCallback(
+    (status: MerchantReturnStatus): MerchantReturnTarget =>
+      resolveMerchantReturnTarget({
         status,
+        successUrl: isPreview ? null : sessionData?.successUrl,
+        failUrl: isPreview ? null : sessionData?.failUrl,
+        fallbackSuccessUrl: isPreview ? null : urlFallbacks.successUrl,
+        fallbackFailUrl: isPreview ? null : urlFallbacks.failUrl,
+        workerBaseUrl,
         sessionId,
-        orderId: displayOrderId || undefined,
+        orderId: systemOrderId || displayOrderId || undefined,
         trxId: status === 'paid' ? submittedTrxId || sessionData?.trxId : null,
-        method: activeOption?.method ?? selectedMethod ?? undefined,
+        method: sessionData?.method ?? activeOption?.method ?? selectedMethod ?? undefined,
         reason: status === 'failed' ? failureReason : null,
-      });
-    },
+      }),
     [
-      successBaseUrl,
-      failBaseUrl,
+      isPreview,
+      sessionData?.successUrl,
+      sessionData?.failUrl,
+      urlFallbacks.successUrl,
+      urlFallbacks.failUrl,
+      workerBaseUrl,
       sessionId,
+      systemOrderId,
       displayOrderId,
       submittedTrxId,
       sessionData?.trxId,
+      sessionData?.method,
       activeOption?.method,
       selectedMethod,
       failureReason,
     ]
   );
 
-  // Automatic redirect countdown when paid (2s), OR when expired while in failed state
+  const paidReturnTarget = useMemo(() => getReturnTarget('paid'), [getReturnTarget]);
+  const failedReturnTarget = useMemo(() => getReturnTarget('failed'), [getReturnTarget]);
+  const expiredReturnTarget = useMemo(() => getReturnTarget('expired'), [getReturnTarget]);
+  const cancelledReturnTarget = useMemo(() => getReturnTarget('cancelled'), [getReturnTarget]);
+
+  // Automatic redirect countdown ONLY for safe shop URLs:
+  // - Paid state: 5s countdown (PAID_REDIRECT_DELAY_SECONDS)
+  // - Expired after failed state: 5s countdown
+  // Cancellable by any buyer interaction with the slip, copy buttons, or page.
   const autoRedirectTarget = useMemo(() => {
-    if (isPreview) return null;
-    if (effectiveStep === 'paid') return getReturnHref('paid');
-    if (effectiveStep === 'failed' && isExpiredByClock) return getReturnHref('failed');
+    if (isPreview || autoRedirectCancelled) return null;
+    if (effectiveStep === 'paid') {
+      return paidReturnTarget.kind === 'safe' ? paidReturnTarget.href : null;
+    }
+    if (effectiveStep === 'expired' && failedBeforeExpiryRef.current) {
+      return expiredReturnTarget.kind === 'safe' ? expiredReturnTarget.href : null;
+    }
     return null;
-  }, [isPreview, effectiveStep, isExpiredByClock, getReturnHref]);
+  }, [isPreview, autoRedirectCancelled, effectiveStep, paidReturnTarget, expiredReturnTarget]);
 
   useEffect(() => {
     if (!autoRedirectTarget) {
@@ -539,7 +655,21 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
         return prev - 1;
       });
     }, 1000);
-    return () => window.clearInterval(interval);
+
+    const cancelOnInteraction = () => {
+      window.clearInterval(interval);
+      setAutoRedirectCancelled(true);
+      setRedirectCountdown(null);
+    };
+
+    window.addEventListener('pointerdown', cancelOnInteraction, { capture: true, once: true });
+    window.addEventListener('keydown', cancelOnInteraction, { capture: true, once: true });
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('pointerdown', cancelOnInteraction, { capture: true });
+      window.removeEventListener('keydown', cancelOnInteraction, { capture: true });
+    };
   }, [autoRedirectTarget, effectiveStep]);
 
   const triggerCopyWithToast = async (fieldKey: string, value: string, toastMessageBn: string) => {
@@ -553,6 +683,70 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       setCopyToast(null);
     }, 2200);
   };
+
+  const handleSafeReturn = useCallback(
+    (status: MerchantReturnStatus) => {
+      if (busyActionRef.current) return;
+      setAutoRedirectCancelled(true);
+      setRedirectCountdown(null);
+      setReturnActionNotice(null);
+
+      if (isPreview) {
+        if (previewConfig?.onClosePreview) {
+          previewConfig.onClosePreview();
+        }
+        return;
+      }
+
+      const target = getReturnTarget(status);
+      if (target.kind === 'unsafe') {
+        setReturnActionNotice(target.messageBn);
+        return;
+      }
+      if (target.kind === 'none') {
+        setReturnActionNotice(NO_RETURN_URL_GUIDANCE_BN);
+        return;
+      }
+
+      setActionBusy('return_shop');
+      hasAutoRedirectedRef.current = true;
+      window.location.assign(target.href);
+
+      if (navRecoveryTimerRef.current) window.clearTimeout(navRecoveryTimerRef.current);
+      navRecoveryTimerRef.current = window.setTimeout(() => {
+        hasAutoRedirectedRef.current = false;
+        setActionBusy(null);
+        setReturnActionNotice(UNSAFE_RETURN_URL_MSG_BN);
+      }, 4500);
+    },
+    [getReturnTarget, isPreview, previewConfig, setActionBusy]
+  );
+
+  const handleRetryFatalLoad = useCallback(async () => {
+    if (busyActionRef.current) return;
+    setActionBusy('retry_error');
+    setFatalRetryFeedback(null);
+    setReturnActionNotice(null);
+    const startedAt = Date.now();
+    try {
+      const ok = await pollStatus();
+      const elapsed = Date.now() - startedAt;
+      if (!ok && elapsed < 280) {
+        await new Promise((resolve) => window.setTimeout(resolve, 280 - elapsed));
+      }
+      if (!ok) {
+        const nextAttempt = fatalRetryCount + 1;
+        setFatalRetryCount(nextAttempt);
+        const latestErr =
+          latestFatalErrorRef.current ||
+          fatalError ||
+          'এই পেমেন্ট লিঙ্কটির মার্চেন্ট তথ্য পাওয়া যায়নি।';
+        setFatalRetryFeedback(buildFatalRetryFeedbackBn(latestErr, nextAttempt));
+      }
+    } finally {
+      setActionBusy(null);
+    }
+  }, [fatalError, fatalRetryCount, pollStatus, setActionBusy]);
 
   const handleSelectMethod = (method: WalletMethod) => {
     setSelectedMethod(method);
@@ -572,6 +766,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   };
 
   const handleCancelReturn = async () => {
+    if (busyActionRef.current) return;
     if (isPreview) {
       if (previewConfig?.onClosePreview) {
         previewConfig.onClosePreview();
@@ -580,15 +775,29 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       }
       return;
     }
-    if (workerBaseUrl) {
-      await cancelSessionPublic(workerBaseUrl, sessionId);
+    setActionBusy('cancel_return');
+    setReturnActionNotice(null);
+    try {
+      if (workerBaseUrl) {
+        await cancelSessionPublic(workerBaseUrl, sessionId);
+      }
+    } catch {
+      // Proceed cleanly to safe return or cancelled screen
     }
-    const href = getReturnHref('cancelled');
-    if (href) {
-      window.location.assign(href);
-    } else {
-      setStep('cancelled');
+    const target = getReturnTarget('cancelled');
+    if (target.kind === 'safe') {
+      hasAutoRedirectedRef.current = true;
+      window.location.assign(target.href);
+      if (navRecoveryTimerRef.current) window.clearTimeout(navRecoveryTimerRef.current);
+      navRecoveryTimerRef.current = window.setTimeout(() => {
+        hasAutoRedirectedRef.current = false;
+        setActionBusy(null);
+        setStep('cancelled');
+      }, 4500);
+      return;
     }
+    setActionBusy(null);
+    setStep('cancelled');
   };
 
   const runClaimSubmission = async (
@@ -621,7 +830,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
       if (result.networkError) {
         setClaimErrorSource('claim');
-        setClaimNetworkError(result.networkError);
+        setClaimNetworkError(sanitizeBuyerFacingErrorBn(result.networkError));
         setStep('network_error');
         return;
       }
@@ -629,6 +838,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       if (result.supported) {
         if (result.status === 'paid') {
           if (result.trxId) setSubmittedTrxId(result.trxId);
+          setPaidObservedAtMs((prev) => prev ?? Date.now());
           setStep('paid');
           return;
         }
@@ -645,7 +855,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
         }
       }
 
-      void pollStatus();
+      await pollStatus();
     } finally {
       setSubmitting(false);
     }
@@ -653,7 +863,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   const handleSubmitVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeOption) return;
+    if (!activeOption || submitting || busyActionRef.current) return;
 
     const trxCheck = validateTrxId(trxIdInput);
     const hasSenderTyped = senderInput.trim().length > 0;
@@ -669,9 +879,15 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   };
 
   const handleEditTrxId = () => {
+    if (busyActionRef.current) return;
+    if (isExpiredByClock) {
+      setStep('expired');
+      return;
+    }
     claimSeqRef.current += 1;
     setFailureReason(null);
     setClaimNetworkError(null);
+    setReturnActionNotice(null);
     setTrxError(null);
     setSenderError(null);
     if (submittedTrxId && !trxIdInput.trim()) {
@@ -683,28 +899,165 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     setStep(selectedMethod || enabledOptions[0] ? 'method' : 'choose');
   };
 
-  const handleResumePolling = () => {
+  const handleResumePolling = async () => {
+    if (busyActionRef.current) return;
+    if (isExpiredByClock) {
+      setStep('expired');
+      return;
+    }
+    setActionBusy('reverify');
     claimSeqRef.current += 1;
     setFailureReason(null);
     setClaimNetworkError(null);
+    setReturnActionNotice(null);
     setClaimWaitAnchorMs(Date.now());
     setStep('verifying');
-    void pollStatus();
+    try {
+      await pollStatus();
+    } finally {
+      setActionBusy(null);
+    }
   };
 
-  const handleRetryAfterNetworkError = () => {
-    if (claimErrorSource === 'claim' && activeOption && submittedTrxId) {
-      const senderCheck = senderInput.trim()
-        ? validateSenderPhone(senderInput)
-        : { valid: true, normalized: '' };
-      void runClaimSubmission(
-        activeOption.method,
-        submittedTrxId,
-        senderCheck.valid ? senderCheck.normalized : ''
-      );
+  const handleRetryAfterNetworkError = async () => {
+    if (busyActionRef.current) return;
+    if (isExpiredByClock) {
+      setStep('expired');
       return;
     }
-    handleResumePolling();
+    setActionBusy('retry_network');
+    setReturnActionNotice(null);
+    const startedAt = Date.now();
+    try {
+      if (claimErrorSource === 'claim' && activeOption && submittedTrxId) {
+        const senderCheck = senderInput.trim()
+          ? validateSenderPhone(senderInput)
+          : { valid: true, normalized: '' };
+        await runClaimSubmission(
+          activeOption.method,
+          submittedTrxId,
+          senderCheck.valid ? senderCheck.normalized : ''
+        );
+      } else {
+        claimSeqRef.current += 1;
+        setFailureReason(null);
+        setClaimNetworkError(null);
+        setClaimWaitAnchorMs(Date.now());
+        setStep('verifying');
+        await pollStatus();
+      }
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 220) {
+        await new Promise((resolve) => window.setTimeout(resolve, 220 - elapsed));
+      }
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  // Helper to render safe return button, unsafe-URL Bangla notice, or "নতুন করে পেমেন্ট শুরু করুন" guidance
+  const renderReturnExit = (opts: {
+    status: MerchantReturnStatus;
+    target: MerchantReturnTarget;
+    label: string;
+    variant: 'primary' | 'secondary';
+    testId?: string;
+    showTrailingArrow?: boolean;
+    hideNoneGuidance?: boolean;
+  }) => {
+    const isReturning = busyAction === 'return_shop';
+    const baseBtnClass =
+      opts.variant === 'primary'
+        ? 'w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] disabled:opacity-60 disabled:cursor-not-allowed transition-colors'
+        : 'w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
+
+    if (opts.target.kind === 'safe') {
+      return (
+        <div className="space-y-2.5 w-full">
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => handleSafeReturn(opts.status)}
+            data-testid={opts.testId || 'checkout-return-shop-btn'}
+            className={baseBtnClass}
+          >
+            {isReturning ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{BUTTON_WAITING_LABEL_BN}</span>
+              </>
+            ) : (
+              <>
+                <span>{opts.label}</span>
+                {opts.showTrailingArrow && <ArrowRight className="w-4 h-4 shrink-0" />}
+              </>
+            )}
+          </button>
+          {returnActionNotice && (
+            <p
+              role="status"
+              data-testid="checkout-return-action-notice"
+              className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 leading-relaxed text-center"
+            >
+              {returnActionNotice}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    if (opts.target.kind === 'unsafe') {
+      return (
+        <div
+          role="status"
+          data-testid="checkout-unsafe-return-notice"
+          className="w-full rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-4 py-3.5 text-center space-y-1"
+        >
+          <p className="text-xs sm:text-sm font-semibold text-amber-900 dark:text-amber-200 leading-relaxed">
+            {opts.target.messageBn}
+          </p>
+          {storeName && (
+            <p className="text-xs text-amber-800/90 dark:text-amber-300/90 font-medium">
+              দোকান: {storeName}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    if (isPreview && previewConfig?.onClosePreview) {
+      return (
+        <button
+          type="button"
+          onClick={previewConfig.onClosePreview}
+          data-testid={opts.testId || 'checkout-preview-return-btn'}
+          className={baseBtnClass}
+        >
+          {opts.label}
+        </button>
+      );
+    }
+
+    if (opts.hideNoneGuidance) {
+      return null;
+    }
+
+    return (
+      <div
+        role="status"
+        data-testid="checkout-no-return-guidance"
+        className="w-full rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-4 py-3.5 text-center space-y-1"
+      >
+        <p className="text-sm font-bold text-[#102422] dark:text-[#EEF6F5]">
+          নতুন করে পেমেন্ট শুরু করুন
+        </p>
+        <p className="text-xs sm:text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
+          {storeName
+            ? `অনুগ্রহ করে ${storeName}-এর ওয়েবসাইটে ফিরে আবার চেষ্টা করুন।`
+            : 'অনুগ্রহ করে দোকানের ওয়েবসাইটে ফিরে আবার চেষ্টা করুন।'}
+        </p>
+      </div>
+    );
   };
 
   // ─── Loading State ───────────────────────────────────────────────────────
@@ -729,27 +1082,31 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   }
 
   // ─── Inactive or Suspended Store Notice ──────────────────────────────────
+  // Paid sessions ALWAYS survive refresh and show their success receipt + slip
+  const isAlreadyPaidSession =
+    !isPreview && (sessionData?.status === 'paid' || step === 'paid');
   const hasOpenActiveSession =
     !isPreview &&
     Boolean(sessionData) &&
     sessionData?.status === 'waiting' &&
     expiresAtMs > nowMs;
   const isHostedStoreClosed =
-    Boolean(previewConfig?.storeSuspended || previewConfig?.storeInactive) ||
-    (!hasOpenActiveSession &&
-      (Boolean(
-        sessionData?.storeSuspended ||
-          sessionData?.storeInactive ||
-          sessionData?.storeStatus === 'inactive' ||
-          sessionData?.storeStatus === 'suspended'
-      ) ||
-        Boolean(
-          fatalError &&
-            (fatalError.includes('স্থগিত') ||
-              fatalError.includes('বন্ধ') ||
-              fatalError.includes('নিষ্ক্রিয়') ||
-              fatalError.includes('store_inactive'))
-        )));
+    !isAlreadyPaidSession &&
+    (Boolean(previewConfig?.storeSuspended || previewConfig?.storeInactive) ||
+      (!hasOpenActiveSession &&
+        (Boolean(
+          sessionData?.storeSuspended ||
+            sessionData?.storeInactive ||
+            sessionData?.storeStatus === 'inactive' ||
+            sessionData?.storeStatus === 'suspended'
+        ) ||
+          Boolean(
+            fatalError &&
+              (fatalError.includes('স্থগিত') ||
+                fatalError.includes('বন্ধ') ||
+                fatalError.includes('নিষ্ক্রিয়') ||
+                fatalError.includes('store_inactive'))
+          ))));
 
   if (isHostedStoreClosed) {
     return (
@@ -776,29 +1133,27 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           >
             {STORE_CLOSED_HOSTED_PAGE_MSG_BN}
           </h1>
-          {(previewConfig?.onClosePreview || urlFallbacks.failUrl) && (
-            <div className="pt-2 flex flex-col sm:flex-row gap-2.5 justify-center">
-              {previewConfig?.onClosePreview && (
-                <button
-                  type="button"
-                  onClick={previewConfig.onClosePreview}
-                  data-testid="hosted-store-closed-close-preview-btn"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4E0DE] dark:border-[#244540] bg-white dark:bg-[#132A27] text-sm font-semibold hover:bg-slate-50 dark:hover:bg-[#1A3632] transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                  প্রিভিউ বন্ধ করুন
-                </button>
-              )}
-              {urlFallbacks.failUrl && (
-                <a
-                  href={getReturnHref('failed') || urlFallbacks.failUrl}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4E0DE] dark:border-[#244540] bg-white dark:bg-[#132A27] text-sm font-semibold hover:bg-slate-50 dark:hover:bg-[#1A3632] transition-colors"
-                >
-                  দোকানে ফিরুন
-                </a>
-              )}
-            </div>
-          )}
+          <div className="pt-2 flex flex-col gap-2.5">
+            {previewConfig?.onClosePreview && (
+              <button
+                type="button"
+                onClick={previewConfig.onClosePreview}
+                data-testid="hosted-store-closed-close-preview-btn"
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl border border-[#D4E0DE] dark:border-[#244540] bg-white dark:bg-[#132A27] text-sm font-semibold hover:bg-slate-50 dark:hover:bg-[#1A3632] transition-colors"
+              >
+                <X className="w-4 h-4" />
+                প্রিভিউ বন্ধ করুন
+              </button>
+            )}
+            {!isPreview &&
+              renderReturnExit({
+                status: 'failed',
+                target: failedReturnTarget,
+                label: 'দোকানে ফিরুন',
+                variant: 'secondary',
+                testId: 'hosted-store-closed-return-btn',
+              })}
+          </div>
         </div>
         <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] dark:text-[#8CA8A4]">
           <Lock className="w-3.5 h-3.5 shrink-0" />
@@ -810,6 +1165,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   // ─── Neutral Error Page ──────────────────────────────────────────────────
   if (fatalError || (!isPreview && (!sessionData || !storeName))) {
+    const isRetryingFatal = busyAction === 'retry_error';
+    const displayFatalError = sanitizeBuyerFacingErrorBn(
+      fatalError,
+      'এই পেমেন্ট লিঙ্কটির মার্চেন্ট তথ্য পাওয়া যায়নি। অনুগ্রহ করে দোকানের ওয়েবসাইট থেকে নতুন করে পেমেন্ট শুরু করুন।'
+    );
+
     return (
       <div
         className="min-h-screen bg-[#F2F6F5] dark:bg-[#071413] text-[#102422] dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4"
@@ -821,28 +1182,50 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           </div>
           <div className="space-y-2">
             <h1 className="text-lg font-bold">পেমেন্ট সেশন খোলা যায়নি</h1>
-            <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
-              {fatalError ||
-                'এই পেমেন্ট লিঙ্কটির মার্চেন্ট তথ্য পাওয়া যায়নি। অনুগ্রহ করে দোকানের ওয়েবসাইট থেকে নতুন করে পেমেন্ট শুরু করুন।'}
+            <p
+              className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed"
+              data-testid="checkout-fatal-error-message"
+            >
+              {displayFatalError}
             </p>
+            {fatalRetryFeedback && (
+              <p
+                role="status"
+                aria-live="polite"
+                data-testid="checkout-fatal-retry-feedback"
+                className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200 leading-relaxed"
+              >
+                {fatalRetryFeedback}
+              </p>
+            )}
           </div>
-          <div className="pt-1 flex flex-col sm:flex-row gap-2.5 justify-center">
+          <div className="pt-1 flex flex-col gap-2.5">
             <button
               type="button"
-              onClick={() => void pollStatus()}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#0B5E58] transition-colors"
+              disabled={busyAction !== null}
+              onClick={() => void handleRetryFatalLoad()}
+              data-testid="checkout-fatal-retry-btn"
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
             >
-              <RefreshCw className="w-4 h-4" />
-              আবার চেষ্টা করুন
+              {isRetryingFatal ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{BUTTON_WAITING_LABEL_BN}</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="w-4 h-4 shrink-0" />
+                  <span>আবার চেষ্টা করুন</span>
+                </>
+              )}
             </button>
-            {urlFallbacks.failUrl && (
-              <a
-                href={getReturnHref('failed') || urlFallbacks.failUrl}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4E0DE] dark:border-[#244540] bg-white dark:bg-[#132A27] text-sm font-semibold hover:bg-slate-50 dark:hover:bg-[#1A3632] transition-colors"
-              >
-                দোকানে ফিরুন
-              </a>
-            )}
+            {renderReturnExit({
+              status: 'failed',
+              target: failedReturnTarget,
+              label: 'দোকানে ফিরুন',
+              variant: 'secondary',
+              testId: 'checkout-fatal-return-btn',
+            })}
           </div>
         </div>
         <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] dark:text-[#8CA8A4]">
@@ -1047,16 +1430,41 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
             </div>
           </header>
 
-          {/* 2. ORDER LINE — Small under header ONLY when orderId exists (NEVER sessionId) */}
+          {/* 2. ORDER LINE — Small under header from the start, copyable (NEVER sessionId) */}
           {displayOrderId && (
             <div
-              className="px-1.5 text-xs font-medium text-[#556B68] dark:text-[#9BB4B0] flex items-center gap-1.5 truncate"
+              className="px-1.5 text-xs font-medium text-[#556B68] dark:text-[#9BB4B0] flex items-center justify-between gap-2"
               data-testid="checkout-order-id"
             >
-              <span>অর্ডার:</span>
-              <span className="font-mono font-semibold text-[#102422] dark:text-[#DCEAE8] truncate">
-                {displayOrderId}
-              </span>
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <span>অর্ডার:</span>
+                <span className="font-mono font-bold text-[#102422] dark:text-[#DCEAE8] truncate">
+                  {displayOrderId}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoRedirectCancelled(true);
+                  setRedirectCountdown(null);
+                  void triggerCopyWithToast('header-order-id', displayOrderId, 'Order ID কপি হয়েছে');
+                }}
+                data-testid="checkout-header-copy-order-btn"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:bg-teal-50 dark:hover:bg-[#132E2B] transition-colors shrink-0"
+                aria-label="Order ID কপি করুন"
+              >
+                {copiedField === 'header-order-id' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>কপি হয়েছে</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>কপি</span>
+                  </>
+                )}
+              </button>
             </div>
           )}
 
@@ -1597,10 +2005,18 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleCancelReturn()}
+                  disabled={busyAction !== null}
                   data-testid="checkout-cancel-link"
-                  className="inline-flex items-center justify-center min-h-[44px] px-4 py-2 text-xs sm:text-sm font-semibold text-[#556B68] dark:text-[#9BB4B0] hover:text-[#102422] dark:hover:text-white transition-colors"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2 text-xs sm:text-sm font-semibold text-[#556B68] dark:text-[#9BB4B0] hover:text-[#102422] dark:hover:text-white disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  বাতিল করে দোকানে ফিরুন
+                  {busyAction === 'cancel_return' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{BUTTON_WAITING_LABEL_BN}</span>
+                    </>
+                  ) : (
+                    <span>বাতিল করে দোকানে ফিরুন</span>
+                  )}
                 </button>
               </div>
             </div>
@@ -1713,21 +2129,32 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
-                  onClick={handleResumePolling}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleResumePolling()}
                   data-testid="checkout-reverify-btn"
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  <RefreshCw className="w-4 h-4" />
-                  আবার যাচাই করুন
+                  {busyAction === 'reverify' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{BUTTON_WAITING_LABEL_BN}</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4 shrink-0" />
+                      <span>আবার যাচাই করুন</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
+                  disabled={busyAction !== null}
                   onClick={handleEditTrxId}
                   data-testid="checkout-edit-trx-btn"
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  <ArrowLeft className="w-4 h-4" />
-                  TrxID বদলান
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>TrxID বদলান</span>
                 </button>
               </div>
             </section>
@@ -1746,115 +2173,361 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               <div className="space-y-2">
                 <h2 className="text-lg font-bold">যাচাই সম্পন্ন করা যায়নি</h2>
                 <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
-                  {claimNetworkError || 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'}
+                  {sanitizeBuyerFacingErrorBn(
+                    claimNetworkError,
+                    'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+                  )}
                 </p>
               </div>
 
               <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
-                  onClick={handleRetryAfterNetworkError}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleRetryAfterNetworkError()}
                   data-testid="checkout-network-retry-btn"
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  <RefreshCw className="w-4 h-4" />
-                  আবার চেষ্টা করুন
+                  {busyAction === 'retry_network' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{BUTTON_WAITING_LABEL_BN}</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4 shrink-0" />
+                      <span>আবার চেষ্টা করুন</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
+                  disabled={busyAction !== null}
                   onClick={handleEditTrxId}
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  <ArrowLeft className="w-4 h-4" />
-                  TrxID বদলান
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>TrxID বদলান</span>
                 </button>
+                {renderReturnExit({
+                  status: 'failed',
+                  target: failedReturnTarget,
+                  label: 'দোকানে ফিরুন',
+                  variant: 'secondary',
+                  testId: 'checkout-network-return-btn',
+                })}
               </div>
             </section>
           )}
 
-          {/* ─── PAID SUCCESS STATE (2s redirect to successUrl) ─── */}
-          {effectiveStep === 'paid' && (
-            <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
-              data-testid="checkout-step-paid"
-            >
-              <div className="w-16 h-16 mx-auto rounded-full bg-[#0F766E] text-white flex items-center justify-center shadow-sm">
-                <CheckCircle2 className="w-9 h-9" />
-              </div>
+          {/* ─── PAID SUCCESS STATE (5s progress countdown + downloadable PNG slip) ─── */}
+          {effectiveStep === 'paid' && (() => {
+            const paidMethodKey =
+              sessionData?.method ?? activeOption?.method ?? selectedMethod ?? null;
+            const paidBrand = paidMethodKey ? CHECKOUT_METHOD_BRANDS[paidMethodKey] : null;
+            const paidTimestampMs = sessionData?.paidAt ?? paidObservedAtMs;
+            const paidTimeLabelBn = paidTimestampMs ? formatBanglaDateTime(paidTimestampMs) : null;
+            const rawPaidSender =
+              sessionData?.sender ||
+              senderInput.trim() ||
+              (isPreview && previewConfig?.initialStep === 'paid' ? '01712345678' : '');
+            const maskedPaidSender = maskSenderPhone(rawPaidSender);
+            const countdownProgressPct =
+              redirectCountdown !== null && PAID_REDIRECT_DELAY_SECONDS > 0
+                ? Math.max(
+                    0,
+                    Math.min(100, Math.round((redirectCountdown / PAID_REDIRECT_DELAY_SECONDS) * 100))
+                  )
+                : 0;
 
-              <div className="space-y-1.5">
-                {isTestSession && (
-                  <div className="flex justify-center pb-1">
-                    <span
-                      className="inline-flex items-center px-3 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 text-xs font-extrabold tracking-wide"
-                      data-testid="checkout-paid-test-badge"
-                    >
-                      {sessionData?.testResult === 'verified_simulated' || sessionData?.simulated
-                        ? 'TEST · সিমুলেশনে যাচাই হয়েছে'
-                        : 'TEST · টেস্ট যাচাই'}
-                    </span>
+            const handleSlipAction = async (mode: 'download' | 'share') => {
+              if (slipAction !== null) return;
+              // Pause auto-redirect immediately so downloading/sharing the slip is never interrupted
+              setAutoRedirectCancelled(true);
+              setRedirectCountdown(null);
+              setSlipError(null);
+              setSlipAction(mode);
+              try {
+                const slipData = buildPaymentSlipData({
+                  storeName,
+                  displayOrderId: previewConfig
+                    ? previewConfig.displayOrderId
+                    : sessionData?.displayOrderId,
+                  orderId: previewConfig ? previewConfig.orderId : sessionData?.orderId,
+                  sessionId,
+                  payablePaisa,
+                  method: paidMethodKey,
+                  trxId: displayPaidTrxId,
+                  sender: rawPaidSender || null,
+                  paidAtMs: paidTimestampMs,
+                  isTest: isTestSession,
+                });
+                const res = await downloadOrSharePaymentSlip(slipData, mode);
+                if (res.outcome === 'shared') {
+                  setCopyToast('পেমেন্ট স্লিপ শেয়ার হয়েছে');
+                } else if (res.outcome === 'downloaded') {
+                  setCopyToast('পেমেন্ট স্লিপ ডাউনলোড হয়েছে');
+                }
+                if (res.outcome !== 'cancelled') {
+                  if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = window.setTimeout(() => setCopyToast(null), 2400);
+                }
+              } catch {
+                setSlipError('পেমেন্ট স্লিপ তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+              } finally {
+                setSlipAction(null);
+              }
+            };
+
+            return (
+              <section
+                className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
+                data-testid="checkout-step-paid"
+              >
+                {/* Animated Check Icon */}
+                <div className="relative w-18 h-18 mx-auto flex items-center justify-center">
+                  <span
+                    className="absolute inset-0 rounded-full bg-[#0F766E]/15 dark:bg-[#2DD4BF]/15 animate-ping"
+                    style={{ animationDuration: '2.2s', animationIterationCount: 2 }}
+                    aria-hidden="true"
+                  />
+                  <div className="relative w-16 h-16 rounded-full bg-[#0F766E] text-white flex items-center justify-center shadow-sm">
+                    <CheckCircle2 className="w-9 h-9" />
                   </div>
-                )}
-                <h2 className="text-xl font-bold">পেমেন্ট সফল</h2>
-                <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0]">
-                  {isTestSession
-                    ? `${storeName}-এর টেস্ট যাচাই সম্পন্ন হয়েছে।`
-                    : `${storeName}-এ আপনার পেমেন্ট নিশ্চিত হয়েছে।`}
-                </p>
-              </div>
-
-              <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-4 space-y-2 text-sm">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">পরিশোধিত পরিমাণ</span>
-                  <span className="font-bold tabular-nums">{formattedAmount}</span>
                 </div>
-                {activeBrand && activeOption && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">মাধ্যম</span>
-                    <span className="inline-flex items-center gap-2 font-bold">
-                      <PaymentLogo method={activeOption.method} size="sm" />
-                      <span>{activeBrand.nameBn}</span>
-                    </span>
-                  </div>
-                )}
-                {displayPaidTrxId && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">Transaction ID</span>
-                    <span className="font-mono font-bold text-[#0F766E] dark:text-[#2DD4BF]">
-                      {displayPaidTrxId}
-                    </span>
-                  </div>
-                )}
-              </div>
 
-              <div className="space-y-3 pt-1">
-                {redirectCountdown !== null && autoRedirectTarget && (
-                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
-                    {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
+                <div className="space-y-1.5">
+                  {isTestSession && (
+                    <div className="flex justify-center pb-1">
+                      <span
+                        className="inline-flex items-center px-3 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 text-xs font-extrabold tracking-wide"
+                        data-testid="checkout-paid-test-badge"
+                      >
+                        {sessionData?.testResult === 'verified_simulated' || sessionData?.simulated
+                          ? 'TEST · সিমুলেশনে যাচাই হয়েছে'
+                          : 'TEST · টেস্ট যাচাই'}
+                      </span>
+                    </div>
+                  )}
+                  <h2 className="text-xl font-bold" data-testid="checkout-paid-heading">
+                    পেমেন্ট সফল হয়েছে
+                  </h2>
+                  <p className="text-sm font-semibold text-[#3C5450] dark:text-[#A8C4C0]">
+                    {storeName}
                   </p>
-                )}
+                </div>
 
-                {getReturnHref('paid') ? (
-                  <a
-                    href={getReturnHref('paid')!}
-                    data-testid="checkout-return-now-btn"
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
-                  >
-                    <span>এখনই ফিরে যান</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </a>
-                ) : isPreview && previewConfig?.onClosePreview ? (
+                {/* Payment Details Card */}
+                <div
+                  className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-4 divide-y divide-[#E4EDEB] dark:divide-[#1B3834] text-sm text-left"
+                  data-testid="checkout-paid-details-card"
+                >
+                  {displayOrderId && (
+                    <div className="pb-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          Order ID
+                        </div>
+                        <div
+                          className="font-mono text-base font-extrabold text-[#102422] dark:text-white tracking-tight truncate"
+                          data-testid="checkout-paid-order-id"
+                        >
+                          {displayOrderId}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoRedirectCancelled(true);
+                          setRedirectCountdown(null);
+                          void triggerCopyWithToast('paid-order-id', displayOrderId, 'Order ID কপি হয়েছে');
+                        }}
+                        data-testid="checkout-copy-order-id-btn"
+                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0E211F] border border-[#CBDAD7] dark:border-[#244743] text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:bg-teal-50 dark:hover:bg-[#16332F] transition-colors shrink-0"
+                      >
+                        {copiedField === 'paid-order-id' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span>কপি হয়েছে</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 shrink-0" />
+                            <span>কপি</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">পরিশোধিত পরিমাণ</span>
+                    <span className="font-extrabold text-[#0F766E] dark:text-[#2DD4BF] tabular-nums">
+                      {formattedAmount}
+                    </span>
+                  </div>
+
+                  {paidBrand && paidMethodKey && (
+                    <div className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">মাধ্যম</span>
+                      <span className="inline-flex items-center gap-2 font-bold">
+                        <PaymentLogo method={paidMethodKey} size="sm" />
+                        <span>{paidBrand.nameBn}</span>
+                      </span>
+                    </div>
+                  )}
+
+                  {displayPaidTrxId && (
+                    <div className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs shrink-0">
+                        Transaction ID
+                      </span>
+                      <div className="inline-flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-mono font-bold text-[#102422] dark:text-white truncate"
+                          data-testid="checkout-paid-trx-id"
+                        >
+                          {displayPaidTrxId}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAutoRedirectCancelled(true);
+                            setRedirectCountdown(null);
+                            void triggerCopyWithToast(
+                              'paid-trx-id',
+                              displayPaidTrxId,
+                              'Transaction ID কপি হয়েছে'
+                            );
+                          }}
+                          data-testid="checkout-copy-trx-id-btn"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-[#0E211F] border border-[#CBDAD7] dark:border-[#244743] text-[11px] font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:bg-teal-50 dark:hover:bg-[#16332F] transition-colors shrink-0"
+                          aria-label="Transaction ID কপি করুন"
+                        >
+                          {copiedField === 'paid-trx-id' ? (
+                            <>
+                              <Check className="w-3 h-3 shrink-0" />
+                              <span>কপি হয়েছে</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 shrink-0" />
+                              <span>কপি</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {paidTimeLabelBn && (
+                    <div className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">পেমেন্টের সময়</span>
+                      <span
+                        className="text-xs font-semibold text-[#102422] dark:text-[#EEF6F5] tabular-nums text-right"
+                        data-testid="checkout-paid-time"
+                      >
+                        {paidTimeLabelBn}
+                      </span>
+                    </div>
+                  )}
+
+                  {maskedPaidSender && (
+                    <div className="pt-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">প্রেরক নম্বর</span>
+                      <span
+                        className="font-mono text-xs font-bold text-[#102422] dark:text-[#EEF6F5]"
+                        data-testid="checkout-paid-sender"
+                      >
+                        {maskedPaidSender}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Payment Slip Download & Share Actions */}
+                <div className="space-y-2.5">
                   <button
                     type="button"
-                    onClick={previewConfig.onClosePreview}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58]"
+                    disabled={slipAction !== null}
+                    onClick={() => void handleSlipAction('download')}
+                    data-testid="checkout-download-slip-btn"
+                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl border border-[#0F766E]/30 dark:border-[#2DD4BF]/30 bg-teal-50/70 dark:bg-[#122D2A] text-[#0F766E] dark:text-[#2DD4BF] text-sm font-bold hover:bg-teal-100/70 dark:hover:bg-[#173935] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                   >
-                    এখনই ফিরে যান
+                    {slipAction === 'download' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        <span>{BUTTON_WAITING_LABEL_BN}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>পেমেন্ট স্লিপ ডাউনলোড করুন</span>
+                      </>
+                    )}
                   </button>
-                ) : null}
-              </div>
-            </section>
-          )}
+
+                  {canShareSlip && (
+                    <button
+                      type="button"
+                      disabled={slipAction !== null}
+                      onClick={() => void handleSlipAction('share')}
+                      data-testid="checkout-share-slip-btn"
+                      className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-[#102422] dark:text-[#EEF6F5] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                    >
+                      {slipAction === 'share' ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          <span>{BUTTON_WAITING_LABEL_BN}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Share2 className="w-4 h-4 shrink-0" />
+                          <span>স্লিপ শেয়ার করুন</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {slipError && (
+                    <p
+                      role="alert"
+                      className="text-xs font-medium text-rose-700 dark:text-rose-400"
+                    >
+                      {slipError}
+                    </p>
+                  )}
+                </div>
+
+                {/* 5-Second Auto-Redirect Countdown + Progress Bar + Immediate Return */}
+                <div className="space-y-3 pt-1">
+                  {redirectCountdown !== null && autoRedirectTarget && (
+                    <div className="space-y-1.5" data-testid="checkout-paid-redirect-countdown">
+                      <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                        {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
+                      </p>
+                      <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] dark:bg-[#16312E] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
+                          style={{ width: `${countdownProgressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {renderReturnExit({
+                    status: 'paid',
+                    target: paidReturnTarget,
+                    label: 'এখনই দোকানে ফিরুন',
+                    variant: 'primary',
+                    testId: 'checkout-return-now-btn',
+                    showTrailingArrow: true,
+                    hideNoneGuidance: true,
+                  })}
+                </div>
+              </section>
+            );
+          })()}
 
           {/* ─── FAILED STATE (amount_mismatch / trxid_used / generic) ─── */}
           {effectiveStep === 'failed' && (
@@ -1887,41 +2560,25 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 </ul>
               </div>
 
-              {redirectCountdown !== null && autoRedirectTarget && (
-                <p className="text-center text-xs font-semibold text-rose-700 dark:text-rose-400">
-                  সময় শেষ হওয়ায় {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
-                </p>
-              )}
-
               <div className="flex flex-col gap-2.5">
-                {!isExpiredByClock && (
-                  <button
-                    type="button"
-                    onClick={handleEditTrxId}
-                    data-testid="checkout-retry-btn"
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                    TrxID বদলান ও আবার চেষ্টা করুন
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={handleEditTrxId}
+                  data-testid="checkout-retry-btn"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4 shrink-0" />
+                  <span>TrxID বদলান ও আবার চেষ্টা করুন</span>
+                </button>
 
-                {getReturnHref('failed') ? (
-                  <a
-                    href={getReturnHref('failed')!}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] transition-colors"
-                  >
-                    দোকানে ফিরুন
-                  </a>
-                ) : isPreview && previewConfig?.onClosePreview ? (
-                  <button
-                    type="button"
-                    onClick={previewConfig.onClosePreview}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531]"
-                  >
-                    দোকানে ফিরুন
-                  </button>
-                ) : null}
+                {renderReturnExit({
+                  status: 'failed',
+                  target: failedReturnTarget,
+                  label: 'দোকানে ফিরুন',
+                  variant: 'secondary',
+                  testId: 'checkout-failed-return-btn',
+                })}
               </div>
             </section>
           )}
@@ -1941,23 +2598,22 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   এই পেমেন্ট সেশনের নির্ধারিত সময় শেষ হয়ে গেছে। নিরাপদ পেমেন্টের জন্য অনুগ্রহ করে দোকানে ফিরে নতুন করে অর্ডার করুন।
                 </p>
               </div>
+              {redirectCountdown !== null && autoRedirectTarget && (
+                <p
+                  className="text-xs font-semibold text-amber-700 dark:text-amber-300"
+                  data-testid="checkout-expired-redirect-countdown"
+                >
+                  {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
+                </p>
+              )}
               <div>
-                {getReturnHref('expired') ? (
-                  <a
-                    href={getReturnHref('expired')!}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58]"
-                  >
-                    দোকানে ফিরুন
-                  </a>
-                ) : isPreview && previewConfig?.onClosePreview ? (
-                  <button
-                    type="button"
-                    onClick={previewConfig.onClosePreview}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58]"
-                  >
-                    দোকানে ফিরুন
-                  </button>
-                ) : null}
+                {renderReturnExit({
+                  status: 'expired',
+                  target: expiredReturnTarget,
+                  label: 'দোকানে ফিরুন',
+                  variant: 'primary',
+                  testId: 'checkout-expired-return-btn',
+                })}
               </div>
             </section>
           )}
@@ -1977,14 +2633,15 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   আপনার কোনো টাকা কাটা হয়নি। প্রয়োজনে দোকানে ফিরে আবার চেষ্টা করতে পারেন।
                 </p>
               </div>
-              {getReturnHref('cancelled') && (
-                <a
-                  href={getReturnHref('cancelled')!}
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58]"
-                >
-                  দোকানে ফিরুন
-                </a>
-              )}
+              <div>
+                {renderReturnExit({
+                  status: 'cancelled',
+                  target: cancelledReturnTarget,
+                  label: 'দোকানে ফিরুন',
+                  variant: 'primary',
+                  testId: 'checkout-cancelled-return-btn',
+                })}
+              </div>
             </section>
           )}
         </div>

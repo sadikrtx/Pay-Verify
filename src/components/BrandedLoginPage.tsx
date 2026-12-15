@@ -247,7 +247,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
 
   return (
     <div
-      className="min-h-screen bg-[#FFF9EC] text-[#142523] flex flex-col items-center justify-center px-4 py-10"
+      className="min-h-screen bg-[#F6F8F7] text-[#334155] flex flex-col items-center justify-center px-4 py-10"
       data-testid={isAdminPortal ? 'admin-login-page' : 'buyer-login-page'}
     >
       <div className="w-full max-w-md space-y-5">
@@ -264,42 +264,42 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
         {/* Post-Signup Bookmark Card ("তোমার লগইন ঠিকানা") shown immediately after Step 4 */}
         {!isAdminPortal && justCreatedAccount && (
           <div
-            className="bg-white rounded-3xl border-2 border-[#0F766E]/35 p-5 space-y-3 shadow-xs"
+            className="bg-white rounded-2xl border border-teal-200 p-5 space-y-3"
             data-testid="login-bookmark-card"
           >
-            <div className="flex items-center gap-2 text-[#0B3B36] font-bold text-base">
+            <div className="flex items-center gap-2 text-[#0F172A] font-bold text-base">
               <Bookmark className="w-4.5 h-4.5 text-[#0F766E] shrink-0" />
               <span>তোমার লগইন ঠিকানা</span>
             </div>
-            <div className="flex items-center gap-2 bg-[#FFF9EC] border border-[#E8DEC8] rounded-xl px-3 py-2.5">
-              <span className="text-xs sm:text-sm font-mono font-semibold text-[#0B3B36] truncate flex-1 select-all">
+            <div className="flex items-center gap-2 bg-[#F6F8F7] border border-slate-200 rounded-xl px-3 py-2.5">
+              <span className="text-xs sm:text-sm font-mono font-semibold text-[#0F172A] truncate flex-1 select-all">
                 {loginBookmarkUrl}
               </span>
               <button
                 type="button"
                 onClick={() => void handleCopyLoginUrl()}
                 data-testid="copy-login-url-btn"
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B3B36] hover:bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
               >
                 {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedUrl ? 'কপি হয়েছে' : 'লিংক কপি করুন'}
               </button>
             </div>
-            <p className="text-xs sm:text-sm text-[#39504D] font-medium leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-600 font-medium leading-relaxed">
               পরের বার এই ঠিকানায় এসে লগইন করবেন — বুকমার্ক করে রাখুন।
             </p>
           </div>
         )}
 
         {/* Clean White Login Card */}
-        <div className="bg-white rounded-3xl border border-[#E8DEC8] shadow-sm p-6 sm:p-8 space-y-5">
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-5">
           <div className="flex items-center gap-2.5">
             {isAdminPortal && (
-              <span className="w-9 h-9 rounded-xl bg-[#0B3B36] text-[#F2A007] flex items-center justify-center shrink-0">
+              <span className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
                 <Shield className="w-4.5 h-4.5" />
               </span>
             )}
-            <h1 className="text-xl font-bold text-[#0B3B36]">
+            <h1 className="text-xl font-bold text-[#0F172A]">
               {isAdminPortal ? 'অ্যাডমিন পোর্টাল' : 'আপনার অ্যাকাউন্টে লগইন করুন'}
             </h1>
           </div>
@@ -341,7 +341,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
               data-testid="google-link-password-form"
             >
               <div className="space-y-1">
-                <h2 className="text-sm font-bold text-[#0B3B36]">
+                <h2 className="text-sm font-bold text-[#0F172A]">
                   একই অ্যাকাউন্টে Google যুক্ত করুন
                 </h2>
                 <p className="text-xs text-slate-700 leading-relaxed">
@@ -352,12 +352,12 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
               <div>
                 <label
                   htmlFor="google-link-password"
-                  className="block text-xs font-bold text-[#0B3B36] mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
                   বর্তমান পাসওয়ার্ড
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     id="google-link-password"
                     type={showPassword ? 'text' : 'password'}
@@ -366,13 +366,13 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
                     value={linkPassword}
                     onChange={(e) => setLinkPassword(e.target.value)}
                     placeholder="আপনার বর্তমান পাসওয়ার্ড দিন"
-                    className="w-full min-h-[46px] pl-10 pr-11 py-2.5 rounded-xl border border-[#DDD2BC] bg-white text-sm text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                    className="w-full min-h-[44px] pl-10 pr-11 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#4F6360] hover:bg-slate-100"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-slate-500 hover:bg-slate-100"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -383,7 +383,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white font-bold text-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
                 >
                   {busy ? (
                     <>
@@ -403,7 +403,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
                       setError(null);
                       onCancelPendingGoogleLink();
                     }}
-                    className="min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm transition-colors"
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm transition-colors"
                   >
                     বাতিল
                   </button>
@@ -415,12 +415,12 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             <div>
               <label
                 htmlFor="portal-login-email"
-                className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
               >
                 ইমেইল
               </label>
               <div className="relative">
-                <Mail className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="portal-login-email"
                   type="email"
@@ -429,7 +429,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  className="w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                 />
               </div>
             </div>
@@ -437,12 +437,12 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             <div>
               <label
                 htmlFor="portal-login-password"
-                className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
               >
                 পাসওয়ার্ড
               </label>
               <div className="relative">
-                <Lock className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="portal-login-password"
                   type={showPassword ? 'text' : 'password'}
@@ -451,15 +451,15 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full min-h-[48px] pl-11 pr-12 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  className="w-full min-h-[44px] pl-10 pr-12 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-[#4F6360] hover:bg-slate-100"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-lg text-slate-500 hover:bg-slate-100"
                 >
-                  {showPassword ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
@@ -468,11 +468,11 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
               type="submit"
               disabled={busy}
               data-testid="portal-login-submit-btn"
-              className="w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-[#0F766E] hover:bg-[#0B3B36] text-white font-bold text-base shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
+              className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
             >
               {busy ? (
                 <>
-                  <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
                   যাচাই হচ্ছে...
                 </>
               ) : isAdminPortal ? (
@@ -487,16 +487,16 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
           {!activeGoogleLink && (
             <>
               <div className="relative flex items-center justify-center py-1">
-                <span className="h-px bg-[#EFE7D6] flex-1" />
-                <span className="px-3 text-xs font-semibold text-[#647875]">অথবা</span>
-                <span className="h-px bg-[#EFE7D6] flex-1" />
+                <span className="h-px bg-slate-200 flex-1" />
+                <span className="px-3 text-xs font-medium text-slate-500">অথবা</span>
+                <span className="h-px bg-slate-200 flex-1" />
               </div>
 
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleGoogleClick()}
-                className="w-full min-h-[48px] px-4 py-3 rounded-2xl border border-[#DDD2BC] bg-white hover:bg-[#FFF9EC] text-[#142523] font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[#0F172A] font-semibold text-sm inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
               >
                 <svg className="w-4.5 h-4.5" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -525,14 +525,14 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
         {/* Abandoned Paid Purchase Recovery Entry Point — /login (buyer portal) ONLY */}
         {!isAdminPortal && onRecoveredPurchase && (
           <div
-            className="bg-white/90 rounded-2xl border border-[#E8DEC8] px-5 py-4 text-center shadow-xs"
+            className="bg-white rounded-2xl border border-slate-200 px-5 py-4 text-center"
             data-testid="purchase-recovery-entry"
           >
             <button
               type="button"
               onClick={openRecovery}
               data-testid="open-purchase-recovery-btn"
-              className="text-sm font-bold text-[#0F766E] hover:text-[#0B3B36] underline underline-offset-4 transition-colors"
+              className="text-sm font-semibold text-[#0F766E] hover:text-[#115E59] underline underline-offset-4 transition-colors"
             >
               পেমেন্ট করেছেন কিন্তু পাসওয়ার্ড সেট করেননি?
             </button>
@@ -540,10 +540,10 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
         )}
       </div>
 
-      {/* Recovery Form: clean dedicated page on mobile (<sm), clean centered popup modal on desktop (sm+) */}
+      {/* Recovery Form: clean bottom sheet on mobile (<sm), centered dialog on desktop (sm+) */}
       {!isAdminPortal && onRecoveredPurchase && recoveryOpen && (
         <div
-          className="fixed inset-0 z-50 bg-[#FFF9EC] sm:bg-slate-900/45 sm:backdrop-blur-[1px] overflow-y-auto flex flex-col sm:items-center sm:justify-center sm:p-6"
+          className="pv-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="purchase-recovery-heading"
@@ -552,130 +552,123 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             if (e.target === e.currentTarget) closeRecovery();
           }}
         >
-          {/* Mobile top header bar */}
-          <div className="sm:hidden bg-[#FFF9EC] border-b border-[#E8DEC8] px-4 h-16 flex items-center justify-between shrink-0">
-            <button
-              type="button"
-              onClick={closeRecovery}
-              disabled={recoveryBusy}
-              className="min-h-[44px] px-2 -ml-2 rounded-xl text-sm font-bold text-[#0B3B36] inline-flex items-center gap-1.5"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              লগইনে ফিরুন
-            </button>
-            <PayVerifyBrandMark
-              logoUrl={platformConfig.brandLogoUrl}
-              logoDataUrl={platformConfig.brandLogoDataUrl}
-              variant="dark"
-              size="sm"
-            />
-          </div>
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-7 space-y-5">
+            <div className="sm:hidden flex items-center justify-between -mt-1 pb-2 border-b border-slate-100">
+              <button
+                type="button"
+                onClick={closeRecovery}
+                disabled={recoveryBusy}
+                className="min-h-[40px] px-2 -ml-2 rounded-xl text-sm font-semibold text-[#0F172A] inline-flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                লগইনে ফিরুন
+              </button>
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+              <span className="w-12" aria-hidden="true" />
+            </div>
 
-          <div className="w-full max-w-md mx-auto px-4 py-8 sm:p-0">
-            <div className="bg-white rounded-3xl border border-[#E8DEC8] shadow-sm sm:shadow-xl p-6 sm:p-7 space-y-5">
-              <div className="flex items-start justify-between gap-3">
-                <h2
-                  id="purchase-recovery-heading"
-                  className="text-lg sm:text-xl font-bold text-[#0B3B36] leading-snug"
+            <div className="flex items-start justify-between gap-3">
+              <h2
+                id="purchase-recovery-heading"
+                className="text-lg font-bold text-[#0F172A] leading-snug"
+              >
+                পেমেন্ট করেছেন কিন্তু পাসওয়ার্ড সেট করেননি?
+              </h2>
+              <button
+                type="button"
+                onClick={closeRecovery}
+                disabled={recoveryBusy}
+                aria-label="বন্ধ করুন"
+                data-testid="close-purchase-recovery-btn"
+                className="hidden sm:inline-flex w-9 h-9 items-center justify-center -mr-2 -mt-1 rounded-xl text-slate-400 hover:bg-slate-100 transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {recoveryError && (
+              <div
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold flex items-start gap-2.5"
+                data-testid="purchase-recovery-error"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{recoveryError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleRecoverySubmit} className="space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="recovery-phone"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
-                  পেমেন্ট করেছেন কিন্তু পাসওয়ার্ড সেট করেননি?
-                </h2>
-                <button
-                  type="button"
-                  onClick={closeRecovery}
-                  disabled={recoveryBusy}
-                  aria-label="বন্ধ করুন"
-                  data-testid="close-purchase-recovery-btn"
-                  className="hidden sm:inline-flex p-2 -mr-2 -mt-1 rounded-xl text-[#4F6360] hover:bg-slate-100 transition-colors shrink-0"
-                >
-                  <X className="w-4.5 h-4.5" />
-                </button>
+                  মোবাইল নম্বর
+                </label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="recovery-phone"
+                    type="tel"
+                    required
+                    autoComplete="tel"
+                    maxLength={20}
+                    value={recoveryPhone}
+                    onChange={(e) => setRecoveryPhone(e.target.value)}
+                    placeholder="017XXXXXXXX"
+                    data-testid="recovery-phone-input"
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-mono text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                </div>
               </div>
 
-              {recoveryError && (
-                <div
-                  className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold flex items-start gap-2.5"
-                  data-testid="purchase-recovery-error"
+              <div>
+                <label
+                  htmlFor="recovery-trxid"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
-                  <AlertCircle className="w-4.5 h-4.5 shrink-0 mt-0.5" />
-                  <span>{recoveryError}</span>
+                  TrxID
+                </label>
+                <div className="relative">
+                  <Receipt className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="recovery-trxid"
+                    type="text"
+                    required
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    maxLength={40}
+                    value={recoveryTrxId}
+                    onChange={(e) => setRecoveryTrxId(e.target.value)}
+                    placeholder="যেমন: BKA89M4K2P"
+                    data-testid="recovery-trxid-input"
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-mono uppercase text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
                 </div>
-              )}
+              </div>
 
-              <form onSubmit={handleRecoverySubmit} className="space-y-4" noValidate>
-                <div>
-                  <label
-                    htmlFor="recovery-phone"
-                    className="block text-sm font-bold text-[#0B3B36] mb-1.5"
-                  >
-                    মোবাইল নম্বর
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="recovery-phone"
-                      type="tel"
-                      required
-                      autoComplete="tel"
-                      maxLength={20}
-                      value={recoveryPhone}
-                      onChange={(e) => setRecoveryPhone(e.target.value)}
-                      placeholder="017XXXXXXXX"
-                      data-testid="recovery-phone-input"
-                      className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base font-mono text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="recovery-trxid"
-                    className="block text-sm font-bold text-[#0B3B36] mb-1.5"
-                  >
-                    TrxID
-                  </label>
-                  <div className="relative">
-                    <Receipt className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="recovery-trxid"
-                      type="text"
-                      required
-                      autoCapitalize="characters"
-                      autoComplete="off"
-                      maxLength={40}
-                      value={recoveryTrxId}
-                      onChange={(e) => setRecoveryTrxId(e.target.value)}
-                      placeholder="যেমন: BKA89M4K2P"
-                      data-testid="recovery-trxid-input"
-                      className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base font-mono uppercase text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={recoveryBusy}
-                  data-testid="recovery-submit-btn"
-                  className="w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-[#0F766E] hover:bg-[#0B3B36] text-white font-bold text-base shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  {recoveryBusy ? (
-                    <>
-                      <Loader2 className="w-4.5 h-4.5 animate-spin" />
-                      খোঁজা হচ্ছে...
-                    </>
-                  ) : (
-                    'কেনা খুঁজুন'
-                  )}
-                </button>
-              </form>
-
-              <p
-                className="text-xs text-[#556B68] text-center font-medium"
-                data-testid="purchase-recovery-hint"
+              <button
+                type="submit"
+                disabled={recoveryBusy}
+                data-testid="recovery-submit-btn"
+                className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
               >
-                পেমেন্টের ৭ দিনের মধ্যে এই সুবিধা পাওয়া যাবে।
-              </p>
-            </div>
+                {recoveryBusy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    খোঁজা হচ্ছে...
+                  </>
+                ) : (
+                  'কেনা খুঁজুন'
+                )}
+              </button>
+            </form>
+
+            <p
+              className="text-xs text-slate-500 text-center font-medium"
+              data-testid="purchase-recovery-hint"
+            >
+              পেমেন্টের ৭ দিনের মধ্যে এই সুবিধা পাওয়া যাবে।
+            </p>
           </div>
         </div>
       )}

@@ -220,7 +220,7 @@ const isValid =
       {/* 1. TOP BOX — AI দিয়ে integrate করালে */}
       <section
         data-testid="api-docs-ai-top-box"
-        className="rounded-2xl bg-[#FFF9EC] border border-[#E6DEC8] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl bg-teal-50/60 border border-teal-200 p-5 sm:p-6 space-y-4"
       >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1 min-w-0">
@@ -290,7 +290,7 @@ const isValid =
                     <span>{copiedBlock === 'base_url' ? 'কপি হয়েছে' : 'কপি'}</span>
                   </button>
                 ) : (
-                  <code className="px-2 py-1 rounded-md bg-[#FFF9EC] border border-[#E6DEC8] font-mono text-[11px] text-slate-800">
+                  <code className="px-2 py-1 rounded-md bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-800">
                     {row.valueText}
                   </code>
                 )}
@@ -316,7 +316,7 @@ const isValid =
               {step.badgeBn && (
                 <span
                   data-testid="step3-urgent-badge"
-                  className="px-2.5 py-0.5 rounded-full bg-[#F2A007] text-white text-[11px] font-bold"
+                  className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[#B45309] text-[11px] font-semibold"
                 >
                   {step.badgeBn}
                 </span>
@@ -328,7 +328,7 @@ const isValid =
             {step.extraRuleBn && (
               <p
                 data-testid="step3-idempotency-note"
-                className="text-xs font-medium text-slate-700 bg-[#FFF9EC] border border-[#E6DEC8] rounded-xl px-3.5 py-2"
+                className="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2"
               >
                 {step.extraRuleBn}
               </p>
@@ -373,7 +373,7 @@ const isValid =
       {/* 4. SECURITY — three short lines only */}
       <section
         data-testid="api-docs-security-section"
-        className="rounded-2xl bg-[#FFF9EC] border border-[#E6DEC8] p-5 sm:p-6 space-y-2.5"
+        className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-2.5"
       >
         <h2 className="text-base font-bold text-slate-900">নিরাপত্তা নিয়ম</h2>
         <ul className="space-y-1.5 text-sm text-slate-800 list-disc list-inside">
@@ -434,7 +434,7 @@ const isValid =
                   </p>
                   <div
                     data-testid="store-key-lifecycle-note"
-                    className="p-3 rounded-lg bg-[#FFF9EC] border border-[#E6DEC8] text-xs text-slate-800 leading-relaxed"
+                    className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed"
                   >
                     {STORE_KEY_LIFECYCLE_NOTE_BN}
                   </div>

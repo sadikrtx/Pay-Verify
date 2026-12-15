@@ -1022,8 +1022,11 @@ export const SuperAdminAppUpdatesTab: React.FC = () => {
 
       {/* ডিলিট কনফার্মেশন মডাল */}
       {deleteConfirmTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />

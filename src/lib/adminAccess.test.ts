@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ADMIN_ACCESS_DENIED_BN,
+  SUPER_ADMIN_EMAIL_VERIFICATION_REQUIRED_BN,
   clearAdminSignInMethod,
   evaluateAdminAllowlist,
+  hasVerifiedGoogleProviderForEmail,
+  isSuperAdminEmailVerified,
   isVerifiedSuperAdminSession,
   readAdminSignInMethod,
   shouldRequireStaffPasswordChange,
@@ -86,25 +89,86 @@ test('Case 2: Signed-in merchant account without active staff record is rejected
   );
 });
 
-test('Case 3: Designated Super Admin enters ONLY with verified email (unverified spoof rejected)', () => {
+test('Case 3: Designated Super Admin enters via Google (even if emailVerified lags) and routes unverified email/password to verification screen (NOT permission-denied)', () => {
   for (const email of ['ayshamukta00@gmail.com', 'SADIKRTX3060@GMAIL.COM']) {
-    const allowed = evaluateAdminAllowlist({
+    // 3a. Google sign-in with verified email -> enters Admin Portal
+    const allowedGoogle = evaluateAdminAllowlist({
       email,
       emailVerified: true,
       staffDoc: null,
       signInMethod: 'google',
     });
-    assert.equal(allowed.allowed, true);
-    assert.equal(allowed.role, 'super_admin');
+    assert.equal(allowedGoogle.allowed, true);
+    assert.equal(allowedGoogle.role, 'super_admin');
 
-    const unverified = evaluateAdminAllowlist({
+    // 3b. Google sign-in even if emailVerified flag lags as false -> still allowed
+    const allowedGoogleLag = evaluateAdminAllowlist({
+      email,
+      emailVerified: false,
+      staffDoc: null,
+      signInMethod: 'google',
+    });
+    assert.equal(allowedGoogleLag.allowed, true);
+    assert.equal(allowedGoogleLag.role, 'super_admin');
+
+    // 3c. Session restore (signInMethod unknown) with google.com providerData matching email -> allowed even if emailVerified lags
+    const allowedGoogleProvider = evaluateAdminAllowlist({
+      email,
+      emailVerified: false,
+      staffDoc: null,
+      signInMethod: 'unknown',
+      providerData: [{ providerId: 'google.com', email: email.toLowerCase() }],
+    });
+    assert.equal(allowedGoogleProvider.allowed, true);
+    assert.equal(allowedGoogleProvider.role, 'super_admin');
+
+    // Mismatched google.com providerData email does NOT count as verified
+    assert.equal(
+      hasVerifiedGoogleProviderForEmail(email, [
+        { providerId: 'google.com', email: 'someone.else@gmail.com' },
+      ]),
+      false
+    );
+
+    // 3d. Email/password sign-in with emailVerified === false -> blocked with dedicated verification flow (NOT "অনুমতি নেই")
+    const unverifiedPassword = evaluateAdminAllowlist({
       email,
       emailVerified: false,
       staffDoc: null,
       signInMethod: 'password',
+      providerData: [{ providerId: 'password', email: email.toLowerCase() }],
     });
-    assert.equal(unverified.allowed, false);
-    assert.equal(unverified.reason, ADMIN_ACCESS_DENIED_BN);
+    assert.equal(unverifiedPassword.allowed, false);
+    assert.equal(unverifiedPassword.role, null);
+    assert.equal(unverifiedPassword.needsEmailVerification, true);
+    assert.equal(
+      unverifiedPassword.reason,
+      'আপনার ইমেইল এখনো যাচাই করা হয়নি। যাচাই লিংক পাঠানো হয়েছে — ইনবক্স থেকে যাচাই করে আবার সাইন ইন করুন।'
+    );
+    assert.equal(unverifiedPassword.reason, SUPER_ADMIN_EMAIL_VERIFICATION_REQUIRED_BN);
+    assert.notEqual(unverifiedPassword.reason, ADMIN_ACCESS_DENIED_BN);
+
+    // 3e. Session restore of unverified email/password Super Admin -> lands on verification screen, NOT permission-denied
+    const unverifiedRestore = evaluateAdminAllowlist({
+      email,
+      emailVerified: false,
+      staffDoc: null,
+      signInMethod: 'unknown',
+      providerData: [{ providerId: 'password', email: email.toLowerCase() }],
+    });
+    assert.equal(unverifiedRestore.allowed, false);
+    assert.equal(unverifiedRestore.needsEmailVerification, true);
+
+    // 3f. After verifying email and signing in again with email/password -> enters Admin Portal normally
+    const verifiedPassword = evaluateAdminAllowlist({
+      email,
+      emailVerified: true,
+      staffDoc: null,
+      signInMethod: 'password',
+      providerData: [{ providerId: 'password', email: email.toLowerCase() }],
+    });
+    assert.equal(verifiedPassword.allowed, true);
+    assert.equal(verifiedPassword.role, 'super_admin');
   }
 
   // Defense-in-depth client check: spoofed accountIsSuperAdmin=true on non-designated email is rejected
@@ -113,6 +177,8 @@ test('Case 3: Designated Super Admin enters ONLY with verified email (unverified
       accountIsSuperAdmin: true,
       email: 'attacker@gmail.com',
       emailVerified: true,
+      signInMethod: 'google',
+      providerData: [{ providerId: 'google.com', email: 'attacker@gmail.com' }],
     }),
     false
   );
@@ -121,6 +187,8 @@ test('Case 3: Designated Super Admin enters ONLY with verified email (unverified
       accountIsSuperAdmin: true,
       email: 'sadikrtx3060@gmail.com',
       emailVerified: false,
+      signInMethod: 'password',
+      providerData: [{ providerId: 'password', email: 'sadikrtx3060@gmail.com' }],
     }),
     false
   );
@@ -128,9 +196,36 @@ test('Case 3: Designated Super Admin enters ONLY with verified email (unverified
     isVerifiedSuperAdminSession({
       accountIsSuperAdmin: true,
       email: 'sadikrtx3060@gmail.com',
-      emailVerified: true,
+      emailVerified: false,
+      signInMethod: 'google',
     }),
     true
+  );
+  assert.equal(
+    isVerifiedSuperAdminSession({
+      accountIsSuperAdmin: true,
+      email: 'sadikrtx3060@gmail.com',
+      emailVerified: false,
+      providerData: [{ providerId: 'google.com', email: 'SADIKRTX3060@gmail.com' }],
+    }),
+    true
+  );
+  assert.equal(
+    isVerifiedSuperAdminSession({
+      accountIsSuperAdmin: true,
+      email: 'sadikrtx3060@gmail.com',
+      emailVerified: true,
+      signInMethod: 'password',
+    }),
+    true
+  );
+  assert.equal(
+    isSuperAdminEmailVerified({
+      email: 'random@gmail.com',
+      emailVerified: true,
+      signInMethod: 'google',
+    }),
+    false
   );
 });
 
@@ -317,4 +412,21 @@ test('Zero-flash pre-render allowlist gate, orphan auth cleanup, and standalone 
   assert.match(shellSource, /if \(mustChangeStaffPassword\)/);
   assert.match(shellSource, /staff-forced-password-change-screen/);
   assert.match(shellSource, /admin-change-password-btn/);
+
+  // Super Admin email verification recovery screen is wired cleanly before AdminPortalShell
+  const verifyScreenSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/SuperAdminVerificationScreen.tsx'),
+    'utf8'
+  );
+  assert.match(storeSource, /refreshSuperAdminTokenIfNeeded/);
+  assert.match(storeSource, /await reload\(u\)/);
+  assert.match(storeSource, /await u\.getIdToken\(true\)/);
+  assert.match(storeSource, /enterSuperAdminVerificationHold/);
+  assert.match(storeSource, /await sendEmailVerification\(u\)/);
+  assert.match(storeSource, /resendSuperAdminVerificationEmail/);
+  assert.match(appSource, /publicRoute === 'admin' && superAdminEmailVerificationPending/);
+  assert.match(appSource, /<SuperAdminVerificationScreen/);
+  assert.match(verifyScreenSource, /আবার যাচাই লিংক পাঠান/);
+  assert.match(verifyScreenSource, /সাইন আউট/);
+  assert.match(verifyScreenSource, /SUPER_ADMIN_EMAIL_VERIFICATION_REQUIRED_BN/);
 });

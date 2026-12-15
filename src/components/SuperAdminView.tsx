@@ -925,7 +925,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                       {currentStaff.roleName}
                     </span>
                     {currentStaff.hasCustomOverride && (
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
+                      <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F766E] font-semibold">
                         কাস্টম নিয়ম
                       </span>
                     )}
@@ -995,7 +995,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                   {currentStaff.roleName}
                 </span>
                 {currentStaff.hasCustomOverride && (
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
+                  <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F766E] font-semibold">
                     কাস্টম নিয়ম
                   </span>
                 )}
@@ -1065,30 +1065,30 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 type="button"
                 data-testid="admin-reports-export-btn"
                 onClick={() => void handleExportReportsCsv()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs sm:text-sm font-semibold hover:bg-[#115E59] transition-colors"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <FileSpreadsheet className="w-4 h-4" />
                 সিএসভি এক্সপোর্ট
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
               <div className="text-xs font-medium text-slate-500">আজকের মোট সেশন</div>
-              <div className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">
+              <div className="mt-2 text-xl sm:text-2xl font-bold text-[#0F172A] tabular-nums">
                 {platformToday.sessionsToday.toLocaleString('bn-BD')}
               </div>
             </div>
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
               <div className="text-xs font-medium text-slate-500">আজকের মোট পরিশোধিত</div>
-              <div className="mt-2 text-2xl font-bold text-emerald-700 tabular-nums">
+              <div className="mt-2 text-xl sm:text-2xl font-bold text-[#059669] tabular-nums">
                 {formatBdt(platformToday.paidTodayPaisa)}
               </div>
             </div>
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
+            <div className="col-span-2 sm:col-span-1 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
               <div className="text-xs font-medium text-slate-500">আজ নতুন অ্যাকাউন্ট</div>
-              <div className="mt-2 text-2xl font-bold text-indigo-700 tabular-nums">
+              <div className="mt-2 text-xl sm:text-2xl font-bold text-[#0F766E] tabular-nums">
                 {platformToday.newAccountsToday.toLocaleString('bn-BD')}
               </div>
             </div>
@@ -1123,7 +1123,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                       <div className="w-full max-w-[44px] h-28 bg-slate-100 rounded-lg flex items-end overflow-hidden">
                         <div
                           className={`w-full rounded-t-lg ${
-                            b.totalPaisa > 0 ? 'bg-indigo-500' : 'bg-slate-200'
+                            b.totalPaisa > 0 ? 'bg-[#0F766E]' : 'bg-slate-200'
                           }`}
                           style={{ height: `${hPct}%` }}
                         />
@@ -2334,7 +2334,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                         void handleUnsuspendStore(target);
                       }
                     }}
-                    className="w-full text-left px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-[#FFF9EC]"
+                    className="w-full text-left px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                   >
                     {openStoreMenu.actionLabelBn}
                   </button>
@@ -2347,14 +2347,17 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
 
       {/* Modal: Delete Merchant Account */}
       {deleteMerchantTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">মার্চেন্ট অ্যাকাউন্ট মুছবেন?</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">মার্চেন্ট অ্যাকাউন্ট মুছবেন?</h2>
               <button
                 type="button"
                 onClick={() => setDeleteMerchantTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2414,13 +2417,16 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           editAccountTarget.dailySessionCapOverride
         );
         return (
-          <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-            <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl p-6 my-8 space-y-4">
+          <div className="pv-modal-backdrop">
+            <div className="pv-modal-sheet sm:max-w-lg p-5 sm:p-6 space-y-4">
+              <div className="sm:hidden flex justify-center -mt-1">
+                <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+              </div>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">অ্যাকাউন্ট পরিচালনা</h2>
+                  <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">অ্যাকাউন্ট পরিচালনা</h2>
                   {!accountModalEditMode && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
                       <Lock className="w-3 h-3" />
                       লক করা সারাংশ
                     </span>
@@ -2430,7 +2436,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                   type="button"
                   onClick={() => setEditAccountTarget(null)}
                   aria-label="বন্ধ করুন"
-                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2714,26 +2720,29 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       {/* Modal: Suspend Store Confirmation (Prompt 65: centred desktop / bottom sheet mobile, Marigold confirm, label + control only) */}
       {suspendStoreTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          className="pv-modal-backdrop"
           data-testid="admin-suspend-store-modal"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-5 sm:p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-sm p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">স্টোর স্থগিত করুন</h2>
+              <h2 className="text-base font-bold text-[#0F172A]">স্টোর স্থগিত করুন</h2>
               <button
                 type="button"
                 aria-label="বন্ধ করুন"
                 onClick={() => setSuspendStoreTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div
               data-testid="admin-suspend-store-name"
-              className="px-3.5 py-2.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-sm font-bold text-slate-900"
+              className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-sm font-bold text-amber-900"
             >
               {suspendStoreTarget.name}
             </div>
@@ -2742,7 +2751,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 type="button"
                 data-testid="admin-suspend-store-cancel-btn"
                 onClick={() => setSuspendStoreTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 বাতিল
               </button>
@@ -2751,7 +2760,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 disabled={storeBusyId === suspendStoreTarget.id}
                 data-testid="admin-suspend-store-confirm-btn"
                 onClick={() => void handleConfirmSuspendStore()}
-                className="px-4 py-2 rounded-xl bg-[#F2A007] text-white text-xs font-semibold hover:bg-[#D98E04] disabled:opacity-50"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-50"
               >
                 {storeBusyId === suspendStoreTarget.id ? 'স্থগিত হচ্ছে...' : 'স্থগিত করুন'}
               </button>

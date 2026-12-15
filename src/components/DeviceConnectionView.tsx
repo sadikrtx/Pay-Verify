@@ -600,12 +600,15 @@ export const DeviceConnectionView: React.FC = () => {
       {/* Single-Use 10-Minute Pairing Token + QR Modal (State A waiting / State C expired; auto-closes in State B) */}
       {liveModalToken && modalVisualState !== 'connected' && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="pv-modal-backdrop"
           data-testid="pairing-token-modal"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                 এককালীন পেয়ারিং কোড ও QR
               </h2>
               <button

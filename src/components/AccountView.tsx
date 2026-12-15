@@ -278,18 +278,18 @@ export const AccountView: React.FC<AccountViewProps> = ({
             type="button"
             onClick={() => openCheckoutModal('plan')}
             data-testid="open-upgrade-modal-btn"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs sm:text-sm font-semibold hover:bg-[#115E59] transition-colors"
           >
-            <CreditCard className="w-3.5 h-3.5" />
+            <CreditCard className="w-4 h-4" />
             নবায়ন / আপগ্রেড করুন
           </button>
           {activeAddonsCatalog.length > 0 && (
             <button
               type="button"
               onClick={() => openCheckoutModal('addon')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs sm:text-sm font-semibold hover:bg-slate-50 transition-colors"
             >
-              <PackagePlus className="w-3.5 h-3.5" />
+              <PackagePlus className="w-4 h-4 text-[#0F766E]" />
               অ্যাড-অন কিনুন
             </button>
           )}
@@ -319,7 +319,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
             <div className="text-slate-500">বর্তমান প্ল্যান</div>
             <div className="text-sm font-bold text-slate-900 mt-1 flex items-center gap-1.5 flex-wrap">
@@ -408,7 +408,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
               {effectivePlan.activeAddons.map((addon, idx) => (
                 <span
                   key={`${addon.addonId}-${idx}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-xs font-semibold text-[#0F766E]"
                 >
                   <PackagePlus className="w-3.5 h-3.5" />
                   {addon.name} ({ADDON_KIND_LABELS_BN[addon.kind]} +{addon.amount.toLocaleString('bn-BD')})
@@ -624,18 +624,21 @@ export const AccountView: React.FC<AccountViewProps> = ({
       {/* Renewal / Upgrade / Add-on Checkout Modal */}
       {checkoutOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="pv-modal-backdrop"
           data-testid="subscription-checkout-modal"
         >
-          <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 max-h-[92vh] overflow-y-auto space-y-4">
+          <div className="pv-modal-sheet sm:max-w-lg p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                 {checkoutMode === 'plan' ? 'প্ল্যান নবায়ন / আপগ্রেড' : 'অ্যাড-অন প্যাক কিনুন'}
               </h2>
               <button
                 type="button"
                 onClick={() => setCheckoutOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -901,14 +904,17 @@ export const AccountView: React.FC<AccountViewProps> = ({
 
       {/* Printable Receipt Modal */}
       {receiptTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-5">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-5">
+            <div className="sm:hidden flex justify-center -mt-1 print:hidden">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">পেমেন্ট রসিদ</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">পেমেন্ট রসিদ</h2>
               <button
                 type="button"
                 onClick={() => setReceiptTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 print:hidden"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 print:hidden"
               >
                 <X className="w-4 h-4" />
               </button>

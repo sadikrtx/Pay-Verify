@@ -183,11 +183,11 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
   // Once Worker has created the pending purchase + PayVerify session, show the real HostedPaymentPage
   if (activeCheckout) {
     return (
-      <div className="min-h-screen bg-[#FFF9EC] pb-10" data-testid="step3-hosted-payment-wrap">
-        <div className="bg-[#0B3B36] text-white border-b border-white/10">
+      <div className="min-h-screen bg-[#F6F8F7] pb-10" data-testid="step3-hosted-payment-wrap">
+        <div className="bg-[#0F766E] text-white border-b border-white/15">
           <div className="max-w-3xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
             <div className="flex items-center gap-2 font-semibold">
-              <ShieldCheck className="w-4 h-4 text-[#F2A007] shrink-0" />
+              <ShieldCheck className="w-4 h-4 text-teal-100 shrink-0" />
               <span>
                 ধাপ ৩/৫: {plan.name} প্যাকেজ পেমেন্ট ({formatPlanPriceBn(selectedPrice)})
               </span>
@@ -200,7 +200,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
                   message: 'পেমেন্ট সম্পন্ন না করেই ফিরে এসেছেন। চাইলে আবার চেষ্টা করতে পারেন।',
                 })
               }
-              className="underline text-teal-100 hover:text-white font-semibold"
+              className="underline text-teal-50 hover:text-white font-semibold"
             >
               প্যাকেজে ফিরুন
             </button>
@@ -246,8 +246,8 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#FFF9EC] text-[#142523]" data-testid="step3-checkout-form">
-      <header className="bg-[#FFF9EC] border-b border-[#E8DEC8]">
+    <div className="min-h-screen bg-[#F6F8F7] text-[#0F172A]" data-testid="step3-checkout-form">
+      <header className="bg-white border-b border-slate-200">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <PayVerifyBrandMark
             logoUrl={platformConfig.brandLogoUrl}
@@ -258,7 +258,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
           <button
             type="button"
             onClick={() => onBackToPlans()}
-            className="min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-bold text-[#0B3B36] hover:bg-[#0B3B36]/8 inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-bold text-[#0F766E] hover:bg-teal-50 inline-flex items-center gap-1.5 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             প্যাকেজ বদলান
@@ -267,15 +267,15 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
       </header>
 
       <main className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        <div className="bg-white rounded-3xl border border-[#E8DEC8] shadow-sm overflow-hidden">
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
           {/* Selected Plan Banner */}
-          <div className="bg-gradient-to-r from-[#0B3B36] to-[#0F766E] text-white p-6 space-y-2">
+          <div className="bg-[#0F766E] text-white p-6 space-y-2">
             <div className="text-xs font-semibold text-teal-100">
               নির্বাচিত প্যাকেজ · পেমেন্ট যাচাইয়ের পর অ্যাকাউন্ট তৈরি হবে
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h1 className="text-2xl font-bold">{plan.name}</h1>
-              <div className="text-2xl font-bold text-[#FDE68A] tabular-nums">
+              <div className="text-2xl font-bold text-white tabular-nums">
                 {formatPlanPriceBn(selectedPrice)}
                 <span className="text-sm font-semibold text-teal-100">
                   {' '}
@@ -298,15 +298,15 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
 
             {hasYearly && (
               <div>
-                <div className="text-xs font-bold text-[#39504D] mb-2">বিলিং সময়কাল</div>
+                <div className="text-xs font-bold text-[#334155] mb-2">বিলিং সময়কাল</div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setBillingCycle('monthly')}
                     className={`min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-bold transition-colors ${
                       billingCycle === 'monthly'
-                        ? 'bg-[#0B3B36] text-white border-[#0B3B36]'
-                        : 'bg-[#FFF9EC] text-[#142523] border-[#E8DEC8]'
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-[#F6F8F7] text-[#334155] border-slate-200 hover:bg-slate-100'
                     }`}
                   >
                     মাসিক ({formatPlanPriceBn(plan.priceMonthly)})
@@ -316,8 +316,8 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
                     onClick={() => setBillingCycle('yearly')}
                     className={`min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-bold transition-colors ${
                       billingCycle === 'yearly'
-                        ? 'bg-[#0B3B36] text-white border-[#0B3B36]'
-                        : 'bg-[#FFF9EC] text-[#142523] border-[#E8DEC8]'
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-[#F6F8F7] text-[#334155] border-slate-200 hover:bg-slate-100'
                     }`}
                   >
                     বাৎসরিক ({formatPlanPriceBn(plan.priceYearly)})
@@ -329,12 +329,12 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
             <div>
               <label
                 htmlFor="funnel-buyer-name"
-                className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                className="block text-sm font-bold text-[#0F172A] mb-1.5"
               >
                 আপনার নাম
               </label>
               <div className="relative">
-                <User className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <User className="w-4.5 h-4.5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="funnel-buyer-name"
                   type="text"
@@ -343,7 +343,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
                   value={buyerName}
                   onChange={(e) => setBuyerName(e.target.value)}
                   placeholder="যেমন: তানভীর আহমেদ"
-                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-slate-300 bg-white text-base text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                 />
               </div>
             </div>
@@ -351,12 +351,12 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
             <div>
               <label
                 htmlFor="funnel-buyer-phone"
-                className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                className="block text-sm font-bold text-[#0F172A] mb-1.5"
               >
                 মোবাইল নম্বর
               </label>
               <div className="relative">
-                <Phone className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Phone className="w-4.5 h-4.5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="funnel-buyer-phone"
                   type="tel"
@@ -365,7 +365,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
                   value={buyerPhone}
                   onChange={(e) => setBuyerPhone(e.target.value)}
                   placeholder="017XXXXXXXX"
-                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base font-mono text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-slate-300 bg-white text-base font-mono text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                 />
               </div>
             </div>
@@ -373,12 +373,12 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
             <div>
               <label
                 htmlFor="funnel-buyer-email"
-                className="block text-sm font-bold text-[#0B3B36] mb-1.5"
+                className="block text-sm font-bold text-[#0F172A] mb-1.5"
               >
                 ইমেইল
               </label>
               <div className="relative">
-                <Mail className="w-4.5 h-4.5 text-[#556B68] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-4.5 h-4.5 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="funnel-buyer-email"
                   type="email"
@@ -389,12 +389,12 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
                   onChange={(e) => setBuyerEmail(e.target.value)}
                   placeholder="name@example.com"
                   data-testid="funnel-buyer-email-input"
-                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-[#DDD2BC] bg-white text-base text-[#142523] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  className="w-full min-h-[48px] pl-11 pr-4 py-3 rounded-xl border border-slate-300 bg-white text-base text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                 />
               </div>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-[#FFF9EC] border border-[#EFE3C8] text-xs sm:text-sm text-[#39504D] flex items-start gap-2.5">
+            <div className="p-3.5 rounded-2xl bg-[#F6F8F7] border border-slate-200 text-xs sm:text-sm text-[#334155] flex items-start gap-2.5">
               <CheckCircle2 className="w-4.5 h-4.5 text-[#0F766E] shrink-0 mt-0.5" />
               <span>
                 পেমেন্ট আমাদের অটো-ভেরিফিকেশন সিস্টেমে নিশ্চিত হওয়ার পরই আপনার পাসওয়ার্ড সেট করার ধাপ খুলবে।
@@ -405,7 +405,7 @@ export const FunnelCheckoutStep: React.FC<FunnelCheckoutStepProps> = ({
               type="submit"
               disabled={submitting}
               data-testid="step3-proceed-pay-btn"
-              className="w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-[#F2A007] hover:bg-[#DC9005] text-[#1A1611] font-bold text-base shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
+              className="w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-base shadow-sm disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
             >
               {submitting ? (
                 <>

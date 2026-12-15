@@ -370,7 +370,7 @@ export function buildPlatformSmsLogRows(
 
       const isMatched = Boolean(sms.matched || sms.matchResult === 'matched' || matchedSession);
       const matchBadgeLabelBn = matchedSession
-        ? `সেশন: ${matchedSession.orderId || matchedSession.id.slice(0, 12)}`
+        ? `সেশন: ${matchedSession.displayOrderId?.trim() || matchedSession.orderId || matchedSession.id.slice(0, 12)}`
         : isMatched && sms.sessionId
           ? `সেশন: ${sms.sessionId.slice(0, 12)}`
           : isMatched

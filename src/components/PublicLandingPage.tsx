@@ -237,13 +237,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                   className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity"
                 />
               ) : (
-                <div className="w-full h-full bg-gradient-to-br from-[#0B3B36] to-[#0F766E] flex flex-col items-center justify-center gap-3 p-6 text-white/90">
-                  <Smartphone className="w-10 h-10 text-[#F2A007]" />
+                <div className="w-full h-full bg-[#0F766E] flex flex-col items-center justify-center gap-3 p-6 text-white/95">
+                  <Smartphone className="w-10 h-10 text-teal-100" />
                   <span className="text-sm font-semibold">কীভাবে কাজ করে দেখুন</span>
                 </div>
               )}
               <span className="absolute inset-0 bg-black/25 group-hover:bg-black/15 transition-colors flex items-center justify-center">
-                <span className="w-16 h-16 rounded-full bg-[#F2A007] text-[#0B3B36] flex items-center justify-center shadow-xl group-hover:scale-105 transition-transform">
+                <span className="w-16 h-16 rounded-full bg-white text-[#0F766E] flex items-center justify-center shadow-xl group-hover:scale-105 transition-transform">
                   <Play className="w-7 h-7 fill-current ml-1" />
                 </span>
               </span>
@@ -289,8 +289,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         </div>
 
         <div className="space-y-3">
-          <div className="flex items-start gap-3.5 rounded-2xl bg-white text-[#102624] p-3.5 shadow-sm">
-            <span className="w-9 h-9 rounded-xl bg-[#FFF9EC] border border-[#EFE3C8] text-[#0B3B36] flex items-center justify-center shrink-0 font-bold text-sm">
+          <div className="flex items-start gap-3.5 rounded-2xl bg-white text-[#0F172A] p-3.5 shadow-sm">
+            <span className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0 font-bold text-sm">
               ১
             </span>
             <div className="min-w-0">
@@ -303,15 +303,15 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3.5 rounded-2xl bg-white/95 text-[#102624] p-3.5 shadow-sm">
+          <div className="flex items-center gap-3.5 rounded-2xl bg-white/95 text-[#0F172A] p-3.5 shadow-sm">
             <span className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
               <Smartphone className="w-4.5 h-4.5" />
             </span>
             <div className="text-sm font-bold leading-snug">{landing.howItWorksSteps[1]}</div>
           </div>
 
-          <div className="flex items-center gap-3.5 rounded-2xl bg-[#FFF9EC] text-[#0B3B36] p-3.5 border border-[#F2A007]/40 shadow-sm">
-            <span className="w-9 h-9 rounded-xl bg-[#0B3B36] text-[#F2A007] flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-3.5 rounded-2xl bg-emerald-50 text-[#0F172A] p-3.5 border border-emerald-200 shadow-sm">
+            <span className="w-9 h-9 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
               <CheckCircle2 className="w-4.5 h-4.5" />
             </span>
             <div className="text-sm font-bold leading-snug">{landing.howItWorksSteps[2]}</div>
@@ -323,7 +323,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
 
   return (
     <div
-      className={`min-h-screen bg-[#FFF9EC] text-[#142523] ${
+      className={`min-h-screen bg-[#F6F8F7] text-[#334155] ${
         !isPreview ? 'pb-20 lg:pb-0' : ''
       }`}
       data-testid="public-landing-page"
@@ -331,13 +331,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       {/* Optional Announcement Bar (controlled by Super Admin; real countdown ONLY when real future offerEndsAtMs is set) */}
       {landing.announcement.enabled && landing.announcement.text.trim() && (
         <div
-          className="bg-[#0B3B36] text-white border-b border-white/10"
+          className="bg-[#0F766E] text-white border-b border-white/15"
           data-testid="landing-announcement-bar"
         >
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-xs sm:text-sm font-semibold">
             <span>{landing.announcement.text}</span>
             {countdown && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-white/15 text-[#FDE68A] font-mono text-xs tabular-nums">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-white/15 text-white font-mono text-xs tabular-nums">
                 <Clock className="w-3.5 h-3.5" />
                 {countdown.days > 0 ? `${toBanglaDigits(countdown.days)} দিন ` : ''}
                 {padBn2(countdown.hours)}:{padBn2(countdown.minutes)}:{padBn2(countdown.seconds)}
@@ -348,7 +348,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       )}
 
       {/* Slim Header — Owner Logo + "Pay Verify" (left) and "প্যাকেজ ও দাম" link (right). ZERO login button or login link! */}
-      <header className="sticky top-0 z-30 bg-[#FFF9EC]/95 backdrop-blur-sm border-b border-[#E8DEC8]">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a
             href="#top"
@@ -369,7 +369,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             type="button"
             onClick={scrollToPricing}
             data-testid="header-pricing-link"
-            className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold text-[#0B3B36] hover:bg-[#0B3B36]/8 transition-colors inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold text-[#0F766E] hover:bg-teal-50 transition-colors inline-flex items-center gap-1.5"
           >
             প্যাকেজ ও দাম
             <ArrowDown className="w-4 h-4 text-[#0F766E]" />
@@ -414,7 +414,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         </div>
       )}
 
-      {/* STEP 1 — HERO (Deep Teal Gradient Panel #0B3B36 -> #0F766E on Warm Ivory #FFF9EC) */}
+      {/* STEP 1 — HERO (Deep Teal Gradient Panel #0B3B36 -> #0F766E on #F6F8F7) */}
       <section id="top" className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-10 sm:pb-14">
         <div className="rounded-[28px] bg-gradient-to-br from-[#0B3B36] via-[#0D524B] to-[#0F766E] text-white p-6 sm:p-10 lg:p-12 shadow-xl overflow-hidden">
           <div
@@ -443,7 +443,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                   type="button"
                   onClick={scrollToPricing}
                   data-testid="hero-primary-cta"
-                  className="min-h-[48px] px-7 py-3.5 rounded-2xl bg-[#F2A007] hover:bg-[#DC9005] active:scale-[0.99] text-[#1A1611] font-bold text-base shadow-lg transition-all inline-flex items-center justify-center gap-2"
+                  className="min-h-[48px] px-7 py-3.5 rounded-2xl bg-white hover:bg-teal-50 active:scale-[0.99] text-[#0F766E] font-bold text-base shadow-lg transition-all inline-flex items-center justify-center gap-2"
                 >
                   {landing.hero.ctaText}
                   <ArrowRight className="w-4.5 h-4.5" />
@@ -459,7 +459,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       {/* HOW IT WORKS — “কীভাবে কাজ করে” */}
       <section className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
         <div className="text-center max-w-2xl mx-auto mb-8">
-          <h2 className="text-2xl sm:text-3xl font-bold text-[#0B3B36] tracking-tight">
+          <h2 className="text-2xl sm:text-3xl font-bold text-[#0F172A] tracking-tight">
             কীভাবে কাজ করে
           </h2>
         </div>
@@ -474,17 +474,17 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             return (
               <div
                 key={idx}
-                className="bg-white rounded-2xl border border-[#E8DEC8] p-6 shadow-xs flex flex-col gap-4"
+                className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs flex flex-col gap-4"
               >
                 <div className="flex items-center justify-between">
-                  <span className="w-11 h-11 rounded-2xl bg-[#0B3B36] text-white flex items-center justify-center">
+                  <span className="w-11 h-11 rounded-2xl bg-[#0F766E] text-white flex items-center justify-center">
                     <StepIcon className="w-5 h-5" />
                   </span>
                   <span className="text-2xl font-bold text-[#0F766E]/35">
                     {STEP_NUMBERS_BN[idx]}
                   </span>
                 </div>
-                <p className="text-base font-bold text-[#142523] leading-snug">{stepText}</p>
+                <p className="text-base font-bold text-[#0F172A] leading-snug">{stepText}</p>
               </div>
             );
           })}
@@ -493,8 +493,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
 
       {/* FOUR TRUE BENEFIT ROWS */}
       <section className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        <div className="bg-white rounded-3xl border border-[#E8DEC8] p-6 sm:p-9 shadow-xs">
-          <h2 className="text-2xl sm:text-3xl font-bold text-[#0B3B36] tracking-tight mb-6">
+        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-9 shadow-xs">
+          <h2 className="text-2xl sm:text-3xl font-bold text-[#0F172A] tracking-tight mb-6">
             কেন Pay Verify ব্যবহার করবেন
           </h2>
           <div
@@ -507,12 +507,12 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="flex items-center gap-4 p-4 rounded-2xl bg-[#FFF9EC] border border-[#EFE3C8]"
+                  className="flex items-center gap-4 p-4 rounded-2xl bg-[#F6F8F7] border border-slate-200"
                 >
-                  <span className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#0B3B36] to-[#0F766E] text-white flex items-center justify-center shrink-0">
+                  <span className="w-11 h-11 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
                     <Icon className="w-5 h-5" />
                   </span>
-                  <span className="text-base font-bold text-[#142523] leading-snug">
+                  <span className="text-base font-bold text-[#0F172A] leading-snug">
                     {item.text}
                   </span>
                 </div>
@@ -529,19 +529,19 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 scroll-mt-20"
       >
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
-          <h2 className="text-2xl sm:text-3xl font-bold text-[#0B3B36] tracking-tight">
+          <h2 className="text-2xl sm:text-3xl font-bold text-[#0F172A] tracking-tight">
             প্যাকেজ বেছে নিন
           </h2>
 
           {hasAnyYearlyPrice && (
-            <div className="inline-flex items-center p-1 rounded-2xl bg-white border border-[#E8DEC8] self-start">
+            <div className="inline-flex items-center p-1 rounded-2xl bg-white border border-slate-200 self-start">
               <button
                 type="button"
                 onClick={() => setBillingCycle('monthly')}
                 className={`min-h-[40px] px-4 py-1.5 rounded-xl text-sm font-bold transition-colors ${
                   billingCycle === 'monthly'
-                    ? 'bg-[#0B3B36] text-white'
-                    : 'text-[#39504D] hover:text-[#0B3B36]'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-[#334155] hover:text-[#0F172A]'
                 }`}
               >
                 মাসিক
@@ -551,8 +551,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 onClick={() => setBillingCycle('yearly')}
                 className={`min-h-[40px] px-4 py-1.5 rounded-xl text-sm font-bold transition-colors ${
                   billingCycle === 'yearly'
-                    ? 'bg-[#0B3B36] text-white'
-                    : 'text-[#39504D] hover:text-[#0B3B36]'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-[#334155] hover:text-[#0F172A]'
                 }`}
               >
                 বাৎসরিক
@@ -568,10 +568,10 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             data-testid="trial-plan-card"
           >
             <div className="space-y-1">
-              <div className="text-lg font-bold text-[#0B3B36]">
+              <div className="text-lg font-bold text-[#0F172A]">
                 ৭ দিনের ফ্রি ট্রায়াল — {configuredTrialPlan.name}
               </div>
-              <div className="text-sm text-[#39504D]">
+              <div className="text-sm text-[#334155]">
                 কোনো অগ্রিম পেমেন্ট ছাড়াই শুরু করে দেখুন। ট্রায়াল শেষে যেকোনো প্যাকেজে আপগ্রেড করতে পারবেন।
               </div>
             </div>
@@ -581,7 +581,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 if (!isPreview) onStartTrial(configuredTrialPlan);
               }}
               data-testid="start-free-trial-btn"
-              className="min-h-[46px] px-6 py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B3B36] text-white font-bold text-sm transition-colors shrink-0 inline-flex items-center justify-center gap-2"
+              className="min-h-[46px] px-6 py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-sm transition-colors shrink-0 inline-flex items-center justify-center gap-2"
             >
               ফ্রি ট্রায়াল শুরু করুন
               <ArrowRight className="w-4 h-4" />
@@ -592,9 +592,9 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         {plansSectionState.kind === 'loading' ? (
           <div
             data-testid="pricing-plans-loading"
-            className="bg-white rounded-2xl border border-[#E8DEC8] p-10 text-center space-y-3"
+            className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3"
           >
-            <div className="inline-flex items-center justify-center gap-2.5 text-sm font-semibold text-[#0B3B36]">
+            <div className="inline-flex items-center justify-center gap-2.5 text-sm font-semibold text-[#0F172A]">
               <Loader2 className="w-4 h-4 text-[#0F766E] animate-spin" />
               <span>প্যাকেজ তালিকা লোড হচ্ছে...</span>
             </div>
@@ -608,10 +608,10 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               <AlertCircle className="w-5 h-5" />
             </div>
             <div className="space-y-1.5">
-              <p className="text-base font-bold text-[#0B3B36]">
+              <p className="text-base font-bold text-[#0F172A]">
                 প্যাকেজ তালিকা লোড করা যায়নি
               </p>
-              <p className="text-sm text-[#4F6360]">
+              <p className="text-sm text-[#64748B]">
                 {plansSectionState.errorMessageBn ||
                   'নেটওয়ার্ক বা সার্ভারের সমস্যার কারণে প্যাকেজ লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'}
               </p>
@@ -622,7 +622,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                   type="button"
                   onClick={onRetryLoadPlans}
                   data-testid="pricing-plans-retry-btn"
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5E58] text-white text-sm font-semibold transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-semibold transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" />
                   আবার চেষ্টা করুন
@@ -633,12 +633,12 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         ) : plansSectionState.kind === 'empty' ? (
           <div
             data-testid="pricing-plans-empty"
-            className="bg-white rounded-2xl border border-[#E8DEC8] p-10 text-center space-y-2"
+            className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2"
           >
-            <p className="text-base font-bold text-[#0B3B36]">
+            <p className="text-base font-bold text-[#0F172A]">
               প্যাকেজ তালিকা এখনো প্রকাশ করা হয়নি
             </p>
-            <p className="text-sm text-[#4F6360]">
+            <p className="text-sm text-[#64748B]">
               প্যাকেজ সম্পর্কে জানতে নিচের সাপোর্ট নম্বরে যোগাযোগ করুন।
             </p>
           </div>
@@ -667,27 +667,27 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                   className={`relative bg-white rounded-3xl p-6 sm:p-7 flex flex-col justify-between transition-shadow ${
                     plan.highlight
                       ? 'border-2 border-[#0F766E] shadow-lg'
-                      : 'border border-[#E8DEC8] shadow-xs hover:shadow-md'
+                      : 'border border-slate-200 shadow-xs hover:shadow-md'
                   }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-3 mb-4">
-                      <h3 className="text-xl font-bold text-[#0B3B36]">{plan.name}</h3>
+                      <h3 className="text-xl font-bold text-[#0F172A]">{plan.name}</h3>
                       {plan.highlight && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F2A007] text-[#1A1611] text-xs font-bold shrink-0">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F766E] text-white text-xs font-bold shrink-0">
                           <Sparkles className="w-3.5 h-3.5" />
                           জনপ্রিয়
                         </span>
                       )}
                     </div>
 
-                    <div className="pb-5 mb-5 border-b border-[#EFE7D6]">
+                    <div className="pb-5 mb-5 border-b border-slate-200">
                       <div className="flex items-baseline gap-1.5">
-                        <span className="text-3xl font-bold text-[#142523] tabular-nums">
+                        <span className="text-3xl font-bold text-[#0F172A] tabular-nums">
                           {formatPlanPriceBn(activePrice)}
                         </span>
                         {isPriced && (
-                          <span className="text-sm font-semibold text-[#556B68]">
+                          <span className="text-sm font-semibold text-[#64748B]">
                             / {useYearly ? 'বছর' : 'মাস'}
                           </span>
                         )}
@@ -702,26 +702,26 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                     {/* Numeric Limits from real payPlans */}
                     <div className="space-y-2 text-sm mb-5">
                       <div className="flex items-center justify-between py-1">
-                        <span className="text-[#4F6360]">স্টোর সীমা</span>
-                        <span className="font-bold text-[#142523]">
+                        <span className="text-[#64748B]">স্টোর সীমা</span>
+                        <span className="font-bold text-[#0F172A]">
                           {formatLimitBn(plan.storeLimit)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between py-1">
-                        <span className="text-[#4F6360]">অ্যান্ড্রয়েড ডিভাইস</span>
-                        <span className="font-bold text-[#142523]">
+                        <span className="text-[#64748B]">অ্যান্ড্রয়েড ডিভাইস</span>
+                        <span className="font-bold text-[#0F172A]">
                           {formatLimitBn(plan.deviceLimit)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between py-1">
-                        <span className="text-[#4F6360]">দৈনিক পেমেন্ট সেশন</span>
-                        <span className="font-bold text-[#142523]">
+                        <span className="text-[#64748B]">দৈনিক পেমেন্ট সেশন</span>
+                        <span className="font-bold text-[#0F172A]">
                           {formatLimitBn(plan.dailySessionCap)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between py-1">
-                        <span className="text-[#4F6360]">টিম মেম্বার</span>
-                        <span className="font-bold text-[#142523]">
+                        <span className="text-[#64748B]">টিম মেম্বার</span>
+                        <span className="font-bold text-[#0F172A]">
                           {plan.features.members > 0
                             ? `${toBanglaDigits(plan.features.members)} জন`
                             : 'শুধু মালিক'}
@@ -730,7 +730,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                     </div>
 
                     {/* Enabled Features */}
-                    <ul className="space-y-2.5 text-sm text-[#243B38] mb-6">
+                    <ul className="space-y-2.5 text-sm text-[#334155] mb-6">
                       {PLAN_FEATURE_LABELS_BN.filter((f) => plan.features[f.key]).map((feat) => (
                         <li key={feat.key} className="flex items-start gap-2.5">
                           <Check className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
@@ -757,7 +757,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                     data-testid={`select-plan-btn-${plan.id}`}
                     className={`w-full min-h-[48px] px-5 py-3 rounded-2xl font-bold text-base transition-colors inline-flex items-center justify-center gap-2 ${
                       isPriced
-                        ? 'bg-[#F2A007] hover:bg-[#DC9005] text-[#1A1611] shadow-sm'
+                        ? 'bg-[#0F766E] hover:bg-[#115E59] text-white shadow-sm'
                         : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                     }`}
                   >
@@ -774,7 +774,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       {/* EDITABLE FAQ SECTION */}
       {landing.faqs.length > 0 && (
         <section className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-          <h2 className="text-2xl sm:text-3xl font-bold text-[#0B3B36] text-center tracking-tight mb-7">
+          <h2 className="text-2xl sm:text-3xl font-bold text-[#0F172A] text-center tracking-tight mb-7">
             সাধারণ প্রশ্ন ও উত্তর
           </h2>
           <div className="space-y-3">
@@ -783,13 +783,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               return (
                 <div
                   key={faq.id}
-                  className="bg-white rounded-2xl border border-[#E8DEC8] overflow-hidden"
+                  className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
                 >
                   <button
                     type="button"
                     onClick={() => setOpenFaqId(isOpen ? null : faq.id)}
                     aria-expanded={isOpen}
-                    className="w-full min-h-[52px] px-5 py-4 flex items-center justify-between gap-4 text-left font-bold text-[#0B3B36] hover:bg-[#FFF9EC]/60 transition-colors"
+                    className="w-full min-h-[52px] px-5 py-4 flex items-center justify-between gap-4 text-left font-bold text-[#0F172A] hover:bg-slate-50 transition-colors"
                   >
                     <span className="text-base">{faq.question}</span>
                     <ChevronDown
@@ -799,7 +799,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                     />
                   </button>
                   {isOpen && (
-                    <div className="px-5 pb-5 text-sm sm:text-base text-[#39504D] leading-relaxed border-t border-[#F4ECD9] pt-3.5">
+                    <div className="px-5 pb-5 text-sm sm:text-base text-[#334155] leading-relaxed border-t border-slate-200 pt-3.5">
                       {faq.answer}
                     </div>
                   )}
@@ -810,9 +810,9 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         </section>
       )}
 
-      {/* FINAL MARIGOLD CTA BAND */}
+      {/* FINAL CTA BAND */}
       <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-12">
-        <div className="rounded-3xl bg-gradient-to-r from-[#0B3B36] to-[#0F766E] text-white p-7 sm:p-10 text-center space-y-5 shadow-lg">
+        <div className="rounded-3xl bg-[#0F766E] text-white p-7 sm:p-10 text-center space-y-5 shadow-lg">
           <h2 className="text-2xl sm:text-3xl font-bold leading-snug max-w-2xl mx-auto">
             {landing.finalCtaHeadline}
           </h2>
@@ -825,7 +825,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             <button
               type="button"
               onClick={scrollToPricing}
-              className="min-h-[48px] px-7 py-3.5 rounded-2xl bg-[#F2A007] hover:bg-[#DC9005] text-[#1A1611] font-bold text-base shadow-md transition-colors inline-flex items-center justify-center gap-2"
+              className="min-h-[48px] px-7 py-3.5 rounded-2xl bg-white hover:bg-teal-50 text-[#0F766E] font-bold text-base shadow-md transition-colors inline-flex items-center justify-center gap-2"
             >
               {landing.finalCtaButtonText}
               <ArrowRight className="w-4.5 h-4.5" />
@@ -835,7 +835,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       </section>
 
       {/* QUIET FOOTER — Support WhatsApp/Phone ONLY if configured; ZERO login links! */}
-      <footer className="border-t border-[#E8DEC8] bg-[#F7F0DF]/70 pb-24 lg:pb-0">
+      <footer className="border-t border-slate-200 bg-white pb-24 lg:pb-0">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7 flex flex-col sm:flex-row items-center justify-between gap-4">
           <PayVerifyBrandMark
             logoUrl={platformConfig.brandLogoUrl}
@@ -844,7 +844,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             size="footer"
           />
 
-          <div className="flex flex-wrap items-center justify-center gap-4 text-sm font-semibold text-[#2A423F]">
+          <div className="flex flex-wrap items-center justify-center gap-4 text-sm font-semibold text-[#334155]">
             {whatsappHref && (
               <a
                 href={whatsappHref}
@@ -877,7 +877,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           rel="noopener noreferrer"
           aria-label="WhatsApp সাপোর্ট"
           data-testid="floating-whatsapp-btn"
-          className="fixed right-4 bottom-36 lg:right-6 lg:bottom-22 z-40 w-12 h-12 rounded-full bg-[#16A34A] hover:bg-[#15803D] text-white shadow-xl flex items-center justify-center transition-transform hover:scale-105"
+          className="fixed right-4 bottom-36 lg:right-6 lg:bottom-22 z-40 w-12 h-12 rounded-full bg-[#059669] hover:bg-[#047857] text-white shadow-xl flex items-center justify-center transition-transform hover:scale-105"
         >
           <MessageCircle className="w-6 h-6" />
         </a>
@@ -886,14 +886,14 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       {/* STICKY MOBILE BOTTOM BAR (compact <=15% viewport height; shows trial button ONLY when trialPlanId is configured) */}
       {!isPreview && showMobileSticky && (
         <div
-          className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E8DEC8] px-3 py-2.5 shadow-lg"
+          className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2.5 shadow-lg"
           data-testid="mobile-sticky-bar"
         >
           <div className="flex items-center gap-2 max-w-md mx-auto">
             <button
               type="button"
               onClick={scrollToPricing}
-              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#F2A007] hover:bg-[#DC9005] text-[#1A1611] font-bold text-sm"
+              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-sm transition-colors"
             >
               প্যাকেজ দেখুন
             </button>
@@ -901,7 +901,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               <button
                 type="button"
                 onClick={() => onStartTrial(configuredTrialPlan)}
-                className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#0B3B36] hover:bg-[#0F766E] text-white font-bold text-sm"
+                className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-white border border-[#0F766E] hover:bg-teal-50 text-[#0F766E] font-bold text-sm transition-colors"
               >
                 ফ্রি ট্রায়াল
               </button>

@@ -471,7 +471,7 @@ export const StoreSettingsView: React.FC = () => {
       {isSuspendedByAdmin && (
         <div
           data-testid="store-settings-admin-suspended-note"
-          className="px-4 py-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007] text-sm font-semibold text-[#142523]"
+          className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-sm font-semibold text-amber-900"
         >
           {STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN}
         </div>
@@ -1405,17 +1405,20 @@ export const StoreSettingsView: React.FC = () => {
       {/* Confirmation Dialog for Member Removal */}
       {pendingConfirm && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="pv-modal-backdrop"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-slate-900">টিম মেম্বার সরাবেন?</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">টিম মেম্বার সরাবেন?</h2>
               <button
                 type="button"
                 onClick={() => setPendingConfirm(null)}
-                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>

@@ -104,7 +104,7 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
 
   return (
     <div
-      className="min-h-screen bg-[#F6F8FB] text-slate-900 flex flex-col"
+      className="min-h-screen bg-[#F6F8F7] text-[#0F172A] flex flex-col"
       data-testid="public-app-download-page"
     >
       {/* Top Bar */}
@@ -163,7 +163,7 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
                 <div className="flex items-start sm:items-center gap-4">
                   {/* PayVerify Android App এর আইকন */}
-                  <div className="w-16 h-16 rounded-2xl bg-teal-700 text-white flex items-center justify-center shadow-sm shrink-0">
+                  <div className="w-16 h-16 rounded-2xl bg-[#0F766E] text-white flex items-center justify-center shadow-sm shrink-0">
                     <Smartphone className="w-8 h-8" />
                   </div>
                   <div className="space-y-1.5">
@@ -274,7 +274,7 @@ export const AppDownloadPage: React.FC<AppDownloadPageProps> = ({ onBackToDashbo
                     className={`w-full min-h-[54px] px-6 py-3.5 rounded-2xl text-white text-base font-bold flex items-center justify-center gap-2.5 shadow-sm transition-colors disabled:opacity-70 ${
                       publishedAppRelease.mandatory
                         ? 'bg-rose-600 hover:bg-rose-700'
-                        : 'bg-teal-700 hover:bg-teal-800'
+                        : 'bg-[#0F766E] hover:bg-[#115E59]'
                     }`}
                   >
                     <Download className="w-5 h-5" />

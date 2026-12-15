@@ -5,10 +5,14 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
+  Eye,
   FlaskConical,
+  Loader2,
   Plus,
   Search,
+  Share2,
   Trash2,
   X,
   XCircle,
@@ -20,6 +24,19 @@ import {
   formatCountdown,
   takaToPaisa,
 } from '../lib/money';
+import {
+  BUTTON_WAITING_LABEL_BN,
+  maskSenderPhone,
+  matchesSessionOrderSearch,
+  resolvePrimaryOrderId,
+  resolveSecondaryMerchantOrderId,
+} from '../lib/checkoutFlow';
+import {
+  buildPaymentSlipData,
+  canSharePaymentSlipFile,
+  downloadOrSharePaymentSlip,
+} from '../lib/paymentSlip';
+import { copyTextToClipboard } from '../lib/clipboard';
 import {
   buildTestHistoryEntries,
   getTestSessionDisplayState,
@@ -101,6 +118,14 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
+  // Transaction / Session Detail Modal (Order IDs + PNG slip download/share)
+  const [detailTarget, setDetailTarget] = useState<PaySessionDoc | null>(null);
+  const [detailCopiedField, setDetailCopiedField] = useState<'order' | 'merchantOrder' | 'trx' | null>(null);
+  const [slipBusyMode, setSlipBusyMode] = useState<'download' | 'share' | null>(null);
+  const [slipNotice, setSlipNotice] = useState<string | null>(null);
+
+  const canShareSlip = useMemo(() => canSharePaymentSlipFile(), []);
+
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -154,19 +179,48 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
   }, [selectedSessionId, selectedPendingSession]);
 
   const filteredSessions = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return storeSessions.filter((s) => {
       const effectiveStatus = getEffectiveSessionStatus(s, nowMs);
       if (filter !== 'all' && effectiveStatus !== filter) return false;
-      if (!q) return true;
-      return (
-        s.orderId.toLowerCase().includes(q) ||
-        s.id.toLowerCase().includes(q) ||
-        s.number.includes(q) ||
-        (s.trxId || '').toLowerCase().includes(q)
-      );
+      return matchesSessionOrderSearch(s, search);
     });
   }, [storeSessions, filter, search, nowMs]);
+
+  const handleDetailCopy = async (field: 'order' | 'merchantOrder' | 'trx', text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setDetailCopiedField(field);
+      window.setTimeout(
+        () => setDetailCopiedField((prev) => (prev === field ? null : prev)),
+        2000
+      );
+    }
+  };
+
+  const handleDetailSlipAction = async (mode: 'download' | 'share') => {
+    if (!detailTarget || slipBusyMode) return;
+    setSlipBusyMode(mode);
+    setSlipNotice(null);
+    try {
+      const slipData = buildPaymentSlipData({
+        storeName: selectedStore?.name || 'PayVerify',
+        displayOrderId: detailTarget.displayOrderId,
+        orderId: detailTarget.orderId,
+        sessionId: detailTarget.id,
+        payablePaisa: detailTarget.payablePaisa,
+        method: detailTarget.method,
+        trxId: detailTarget.trxId,
+        sender: detailTarget.sender,
+        paidAtMs: detailTarget.paidAtMs ?? detailTarget.createdAtMs,
+        isTest: detailTarget.isTest,
+      });
+      await downloadOrSharePaymentSlip(slipData, mode);
+    } catch {
+      setSlipNotice('স্লিপ তৈরি করা যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setSlipBusyMode(null);
+    }
+  };
 
   const buildCustomerPayLink = (sessionId: string): string => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -286,7 +340,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
               }}
               title={
                 selectedPendingSession
-                  ? `অর্ডার ${selectedPendingSession.orderId} ম্যানুয়াল যাচাই করুন`
+                  ? `অর্ডার ${resolvePrimaryOrderId(selectedPendingSession)} ম্যানুয়াল যাচাই করুন`
                   : 'নিচের তালিকা থেকে একটি অপেক্ষমাণ সেশন নির্বাচন করুন'
               }
               data-testid="manual-verify-selected-btn"
@@ -376,7 +430,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="অর্ডার, নম্বর বা TrxID খুঁজুন..."
+            placeholder="Order ID, নম্বর বা TrxID খুঁজুন..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
           />
         </div>
@@ -415,6 +469,8 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                   const isSelectable = showSelectionColumn && isActivePendingSession(s, nowMs);
                   const isSelected = isSelectable && selectedSessionId === s.id;
                   const testDisplay = s.isTest ? getTestSessionDisplayState(s, nowMs) : null;
+                  const primaryOrderId = resolvePrimaryOrderId(s);
+                  const secondaryMerchantOrderId = resolveSecondaryMerchantOrderId(s);
                   return (
                     <tr
                       key={s.id}
@@ -443,7 +499,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                               onChange={() =>
                                 setSelectedSessionId((prev) => (prev === s.id ? null : s.id))
                               }
-                              aria-label={`সেশন ${s.orderId} নির্বাচন করুন`}
+                              aria-label={`সেশন ${primaryOrderId} নির্বাচন করুন`}
                               className="w-4 h-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
                             />
                           ) : (
@@ -453,11 +509,19 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                       )}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-slate-900 font-mono text-xs">
-                            {s.orderId}
+                          <span
+                            className="font-bold text-slate-900 font-mono text-xs"
+                            data-testid="session-primary-order-id"
+                          >
+                            {primaryOrderId}
                           </span>
                           {s.isTest && <TestModeBadge />}
                         </div>
+                        {secondaryMerchantOrderId && (
+                          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                            মার্চেন্ট অর্ডার: {secondaryMerchantOrderId}
+                          </div>
+                        )}
                         <div className="text-[11px] text-slate-400 mt-0.5">
                           {s.isTest
                             ? s.testType === 'simulation'
@@ -522,6 +586,21 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailTarget(s);
+                              setDetailCopiedField(null);
+                              setSlipNotice(null);
+                            }}
+                            title="লেনদেনের বিস্তারিত ও স্লিপ দেখুন"
+                            data-testid={`session-detail-btn-${s.id}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            বিস্তারিত
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => void copyLink(s.id)}
@@ -655,14 +734,17 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
 
       {/* Create Manual Session Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 max-h-[92vh] overflow-y-auto">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6">
+            <div className="sm:hidden flex justify-center pb-3">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2 mb-4">
-              <h2 className="text-lg font-bold text-slate-900">নতুন ম্যানুয়াল সেশন</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">নতুন ম্যানুয়াল সেশন</h2>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -682,6 +764,9 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                     সেশন সফলভাবে তৈরি হয়েছে
                   </div>
                   <div className="text-xs text-emerald-900 space-y-1 font-mono">
+                    {createdSession.displayOrderId && (
+                      <div className="font-bold">Order ID: {createdSession.displayOrderId}</div>
+                    )}
                     <div>Session ID: {createdSession.sessionId}</div>
                     <div>নম্বর: {createdSession.number}</div>
                     <div>প্রদেয়: {formatBdt(createdSession.payablePaisa)}</div>
@@ -856,14 +941,17 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
 
       {/* Manual Confirm Modal (Mandatory Note) */}
       {confirmTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6">
+            <div className="sm:hidden flex justify-center pb-3">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2 mb-4">
-              <h2 className="text-lg font-bold text-slate-900">ম্যানুয়াল কনফার্ম</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">ম্যানুয়াল কনফার্ম</h2>
               <button
                 type="button"
                 onClick={() => setConfirmTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -872,8 +960,14 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
 
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1 mb-4">
               <div>
-                অর্ডার: <strong className="font-mono">{confirmTarget.orderId}</strong>
+                Order ID: <strong className="font-mono">{resolvePrimaryOrderId(confirmTarget)}</strong>
               </div>
+              {resolveSecondaryMerchantOrderId(confirmTarget) && (
+                <div>
+                  মার্চেন্ট অর্ডার:{' '}
+                  <strong className="font-mono">{resolveSecondaryMerchantOrderId(confirmTarget)}</strong>
+                </div>
+              )}
               <div>
                 প্রদেয় টাকা: <strong>{formatBdt(confirmTarget.payablePaisa)}</strong>
               </div>
@@ -921,6 +1015,243 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Transaction / Session Detail Modal with Slip Download */}
+      {detailTarget && (() => {
+        const detailStatus = getEffectiveSessionStatus(detailTarget, nowMs);
+        const primaryOrderId = resolvePrimaryOrderId(detailTarget);
+        const secondaryMerchantOrderId = resolveSecondaryMerchantOrderId(detailTarget);
+        const maskedSender = maskSenderPhone(detailTarget.sender);
+        const isPaid = detailStatus === 'paid';
+        return (
+          <div
+            className="pv-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            data-testid="session-detail-modal"
+          >
+            <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+              <div className="sm:hidden flex justify-center -mt-1 pb-1">
+                <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-[#0F172A] truncate">লেনদেনের বিস্তারিত</h2>
+                  {detailTarget.isTest && <TestModeBadge />}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailTarget(null)}
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                  aria-label="বন্ধ করুন"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 divide-y divide-slate-200/80 text-xs">
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">Order ID</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="font-mono font-bold text-slate-900 text-sm truncate"
+                      data-testid="detail-primary-order-id"
+                    >
+                      {primaryOrderId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleDetailCopy('order', primaryOrderId)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                    >
+                      {detailCopiedField === 'order' ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          কপি হয়েছে
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          কপি
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {secondaryMerchantOrderId && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-slate-500 font-semibold">মার্চেন্ট অর্ডার ID</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="font-mono font-semibold text-slate-700 truncate"
+                        data-testid="detail-merchant-order-id"
+                      >
+                        {secondaryMerchantOrderId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDetailCopy('merchantOrder', secondaryMerchantOrderId)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                      >
+                        {detailCopiedField === 'merchantOrder' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            কপি হয়েছে
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            কপি
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">অবস্থা</span>
+                  <SessionStatusChip status={detailStatus} manual={detailTarget.manual} />
+                </div>
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">পরিশোধিত পরিমাণ</span>
+                  <span className="font-bold text-slate-900 text-sm tabular-nums">
+                    {formatBdt(detailTarget.payablePaisa)}
+                  </span>
+                </div>
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">মাধ্যম</span>
+                  <WalletMethodChip method={detailTarget.method} />
+                </div>
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">Transaction ID</span>
+                  {detailTarget.trxId ? (
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono font-semibold text-slate-900 truncate">
+                        {detailTarget.trxId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDetailCopy('trx', detailTarget.trxId || '')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                      >
+                        {detailCopiedField === 'trx' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            কপি হয়েছে
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            কপি
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
+                </div>
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">প্রেরক নম্বর</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {maskedSender || '—'}
+                  </span>
+                </div>
+
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-slate-500 font-semibold">তৈরির সময়</span>
+                  <span className="text-slate-700 text-right">
+                    {formatBanglaDateTime(detailTarget.createdAtMs)}
+                  </span>
+                </div>
+
+                {detailTarget.paidAtMs && (
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-slate-500 font-semibold">পেমেন্টের সময়</span>
+                    <span className="text-slate-800 font-medium text-right">
+                      {formatBanglaDateTime(detailTarget.paidAtMs)}
+                    </span>
+                  </div>
+                )}
+
+                {detailTarget.manualNote && (
+                  <div className="px-4 py-2.5 flex items-start justify-between gap-3">
+                    <span className="text-slate-500 font-semibold shrink-0">নোট</span>
+                    <span className="text-slate-700 text-right">{detailTarget.manualNote}</span>
+                  </div>
+                )}
+              </div>
+
+              {slipNotice && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {slipNotice}
+                </div>
+              )}
+
+              {isPaid && (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={slipBusyMode !== null}
+                    onClick={() => void handleDetailSlipAction('download')}
+                    data-testid="detail-download-slip-btn"
+                    className="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+                  >
+                    {slipBusyMode === 'download' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {BUTTON_WAITING_LABEL_BN}
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4" />
+                        পেমেন্ট স্লিপ ডাউনলোড করুন
+                      </>
+                    )}
+                  </button>
+                  {canShareSlip && (
+                    <button
+                      type="button"
+                      disabled={slipBusyMode !== null}
+                      onClick={() => void handleDetailSlipAction('share')}
+                      data-testid="detail-share-slip-btn"
+                      className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+                    >
+                      {slipBusyMode === 'share' ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          {BUTTON_WAITING_LABEL_BN}
+                        </>
+                      ) : (
+                        <>
+                          <Share2 className="w-4 h-4" />
+                          স্লিপ শেয়ার করুন
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDetailTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  বন্ধ করুন
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <TestVerificationModal
         open={showTestModal}

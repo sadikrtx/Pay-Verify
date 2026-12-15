@@ -51,7 +51,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F8FB] flex items-center justify-center p-5">
+    <div className="min-h-screen bg-[#F6F8F7] flex items-center justify-center p-4 sm:p-5">
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-7 sm:p-8 space-y-6">
         <div className="flex items-center justify-between gap-2">
           <PayVerifyBrandMark size="md" />

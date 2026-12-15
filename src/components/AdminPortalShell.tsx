@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, KeyRound, LogOut, Menu, Shield, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Bell,
+  CheckCircle2,
+  KeyRound,
+  LogOut,
+  Shield,
+  UserCircle2,
+  X,
+} from 'lucide-react';
 import { usePayVerify } from '../lib/store';
+import { buildAdminMobileNavModel } from '../lib/mobileNav';
+import { MobileBottomNav } from './MobileBottomNav';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import {
   buildAdminNavItems,
@@ -95,7 +106,7 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
   const [adminTab, setAdminTab] = useState<AdminTab>(() =>
     resolveDefaultAdminTab(readInitialUrlArea(), isSuperAdmin)
   );
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
 
   // Redirect Super Admin from legacy ?area=payments to the single platform_store view
   useEffect(() => {
@@ -122,7 +133,7 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
 
   const handleSelectAdminTab = (nextTab: AdminTab) => {
     setAdminTab(nextTab);
-    setMobileMenuOpen(false);
+    setMoreSheetOpen(false);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       if (!url.pathname.startsWith('/admin')) {
@@ -133,6 +144,15 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
       window.history.replaceState({}, '', url.pathname + url.search);
     }
   };
+
+  const mobileNavModel = useMemo(
+    () => buildAdminMobileNavModel(visibleNavItems, adminTab),
+    [visibleNavItems, adminTab]
+  );
+  const canOpenNotifications = useMemo(
+    () => visibleNavItems.some((item) => item.id === 'notifications'),
+    [visibleNavItems]
+  );
 
   const activeNavMeta = visibleNavItems.find((item) => item.id === adminTab);
   const activeSectionLabel = activeNavMeta?.label || 'অ্যাডমিন পোর্টাল';
@@ -182,7 +202,7 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
 
     return (
       <div
-        className="min-h-screen bg-[#F6F8FB] text-slate-900 flex flex-col items-center justify-center px-4 py-10"
+        className="min-h-screen bg-[#F6F8F7] text-[#334155] flex flex-col items-center justify-center px-4 py-10"
         data-testid="staff-forced-password-change-screen"
       >
         <div className="w-full max-w-md space-y-5">
@@ -305,7 +325,7 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
     setPwConfirm('');
     setPwError(null);
     setPwSuccess(null);
-    setMobileMenuOpen(false);
+    setMoreSheetOpen(false);
     setPasswordModalOpen(true);
   };
 
@@ -337,12 +357,12 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
 
   return (
     <div
-      className="min-h-screen bg-[#F6F8FB] text-slate-900 flex flex-col lg:flex-row"
+      className="min-h-screen bg-[#F6F8F7] text-[#334155] flex flex-col lg:flex-row"
       data-testid="admin-portal-shell"
     >
       {/* Desktop Sidebar — ONLY Admin sections, NEVER Merchant nav or store switcher */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200/80 z-30">
-        <div className="px-5 py-3.5 border-b border-slate-100 space-y-2">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
+        <div className="px-5 py-3.5 border-b border-slate-200 space-y-2">
           <div className="min-w-0">
             <PayVerifyBrandMark
               logoUrl={platformConfig.brandLogoUrl}
@@ -352,10 +372,10 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
             />
           </div>
           <div
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] font-bold text-indigo-800"
+            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-xs font-semibold text-[#0F766E]"
             data-testid="admin-portal-badge"
           >
-            <Shield className="w-3.5 h-3.5 text-indigo-700" />
+            <Shield className="w-3.5 h-3.5 text-[#0F766E]" />
             অ্যাডমিন পোর্টাল
           </div>
         </div>
@@ -370,26 +390,28 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
                 type="button"
                 data-testid={`admin-nav-${item.id}`}
                 onClick={() => handleSelectAdminTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors text-left ${
+                className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors text-left ${
                   active
-                    ? 'bg-indigo-50 text-indigo-800 border border-indigo-200/70'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+                    ? 'bg-teal-50 text-[#0F766E] border border-teal-200'
+                    : 'text-[#334155] hover:bg-slate-50 hover:text-[#0F172A] border border-transparent'
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      active ? 'text-indigo-700' : 'text-slate-400'
+                    className={`w-[18px] h-[18px] shrink-0 ${
+                      active ? 'text-[#0F766E]' : 'text-slate-400'
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
                 </span>
                 {typeof item.badge === 'number' && item.badge > 0 && (
                   <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums shrink-0 ${
-                      active
-                        ? 'bg-indigo-100 text-indigo-800'
-                        : 'bg-slate-100 text-slate-700'
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums shrink-0 ${
+                      item.id === 'notifications'
+                        ? 'bg-rose-50 border border-rose-200 text-[#E11D48]'
+                        : active
+                          ? 'bg-teal-100 text-[#0F766E]'
+                          : 'bg-slate-100 text-slate-600'
                     }`}
                   >
                     {item.badge.toLocaleString('bn-BD')}
@@ -400,39 +422,42 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-100 space-y-2.5">
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-800 truncate">{adminDisplayName}</span>
-              <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-800 shrink-0">
+              <span className="text-xs font-bold text-[#0F172A] truncate">{adminDisplayName}</span>
+              <span className="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[11px] font-semibold text-[#0F766E] shrink-0">
                 {adminRoleLabel}
               </span>
             </div>
-            <div className="text-[11px] text-slate-500 truncate font-mono">{adminEmail}</div>
+            <div className="text-xs text-[#64748B] truncate font-mono">{adminEmail}</div>
           </div>
           <button
             type="button"
             data-testid="admin-change-password-btn"
             onClick={openPasswordModal}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
           >
-            <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+            <KeyRound className="w-4 h-4 text-slate-500" />
             {authMetadata.hasPasswordProvider ? 'পাসওয়ার্ড পরিবর্তন' : 'পাসওয়ার্ড সেট করুন'}
           </button>
           <button
             type="button"
             data-testid="admin-portal-signout-btn"
             onClick={onSignOut}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 transition-colors"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
             সাইন আউট
           </button>
         </div>
       </aside>
 
-      {/* Mobile Top Bar (360px friendly) */}
-      <header className="lg:hidden sticky top-0 z-30 h-14 bg-white border-b border-slate-200/80 px-4 flex items-center justify-between gap-2">
+      {/* Mobile Slim Top Bar (logo left, notifications + profile right — no hamburger menu) */}
+      <header
+        className="lg:hidden sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-2"
+        data-testid="admin-mobile-top-header"
+      >
         <div className="flex items-center gap-2 min-w-0">
           <PayVerifyBrandMark
             logoUrl={platformConfig.brandLogoUrl}
@@ -440,88 +465,50 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
             variant="dark"
             size="sm"
           />
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-800 shrink-0">
-            <Shield className="w-3 h-3 text-indigo-700" />
-            অ্যাডমিন পোর্টাল
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[11px] font-semibold text-[#0F766E] shrink-0">
+            <Shield className="w-3 h-3 text-[#0F766E]" />
+            অ্যাডমিন
           </span>
         </div>
 
-        <button
-          type="button"
-          data-testid="admin-mobile-menu-btn"
-          onClick={() => setMobileMenuOpen((v) => !v)}
-          className="p-2 rounded-lg text-slate-600 hover:bg-slate-100 shrink-0"
-          aria-label="অ্যাডমিন মেনু"
-        >
-          {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        </button>
-      </header>
-
-      {/* Mobile Slide-down Drawer */}
-      {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-x-0 top-14 z-40 bg-white border-b border-slate-200 shadow-lg p-3 space-y-1 max-h-[82vh] overflow-y-auto">
-          {visibleNavItems.map((item) => {
-            const Icon = item.icon;
-            const active = adminTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectAdminTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold ${
-                  active
-                    ? 'bg-indigo-50 text-indigo-800'
-                    : 'text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+        <div className="flex items-center gap-1 shrink-0">
+          {canOpenNotifications && (
+            <button
+              type="button"
+              data-testid="admin-mobile-notifications-btn"
+              onClick={() => handleSelectAdminTab('notifications')}
+              className={`relative min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-colors ${
+                adminTab === 'notifications'
+                  ? 'bg-teal-50 text-[#0F766E]'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              aria-label="বিজ্ঞপ্তি"
+            >
+              <Bell className="w-5 h-5" />
+              {unreadAdminNotificationsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-bold flex items-center justify-center tabular-nums leading-none">
+                  {unreadAdminNotificationsCount > 99
+                    ? '৯৯+'
+                    : unreadAdminNotificationsCount.toLocaleString('bn-BD')}
                 </span>
-                {typeof item.badge === 'number' && item.badge > 0 && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-700 tabular-nums shrink-0">
-                    {item.badge.toLocaleString('bn-BD')}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          <div className="pt-2 mt-2 border-t border-slate-100 space-y-2 px-1">
-            <div className="flex items-center justify-between text-xs gap-2">
-              <span className="font-semibold text-slate-800 truncate">{adminEmail}</span>
-              <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold shrink-0">
-                {adminRoleLabel}
-              </span>
-            </div>
-            <button
-              type="button"
-              data-testid="admin-mobile-change-password-btn"
-              onClick={openPasswordModal}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <KeyRound className="w-4 h-4 text-slate-500" />
-              {authMetadata.hasPasswordProvider ? 'পাসওয়ার্ড পরিবর্তন' : 'পাসওয়ার্ড সেট করুন'}
+              )}
             </button>
-            <button
-              type="button"
-              data-testid="admin-portal-mobile-signout-btn"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onSignOut();
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100"
-            >
-              <LogOut className="w-4 h-4" />
-              সাইন আউট
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            data-testid="admin-mobile-profile-btn"
+            onClick={() => setMoreSheetOpen(true)}
+            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 transition-colors"
+            aria-label="অ্যাডমিন প্রোফাইল ও মেনু"
+          >
+            <UserCircle2 className="w-5 h-5" />
+          </button>
         </div>
-      )}
+      </header>
 
       {/* Main Admin Content */}
       <main className="flex-1 lg:pl-64 min-w-0">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 sm:pb-20">
+        <div className="max-w-6xl mx-auto px-4 lg:px-6 pt-4 sm:pt-6 pb-24 lg:pb-12">
           <SuperAdminView
             embeddedInAdminShell
             activeTabOverride={adminTab}
@@ -531,20 +518,75 @@ export const AdminPortalShell: React.FC<AdminPortalShellProps> = ({
         </div>
       </main>
 
-      {/* Self-service Password Change Modal */}
+      {/* Fixed Mobile Bottom Navigation + Permission-Filtered আরও Sheet (< lg) */}
+      <MobileBottomNav
+        portal="admin"
+        model={mobileNavModel}
+        activeTab={adminTab}
+        onSelectTab={handleSelectAdminTab}
+        moreOpen={moreSheetOpen}
+        onMoreOpenChange={setMoreSheetOpen}
+        sheetTitle="অ্যাডমিন মেনু"
+        sheetHeaderContent={
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#F6F8F7] border border-slate-200 flex items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-bold text-[#0F172A] truncate">{adminDisplayName}</div>
+              <div className="font-mono text-[#64748B] truncate">{adminEmail}</div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[11px] font-semibold text-[#0F766E] shrink-0">
+              {adminRoleLabel}
+            </span>
+          </div>
+        }
+        sheetFooterContent={
+          <div className="space-y-2">
+            <button
+              type="button"
+              data-testid="admin-mobile-change-password-btn"
+              onClick={openPasswordModal}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
+            >
+              <KeyRound className="w-4 h-4 text-slate-500" />
+              {authMetadata.hasPasswordProvider ? 'পাসওয়ার্ড পরিবর্তন' : 'পাসওয়ার্ড সেট করুন'}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-portal-mobile-signout-btn"
+              onClick={() => {
+                setMoreSheetOpen(false);
+                onSignOut();
+              }}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-sm font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              সাইন আউট
+            </button>
+          </div>
+        }
+      />
+
+      {/* Self-service Password Change Modal (Bottom Sheet on mobile, Centered Dialog on desktop) */}
       {passwordModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          className="pv-modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPasswordModalOpen(false);
+          }}
+        >
           <div
-            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4"
+            className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4"
             data-testid="admin-change-password-modal"
           >
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="sm:hidden flex justify-center -mt-2 pb-1">
+              <span className="w-10 h-1.5 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-[#0F766E] flex items-center justify-center shrink-0">
                   <KeyRound className="w-4.5 h-4.5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-bold text-[#0F172A]">
                     {authMetadata.hasPasswordProvider ? 'পাসওয়ার্ড পরিবর্তন করুন' : 'পাসওয়ার্ড সেট করুন'}
                   </h2>
                   <p className="text-[11px] font-mono text-slate-500">{adminEmail}</p>

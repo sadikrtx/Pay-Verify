@@ -11,6 +11,10 @@ import {
 import { usePayVerify } from '../lib/store';
 import { formatBanglaDateTime, formatBdt } from '../lib/money';
 import {
+  resolvePrimaryOrderId,
+  resolveSecondaryMerchantOrderId,
+} from '../lib/checkoutFlow';
+import {
   explainUnmatchedSmsReasonBn,
   isActivePendingSession,
   maskSmsWalletBalance,
@@ -266,8 +270,7 @@ export const UnmatchedSmsView: React.FC = () => {
                         <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
                           <span className="inline-flex items-center gap-2">
                             <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: '#F2A007' }}
+                              className="w-2 h-2 rounded-full shrink-0 bg-amber-600"
                               aria-hidden="true"
                             />
                             <span>স্টোর নির্ধারণ হয়নি</span>
@@ -333,14 +336,17 @@ export const UnmatchedSmsView: React.FC = () => {
 
       {/* Attach to same-amount active waiting session modal (selected store only) */}
       {matchTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6">
+            <div className="sm:hidden flex justify-center pb-3">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-2 mb-4">
-              <h2 className="text-lg font-bold text-slate-900">সমপরিমাণ সেশনে যুক্ত করুন</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">সমপরিমাণ সেশনে যুক্ত করুন</h2>
               <button
                 type="button"
                 onClick={() => setMatchTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                 aria-label="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -380,11 +386,16 @@ export const UnmatchedSmsView: React.FC = () => {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                   >
                     <option value="">— সেশন বাছাই করুন —</option>
-                    {sameAmountWaitingSessions.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.orderId} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
-                      </option>
-                    ))}
+                    {sameAmountWaitingSessions.map((s) => {
+                      const primary = resolvePrimaryOrderId(s);
+                      const secondary = resolveSecondaryMerchantOrderId(s);
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {primary}
+                          {secondary ? ` (${secondary})` : ''} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 

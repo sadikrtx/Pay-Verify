@@ -275,12 +275,10 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
   const isInside = mode === 'inside';
   const quickQuestions = isInside ? INSIDE_CHAT_QUICK_QUESTIONS : PUBLIC_CHAT_QUICK_QUESTIONS;
 
-  // Position cleanly so 360px CTA bar (landing) and forms/buttons (dashboard) are NEVER covered
-  const launcherPositionClass = isInside
-    ? 'fixed right-4 bottom-4 sm:right-6 sm:bottom-6 z-40'
-    : hasMobileStickyBar
-      ? 'fixed right-4 bottom-20 lg:right-6 lg:bottom-6 z-40'
-      : 'fixed right-4 bottom-4 sm:right-6 sm:bottom-6 z-40';
+  // Position cleanly above mobile bottom nav (portals) or sticky CTA bar (landing)
+  const launcherPositionClass = hasMobileStickyBar
+    ? 'fixed right-4 bottom-20 lg:right-6 lg:bottom-6 z-40'
+    : 'fixed right-4 bottom-4 sm:right-6 sm:bottom-6 z-40';
 
   const whatsappHref = publicKnowledge.support.whatsapp
     ? `https://wa.me/${publicKnowledge.support.whatsapp.replace(/[^\d]/g, '').replace(/^01/, '8801')}`
@@ -303,16 +301,12 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
           data-testid="support-widget-trigger"
           data-widget-mode={mode}
           aria-label={embedConfig.buttonLabel}
-          className={`${launcherPositionClass} inline-flex items-center gap-2 rounded-full font-bold shadow-lg transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 ${
-            isInside
-              ? 'h-12 px-4 bg-[#0B3B36] hover:bg-[#0F766E] text-white text-sm border border-teal-400/25 focus:ring-teal-500'
-              : 'h-12 px-4 bg-[#0F766E] hover:bg-[#0B3B36] text-white text-sm border border-white/15 focus:ring-[#0F766E]'
-          }`}
+          className={`${launcherPositionClass} inline-flex items-center gap-2 rounded-full font-semibold shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 h-11 px-4 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm border border-[#0F766E] focus:ring-[#0F766E]`}
         >
           {isInside ? (
-            <HelpCircle className="w-4.5 h-4.5 shrink-0 text-teal-200" aria-hidden="true" />
+            <HelpCircle className="w-4 h-4 shrink-0 text-teal-100" aria-hidden="true" />
           ) : (
-            <MessageSquare className="w-4.5 h-4.5 shrink-0 text-teal-100" aria-hidden="true" />
+            <MessageSquare className="w-4 h-4 shrink-0 text-teal-100" aria-hidden="true" />
           )}
           <span className="whitespace-nowrap">{embedConfig.buttonLabel}</span>
         </button>
@@ -326,14 +320,10 @@ export const SupportWidgetHost: React.FC<SupportWidgetHostProps> = ({
           aria-label={embedConfig.buttonLabel}
           data-testid="support-widget-panel"
           data-widget-mode={mode}
-          className="fixed inset-0 sm:inset-auto sm:right-6 sm:bottom-6 z-50 bg-white sm:w-[400px] sm:max-w-[calc(100vw-3rem)] sm:h-[580px] sm:max-h-[calc(100vh-4rem)] sm:rounded-2xl sm:border sm:border-slate-200 sm:shadow-2xl flex flex-col overflow-hidden"
+          className="fixed inset-0 sm:inset-auto sm:right-6 sm:bottom-6 z-50 bg-white sm:w-[400px] sm:max-w-[calc(100vw-3rem)] sm:h-[580px] sm:max-h-[calc(100vh-4rem)] sm:rounded-2xl sm:border sm:border-slate-200 sm:shadow-xl flex flex-col overflow-hidden"
         >
           {/* Header */}
-          <div
-            className={`px-4 py-3.5 flex items-center justify-between gap-3 shrink-0 text-white ${
-              isInside ? 'bg-[#0B3B36]' : 'bg-[#0F766E]'
-            }`}
-          >
+          <div className="px-4 py-3.5 flex items-center justify-between gap-3 shrink-0 text-white bg-[#0F766E]">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
                 {isInside ? (

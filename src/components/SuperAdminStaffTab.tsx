@@ -124,7 +124,7 @@ export const StaffRuleMatrixEditor: React.FC<RuleMatrixEditorProps> = ({
                         data-testid={`${testIdPrefix}-${area.key}-export`}
                         onClick={() => handleToggle(area.key, 'export', Boolean(areaRule.export))}
                         className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none disabled:opacity-50 ${
-                          areaRule.export ? 'bg-indigo-600' : 'bg-slate-300'
+                          areaRule.export ? 'bg-[#0F766E]' : 'bg-slate-300'
                         }`}
                       >
                         <span
@@ -188,14 +188,14 @@ export const StaffRuleMatrixEditor: React.FC<RuleMatrixEditorProps> = ({
                     onClick={() => handleToggle(area.key, 'export', Boolean(areaRule.export))}
                     className={`col-span-2 flex items-center justify-between px-2.5 py-2 rounded-lg border text-xs font-semibold transition-colors ${
                       areaRule.export
-                        ? 'bg-indigo-50/80 border-indigo-200 text-indigo-900'
+                        ? 'bg-teal-50/80 border-teal-200 text-teal-900'
                         : 'bg-slate-50 border-slate-200 text-slate-600'
                     }`}
                   >
                     <span>এক্সপোর্ট</span>
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
-                        areaRule.export ? 'bg-indigo-600' : 'bg-slate-300'
+                        areaRule.export ? 'bg-[#0F766E]' : 'bg-slate-300'
                       }`}
                     />
                   </button>
@@ -760,7 +760,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                               {m.hasCustomOverride && (
                                 <span
                                   data-testid={`staff-custom-badge-${m.email}`}
-                                  className="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold"
+                                  className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F766E] font-semibold"
                                 >
                                   কাস্টম নিয়ম
                                 </span>
@@ -872,7 +872,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                           {m.roleName}
                         </span>
                         {m.hasCustomOverride && (
-                          <span className="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
+                          <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F766E] font-semibold">
                             কাস্টম নিয়ম
                           </span>
                         )}
@@ -1031,10 +1031,13 @@ export const SuperAdminStaffTab: React.FC = () => {
           MODAL: CREATE / EDIT ROLE & RULE MATRIX (PART B & PART C)
          ═══════════════════════════════════════════════════════════════════ */}
       {roleModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-4xl bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 sm:p-6 max-h-[92vh] overflow-y-auto space-y-5">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-4xl p-5 sm:p-6 space-y-5">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                 {editingRole ? `রোল সম্পাদনা: ${editingRole.name}` : 'নতুন রোল তৈরি করুন'}
               </h2>
               <button
@@ -1043,7 +1046,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                   setRoleModalOpen(false);
                   setRoleConfirmWarningCount(null);
                 }}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1128,8 +1131,11 @@ export const SuperAdminStaffTab: React.FC = () => {
           MODAL: DELETE ROLE (BLOCKED IF STAFF ASSIGNED)
          ═══════════════════════════════════════════════════════════════════ */}
       {deleteRoleModalTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             {(() => {
               const count = staffCountByRoleId.get(deleteRoleModalTarget.id) || 0;
               return (
@@ -1195,14 +1201,17 @@ export const SuperAdminStaffTab: React.FC = () => {
           MODAL: ADD NEW STAFF ACCOUNT (PART D)
          ═══════════════════════════════════════════════════════════════════ */}
       {addStaffModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 sm:p-6 max-h-[92vh] overflow-y-auto space-y-5">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-3xl p-5 sm:p-6 space-y-5">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-              <h2 className="text-lg font-bold text-slate-900">নতুন স্টাফ যোগ করুন</h2>
+              <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">নতুন স্টাফ যোগ করুন</h2>
               <button
                 type="button"
                 onClick={() => setAddStaffModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1304,7 +1313,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                     <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
                       <span>কাস্টম নিয়ম (শুধু এই স্টাফের জন্য)</span>
                       {newStaffHasOverride && (
-                        <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[11px] font-bold">
+                        <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F766E] text-[11px] font-semibold">
                           কাস্টম নিয়ম
                         </span>
                       )}
@@ -1327,7 +1336,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                       }
                     }}
                     className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                      newStaffHasOverride ? 'bg-indigo-600' : 'bg-slate-300'
+                      newStaffHasOverride ? 'bg-[#0F766E]' : 'bg-slate-300'
                     }`}
                   >
                     <span
@@ -1373,11 +1382,14 @@ export const SuperAdminStaffTab: React.FC = () => {
           MODAL: EDIT EXISTING STAFF ROLE & CUSTOM OVERRIDE (PART E)
          ═══════════════════════════════════════════════════════════════════ */}
       {editStaffTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 sm:p-6 max-h-[92vh] overflow-y-auto space-y-5">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-3xl p-5 sm:p-6 space-y-5">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-base sm:text-lg font-bold text-[#0F172A]">
                   স্টাফ সম্পাদনা: {editStaffTarget.name}
                 </h2>
                 <div className="text-xs font-mono text-slate-500">{editStaffTarget.email}</div>
@@ -1385,7 +1397,7 @@ export const SuperAdminStaffTab: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditStaffTarget(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1436,7 +1448,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                     <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
                       <span>কাস্টম নিয়ম (শুধু এই স্টাফের জন্য)</span>
                       {editStaffHasOverride && (
-                        <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[11px] font-bold">
+                        <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-[#0F766E] text-[11px] font-semibold">
                           কাস্টম নিয়ম সক্রিয়
                         </span>
                       )}
@@ -1459,7 +1471,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                       }
                     }}
                     className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                      editStaffHasOverride ? 'bg-indigo-600' : 'bg-slate-300'
+                      editStaffHasOverride ? 'bg-[#0F766E]' : 'bg-slate-300'
                     }`}
                   >
                     <span
@@ -1504,8 +1516,11 @@ export const SuperAdminStaffTab: React.FC = () => {
           MODAL: TYPE-TO-CONFIRM REMOVE STAFF (PART E.2)
          ═══════════════════════════════════════════════════════════════════ */}
       {removeStaffTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+        <div className="pv-modal-backdrop">
+          <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6 space-y-4">
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />
@@ -1565,11 +1580,14 @@ export const SuperAdminStaffTab: React.FC = () => {
           MODAL: RESET STAFF PASSWORD (FORCED CHANGE ON NEXT LOGIN)
          ═══════════════════════════════════════════════════════════════════ */}
       {resetPassTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="pv-modal-backdrop">
           <div
-            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-5"
+            className="pv-modal-sheet sm:max-w-lg p-5 sm:p-6 space-y-5"
             data-testid="reset-staff-password-modal"
           >
+            <div className="sm:hidden flex justify-center -mt-1">
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </div>
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">

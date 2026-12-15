@@ -8,6 +8,7 @@ import { BrandedLoginPage } from './components/BrandedLoginPage';
 import { PayVerifyBrandMark } from './components/PayVerifyBrandMark';
 import { AppDownloadPage } from './components/AppDownloadPage';
 import { AdminPortalShell } from './components/AdminPortalShell';
+import { SuperAdminVerificationScreen } from './components/SuperAdminVerificationScreen';
 import { MerchantPortalShell } from './components/MerchantPortalShell';
 import { SupportWidgetHost } from './components/SupportWidgetHost';
 import { CustomChatWidgetInjector } from './components/CustomChatWidgetInjector';
@@ -54,6 +55,8 @@ const PortalRouterShell: React.FC = () => {
     setRoutePortalScope,
     sessionExpiredMessage,
     isAdminPortalUser,
+    superAdminEmailVerificationPending,
+    superAdminVerificationEmail,
     staffBlockedReason,
     clearStaffBlockedReason,
     effectivePlan,
@@ -63,6 +66,7 @@ const PortalRouterShell: React.FC = () => {
     cancelPendingGoogleLink,
     signInWithEmail,
     signUpFunnelAccount,
+    resendSuperAdminVerificationEmail,
     signOutUser,
   } = usePayVerify();
 
@@ -222,10 +226,26 @@ const PortalRouterShell: React.FC = () => {
     isLoadingMatchingPortalSession
   ) {
     return (
-      <div className="min-h-screen bg-[#FFF9EC] flex flex-col items-center justify-center gap-4 p-6">
+      <div className="min-h-screen bg-[#F6F8F7] flex flex-col items-center justify-center gap-4 p-6">
         <PayVerifyBrandMark mode="icon" size="lg" />
         <div className="w-7 h-7 rounded-full border-3 border-[#0F766E] border-t-transparent animate-spin" />
       </div>
+    );
+  }
+
+  // Unverified designated Super Admin email/password login on /admin:
+  // Hard lock stays intact (zero admin UI, sidebar, tabs, or data), showing Bangla verification recovery screen.
+  if (publicRoute === 'admin' && superAdminEmailVerificationPending) {
+    return (
+      <SuperAdminVerificationScreen
+        email={superAdminVerificationEmail}
+        onResend={resendSuperAdminVerificationEmail}
+        onSignOut={() => {
+          void signOutUser().finally(() => {
+            navigatePublic('/admin', 'admin');
+          });
+        }}
+      />
     );
   }
 
@@ -431,7 +451,7 @@ const PortalRouterShell: React.FC = () => {
             navigatePublic('/admin', 'admin');
           });
         }}
-        renderSupportWidget={(activeLabel) => renderSupportWidget(activeLabel, false)}
+        renderSupportWidget={(activeLabel) => renderSupportWidget(activeLabel, true)}
       />
     );
   }
@@ -445,7 +465,7 @@ const PortalRouterShell: React.FC = () => {
           navigatePublic('/login', 'login');
         });
       }}
-      renderSupportWidget={(activeLabel) => renderSupportWidget(activeLabel, false)}
+      renderSupportWidget={(activeLabel) => renderSupportWidget(activeLabel, true)}
     />
   );
 };
