@@ -7,10 +7,15 @@ import {
   buildEmptyPaymentAccounts,
   buildMerchantReturnUrl,
   buildTrxIdHintBn,
+  CLAIM_ACTIVE_POLL_INTERVAL_MS,
+  CLAIM_BACKGROUND_POLL_INTERVAL_MS,
+  CLAIM_WAIT_TIMEOUT_MS,
   computeSquareCropRect,
   deleteMethodNumberRow,
   enforceEnabledRequiresSavedNumber,
   formatBanglaTaka,
+  formatClaimAmountMismatchBn,
+  formatClaimFailureHeadlineBn,
   formatCopyableAmount,
   formatStoreWebsiteDisplay,
   getStoreInitials,
@@ -19,7 +24,9 @@ import {
   mapFailureReasonBn,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  PAID_REDIRECT_DELAY_SECONDS,
   parseCustomInstructionLines,
+  resolveClaimPollOutcome,
   resolveSessionCheckoutOptions,
   resolveStoreCheckoutOptions,
   saveMethodNumberRow,
@@ -618,6 +625,127 @@ describe('checkoutFlow pure logic', () => {
       [{ method: 'bkash', number: '01711000001' }]
     );
   });
+
+  it('resolves claim result states cleanly: paid, amount_mismatch, trxid_used, 90s not_found, late SMS paid, and expired', () => {
+    assert.equal(CLAIM_WAIT_TIMEOUT_MS, 90_000);
+    assert.equal(CLAIM_ACTIVE_POLL_INTERVAL_MS, 3_000);
+    assert.equal(CLAIM_BACKGROUND_POLL_INTERVAL_MS, 10_000);
+    assert.equal(PAID_REDIRECT_DELAY_SECONDS, 2);
+
+    const t0 = 1_750_000_000_000;
+    const expiresAt = t0 + 15 * 60_000;
+
+    // 1. Random TrxID waiting < 90s stays waiting; at 90s flips to not_found (never spins forever)
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        nowMs: t0 + 89_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'waiting'
+    );
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        nowMs: t0 + 90_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'not_found'
+    );
+
+    // 2. Clicking "আবার যাচাই করুন" resets waitAnchorMs so polling resumes for a fresh 90s window
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        claimedAtMs: t0,
+        waitAnchorMs: t0 + 95_000,
+        nowMs: t0 + 120_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'waiting'
+    );
+
+    // 3. failureReason while status is still 'waiting' immediately stops spinner -> 'failed'
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        failureReason: 'amount_mismatch',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        nowMs: t0 + 5_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'failed'
+    );
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        failureReason: 'trxid_used',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        nowMs: t0 + 5_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'failed'
+    );
+
+    // 4. Late SMS during background polling on not_found flips directly to 'paid'
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'paid',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        nowMs: t0 + 140_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: false,
+      }),
+      'paid'
+    );
+
+    // 5. Expired status or clock past expiry flips to 'expired'
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        nowMs: expiresAt + 1_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: false,
+      }),
+      'expired'
+    );
+
+    // 6. Exact Bangla copy for amount_mismatch and trxid_used
+    assert.equal(
+      formatClaimAmountMismatchBn(45_000, 50_000),
+      'পরিমাণ মেলেনি — পাঠানো হয়েছে ৳৪৫০, দরকার ৳৫০০'
+    );
+    assert.equal(
+      formatClaimFailureHeadlineBn('amount_mismatch', 50_000, 45_000),
+      'পরিমাণ মেলেনি — পাঠানো হয়েছে ৳৪৫০, দরকার ৳৫০০'
+    );
+    assert.equal(
+      formatClaimFailureHeadlineBn('trxid_used'),
+      'এই TrxID আগেই ব্যবহার হয়েছে'
+    );
+  });
 });
+
 
 

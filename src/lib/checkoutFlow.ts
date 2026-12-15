@@ -886,6 +886,95 @@ export function mapFailureReasonBn(
   };
 }
 
+export const CLAIM_WAIT_TIMEOUT_MS = 90_000;
+export const CLAIM_ACTIVE_POLL_INTERVAL_MS = 3_000;
+export const CLAIM_BACKGROUND_POLL_INTERVAL_MS = 10_000;
+export const PAID_REDIRECT_DELAY_SECONDS = 2;
+
+export function formatClaimAmountMismatchBn(
+  receivedAmountPaisa?: number | null,
+  expectedAmountPaisa?: number | null
+): string {
+  const hasReceived = typeof receivedAmountPaisa === 'number' && receivedAmountPaisa > 0;
+  const hasExpected = typeof expectedAmountPaisa === 'number' && expectedAmountPaisa > 0;
+  if (hasReceived && hasExpected) {
+    return `পরিমাণ মেলেনি — পাঠানো হয়েছে ${formatBanglaTaka(receivedAmountPaisa)}, দরকার ${formatBanglaTaka(expectedAmountPaisa)}`;
+  }
+  if (hasExpected) {
+    return `পরিমাণ মেলেনি — দরকার ${formatBanglaTaka(expectedAmountPaisa)}`;
+  }
+  return 'পরিমাণ মেলেনি — নির্ধারিত ঠিক পরিমাণ টাকা পাঠানো হয়েছে কিনা যাচাই করুন।';
+}
+
+export function formatClaimFailureHeadlineBn(
+  rawReason?: string | null,
+  expectedAmountPaisa?: number | null,
+  receivedAmountPaisa?: number | null
+): string {
+  const lower = (rawReason || '').trim().toLowerCase();
+  if (lower === 'amount_mismatch' || lower.includes('amount') || lower.includes('mismatch')) {
+    return formatClaimAmountMismatchBn(receivedAmountPaisa, expectedAmountPaisa);
+  }
+  if (lower === 'trxid_used' || lower.includes('duplicate') || lower.includes('used')) {
+    return 'এই TrxID আগেই ব্যবহার হয়েছে';
+  }
+  return mapFailureReasonBn(rawReason, expectedAmountPaisa, receivedAmountPaisa).headline;
+}
+
+export type ClaimPollOutcome =
+  | 'paid'
+  | 'expired'
+  | 'cancelled'
+  | 'failed'
+  | 'not_found'
+  | 'waiting';
+
+/**
+ * Pure state resolver for TrxID claim polling.
+ * - Only Worker `status === 'paid'` confirms payment.
+ * - Non-empty `failureReason` during an active claim immediately stops the spinner.
+ * - After 90 seconds from `waitAnchorMs` (or Worker `claimedAtMs`), flips from `verifying` to `not_found`.
+ */
+export function resolveClaimPollOutcome(input: {
+  status: string;
+  failureReason?: string | null;
+  claimedAtMs?: number | null;
+  waitAnchorMs?: number | null;
+  nowMs: number;
+  expiresAtMs?: number | null;
+  hasActiveClaim: boolean;
+  isVerifying: boolean;
+}): ClaimPollOutcome {
+  const normalizedStatus = String(input.status || 'waiting').trim().toLowerCase();
+  if (normalizedStatus === 'paid') return 'paid';
+  if (normalizedStatus === 'cancelled') return 'cancelled';
+  if (
+    normalizedStatus === 'expired' ||
+    (typeof input.expiresAtMs === 'number' && input.expiresAtMs > 0 && input.nowMs >= input.expiresAtMs)
+  ) {
+    return 'expired';
+  }
+
+  const trimmedReason = typeof input.failureReason === 'string' ? input.failureReason.trim() : '';
+  if (normalizedStatus === 'failed' || (input.hasActiveClaim && trimmedReason.length > 0)) {
+    return 'failed';
+  }
+
+  if (input.isVerifying) {
+    const anchor =
+      typeof input.waitAnchorMs === 'number' && input.waitAnchorMs > 0
+        ? input.waitAnchorMs
+        : typeof input.claimedAtMs === 'number' && input.claimedAtMs > 0
+          ? input.claimedAtMs
+          : null;
+    if (anchor !== null && input.nowMs - anchor >= CLAIM_WAIT_TIMEOUT_MS) {
+      return 'not_found';
+    }
+  }
+
+  return 'waiting';
+}
+
 export const MAX_LOGO_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_STORE_WEBSITE_LENGTH = 512;
 

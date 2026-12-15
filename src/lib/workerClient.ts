@@ -292,6 +292,12 @@ export async function fetchSessionStatus(
         : '';
   const validatedWebsite = validateStoreWebsiteUrl(rawWebsiteCandidate);
 
+  const claimedAtMs = parseTimestampMs(data.claimedAt);
+  const rawClaimedTrxId =
+    typeof data.claimedTrxId === 'string' && data.claimedTrxId.trim()
+      ? data.claimedTrxId.trim()
+      : null;
+
   return {
     status: String(data.status || 'waiting') as WorkerSessionStatusResponse['status'],
     method: parsedMethod,
@@ -304,6 +310,8 @@ export async function fetchSessionStatus(
     payablePaisa: Math.trunc(Number(data.payablePaisa || 0)),
     expiresAt: expiresMs,
     trxId: data.trxId ? String(data.trxId) : null,
+    claimedTrxId: rawClaimedTrxId,
+    claimedAt: claimedAtMs,
     buyerEmail: rawBuyerEmail || null,
     storeName: typeof data.storeName === 'string' ? data.storeName.trim() : undefined,
     storeNameEn: typeof data.storeNameEn === 'string' ? data.storeNameEn.trim() : undefined,
@@ -368,7 +376,28 @@ export interface SubmitVerificationResult {
   supported: boolean;
   status?: SessionStatus;
   trxId?: string | null;
+  claimedAt?: number | null;
   failureReason?: string | null;
+  expectedAmountPaisa?: number | null;
+  receivedAmountPaisa?: number | null;
+  httpStatus?: number;
+  networkError?: string | null;
+}
+
+function isDomainFailureReason(reason: string | null): boolean {
+  if (!reason) return false;
+  const lower = reason.toLowerCase();
+  return (
+    lower === 'amount_mismatch' ||
+    lower === 'trxid_used' ||
+    lower === 'duplicate_trxid' ||
+    lower === 'trx_not_found' ||
+    lower === 'no_sms_yet' ||
+    lower === 'expired' ||
+    lower.includes('mismatch') ||
+    lower.includes('duplicate') ||
+    lower.includes('used')
+  );
 }
 
 function parseSessionVerificationResponse(
@@ -385,11 +414,32 @@ function parseSessionVerificationResponse(
           ? body.error.trim()
           : null;
 
+  const expectedAmountPaisa =
+    typeof body.expectedAmountPaisa === 'number' ? Math.trunc(body.expectedAmountPaisa) : null;
+  const receivedAmountPaisa =
+    typeof body.receivedAmountPaisa === 'number' ? Math.trunc(body.receivedAmountPaisa) : null;
+  const claimedAt = parseTimestampMs(body.claimedAt);
+
   if (!res.ok) {
+    const isDomain = isDomainFailureReason(failureReason);
+    const serverMessage =
+      typeof body.message === 'string' && body.message.trim()
+        ? body.message.trim()
+        : failureReason;
     return {
       supported: true,
       status: 'failed',
       failureReason: failureReason ?? 'verification_failed',
+      expectedAmountPaisa,
+      receivedAmountPaisa,
+      httpStatus: res.status,
+      ...(isDomain
+        ? {}
+        : {
+            networkError: serverMessage
+              ? `সার্ভার ত্রুটি (${res.status}): ${serverMessage}`
+              : `সার্ভার থেকে সাড়া পাওয়া যায়নি (${res.status})। আবার চেষ্টা করুন।`,
+          }),
     };
   }
 
@@ -408,7 +458,11 @@ function parseSessionVerificationResponse(
     supported: true,
     status: statusStr,
     trxId: body.trxId ? String(body.trxId) : fallbackTrxId,
+    claimedAt,
     failureReason,
+    expectedAmountPaisa,
+    receivedAmountPaisa,
+    httpStatus: res.status,
   };
 }
 
@@ -416,7 +470,7 @@ function parseSessionVerificationResponse(
  * Public Worker Contract (v5.8+): POST {workerBaseUrl}/session/{sessionId}/claim
  * Sends { trxId, method } (plus optional sender) to match the buyer's chosen payment method.
  * Falls back to legacy POST /session/{sessionId}/verify only if /claim returns 404/405/501.
- * If neither endpoint is supported, returns supported: false so the page keeps polling safely.
+ * Network and HTTP errors are surfaced in `networkError` so the checkout UI never spins forever.
  */
 export async function submitSessionVerification(
   workerBaseUrl: string,
@@ -430,7 +484,10 @@ export async function submitSessionVerification(
 ): Promise<SubmitVerificationResult> {
   const base = normalizeWorkerBaseUrl(workerBaseUrl);
   if (!base || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
-    return { supported: false };
+    return {
+      supported: true,
+      networkError: 'পেমেন্ট সেশন বা সার্ভারের তথ্য সঠিক নয়।',
+    };
   }
 
   const encodedSessionId = encodeURIComponent(sessionId);
@@ -467,8 +524,14 @@ export async function submitSessionVerification(
 
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     return parseSessionVerificationResponse(res, body, payload.trxId);
-  } catch {
-    return { supported: false };
+  } catch (err) {
+    const rawMsg = err instanceof Error && err.message ? err.message.trim() : '';
+    return {
+      supported: true,
+      networkError: rawMsg
+        ? `সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে (${rawMsg})। ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।`
+        : 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।',
+    };
   }
 }
 

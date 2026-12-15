@@ -619,6 +619,8 @@ export interface WorkerSessionStatusResponse {
   payablePaisa: number;
   expiresAt: number | string;
   trxId: string | null;
+  claimedTrxId?: string | null;
+  claimedAt?: number | null;
   buyerEmail?: string | null;
   storeName?: string;
   storeNameEn?: string;

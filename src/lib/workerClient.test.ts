@@ -456,4 +456,83 @@ test('submitSessionVerification POSTs { trxId, method } to /session/{sessionId}/
   assert.equal(fallbackRes.status, 'waiting');
 });
 
+test('fetchSessionStatus parses claimedTrxId, claimedAt, failureReason, and expected/received amounts', async () => {
+  const claimedAt = 1_760_000_000_000;
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        status: 'waiting',
+        method: 'bkash',
+        number: '01711000001',
+        claimedTrxId: 'BKA99ZZ11',
+        claimedAt,
+        failureReason: 'amount_mismatch',
+        expectedAmountPaisa: 50_000,
+        receivedAmountPaisa: 45_000,
+        payablePaisa: 50_000,
+        expiresAt: claimedAt + 900_000,
+        storeName: 'ক্লেইম শপ',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  const status = await fetchSessionStatus(DEFAULT_PUBLIC_WORKER_BASE_URL, 'ps_claim_status', mockFetch);
+  assert.equal(status.claimedTrxId, 'BKA99ZZ11');
+  assert.equal(status.claimedAt, claimedAt);
+  assert.equal(status.failureReason, 'amount_mismatch');
+  assert.equal(status.expectedAmountPaisa, 50_000);
+  assert.equal(status.receivedAmountPaisa, 45_000);
+});
+
+test('submitSessionVerification never confirms payment from TrxID alone and surfaces network/HTTP errors instead of spinning forever', async () => {
+  // 1. Claim accepted with { ok: true, claimedTrxId } (no status: 'paid') stays 'waiting'
+  const mockAccepted = (async () =>
+    new Response(
+      JSON.stringify({ ok: true, claimedTrxId: 'RND123456', claimedAt: 1_760_000_000_000 }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  const accepted = await submitSessionVerification(
+    DEFAULT_PUBLIC_WORKER_BASE_URL,
+    'ps_wait_only',
+    { method: 'bkash', trxId: 'RND123456', sender: '' },
+    mockAccepted
+  );
+  assert.equal(accepted.supported, true);
+  assert.equal(accepted.status, 'waiting');
+  assert.equal(accepted.networkError, undefined);
+
+  // 2. Network exception surfaces networkError (never swallowed as supported: false)
+  const mockNetworkFail = (async () => {
+    throw new Error('Failed to fetch');
+  }) as unknown as typeof fetch;
+
+  const netErr = await submitSessionVerification(
+    DEFAULT_PUBLIC_WORKER_BASE_URL,
+    'ps_net_fail',
+    { method: 'nagad', trxId: 'NGD112233', sender: '' },
+    mockNetworkFail
+  );
+  assert.equal(netErr.supported, true);
+  assert.ok(netErr.networkError && netErr.networkError.includes('Failed to fetch'));
+
+  // 3. HTTP 500 server error surfaces real networkError so spinner stops immediately
+  const mock500 = (async () =>
+    new Response(JSON.stringify({ error: 'database_unavailable' }), {
+      status: 500,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+
+  const err500 = await submitSessionVerification(
+    DEFAULT_PUBLIC_WORKER_BASE_URL,
+    'ps_err_500',
+    { method: 'bkash', trxId: 'BKA555555', sender: '' },
+    mock500
+  );
+  assert.equal(err500.supported, true);
+  assert.equal(err500.httpStatus, 500);
+  assert.ok(err500.networkError && err500.networkError.includes('500'));
+});
+
+
 

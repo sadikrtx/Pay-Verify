@@ -32,15 +32,21 @@ import {
   buildMerchantReturnUrl,
   buildTrxIdHintBn,
   CHECKOUT_METHOD_BRANDS,
+  CLAIM_ACTIVE_POLL_INTERVAL_MS,
+  CLAIM_BACKGROUND_POLL_INTERVAL_MS,
+  CLAIM_WAIT_TIMEOUT_MS,
   computeSessionTimerProgress,
   formatAccountTypeLabel,
   formatBanglaTaka,
+  formatClaimFailureHeadlineBn,
   formatCopyableAmount,
   formatStoreWebsiteDisplay,
   mapFailureReasonBn,
   normalizePaymentActionType,
+  PAID_REDIRECT_DELAY_SECONDS,
   parseCustomInstructionLines,
   PAYMENT_ACTION_LABELS_BN,
+  resolveClaimPollOutcome,
   resolveSessionCheckoutOptions,
   toBanglaDigits,
   validateSenderPhone,
@@ -83,7 +89,16 @@ interface HostedPaymentPageProps {
   ) => void;
 }
 
-type CheckoutStep = 'choose' | 'method' | 'verifying' | 'paid' | 'failed' | 'expired' | 'cancelled';
+type CheckoutStep =
+  | 'choose'
+  | 'method'
+  | 'verifying'
+  | 'not_found'
+  | 'network_error'
+  | 'paid'
+  | 'failed'
+  | 'expired'
+  | 'cancelled';
 
 const METHOD_UI_ACCENTS: Record<
   WalletMethod,
@@ -220,18 +235,43 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const [failureReason, setFailureReason] = useState<string | null>(
     previewConfig?.initialStep === 'failed' ? 'trx_not_found' : null
   );
+  const [claimExpectedPaisa, setClaimExpectedPaisa] = useState<number | null>(null);
+  const [claimReceivedPaisa, setClaimReceivedPaisa] = useState<number | null>(null);
+  const [claimWaitAnchorMs, setClaimWaitAnchorMs] = useState<number | null>(null);
+  const [claimNetworkError, setClaimNetworkError] = useState<string | null>(null);
+  const [claimErrorSource, setClaimErrorSource] = useState<'claim' | 'status'>('claim');
   const [submitting, setSubmitting] = useState(false);
+
+  // Refs to keep async polling free of stale closures and race conditions
+  const stepRef = useRef<CheckoutStep>(step);
+  stepRef.current = step;
+  const claimWaitAnchorRef = useRef<number | null>(claimWaitAnchorMs);
+  claimWaitAnchorRef.current = claimWaitAnchorMs;
+  const hasSessionDataRef = useRef(false);
+  hasSessionDataRef.current = Boolean(sessionData);
+  const claimSeqRef = useRef(0);
+  const hasHydratedExistingClaimRef = useRef(false);
 
   // Live clock & redirect countdown
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [redirectCountdown, setRedirectCountdown] = useState<number | null>(null);
   const hasAutoRedirectedRef = useRef(false);
 
-  // Tick every second for session timer
+  // Tick every second for session timer & 90s claim wait watchdog
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Stop spinner immediately once 90s elapses from claim anchor (never spin forever)
+  useEffect(() => {
+    if (isPreview) return;
+    if (step !== 'verifying') return;
+    const anchor = claimWaitAnchorMs ?? sessionData?.claimedAt ?? null;
+    if (anchor && nowMs - anchor >= CLAIM_WAIT_TIMEOUT_MS) {
+      setStep('not_found');
+    }
+  }, [isPreview, step, claimWaitAnchorMs, sessionData?.claimedAt, nowMs]);
 
   // Notify optional parent funnel listener once on terminal status
   useEffect(() => {
@@ -250,8 +290,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   // Poll Worker for real sessions ONLY (never reads Firestore)
   const pollStatus = useCallback(async () => {
     if (isPreview) return;
+    const seqAtStart = claimSeqRef.current;
     try {
       const res = await fetchSessionStatus(workerBaseUrl, sessionId);
+      if (seqAtStart !== claimSeqRef.current) return;
+
       // Hard Rule: NEVER fall back to another merchant's name/logo/numbers or demo data.
       if (!res.storeName || !res.storeName.trim()) {
         setSessionData(null);
@@ -266,27 +309,75 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       setPollWarning(null);
       setLoading(false);
 
-      if (res.status === 'paid') {
-        if (res.trxId) setSubmittedTrxId(res.trxId);
+      let currentStep = stepRef.current;
+      let currentAnchor = claimWaitAnchorRef.current;
+
+      // Resume an existing claim cleanly if the buyer reloaded the page mid-verification
+      if (!hasHydratedExistingClaimRef.current) {
+        hasHydratedExistingClaimRef.current = true;
+        if (res.status === 'waiting' && res.claimedTrxId && currentStep === 'choose') {
+          setSubmittedTrxId(res.claimedTrxId);
+          setTrxIdInput((prev) => prev || res.claimedTrxId || '');
+          if (res.method) {
+            setSelectedMethod((prev) => prev ?? res.method);
+          }
+          if (res.claimedAt) {
+            currentAnchor = res.claimedAt;
+            setClaimWaitAnchorMs(res.claimedAt);
+          }
+          currentStep = 'verifying';
+          setStep('verifying');
+        }
+      }
+
+      const hasActiveClaim = currentStep === 'verifying' || currentStep === 'not_found';
+      const outcome = resolveClaimPollOutcome({
+        status: res.status,
+        failureReason: res.failureReason,
+        claimedAtMs: res.claimedAt,
+        waitAnchorMs: currentAnchor,
+        nowMs: Date.now(),
+        expiresAtMs: parseTimestampMs(res.expiresAt),
+        hasActiveClaim,
+        isVerifying: currentStep === 'verifying',
+      });
+
+      if (outcome === 'paid') {
+        const resolvedTrx = res.trxId || res.claimedTrxId;
+        if (resolvedTrx) setSubmittedTrxId(resolvedTrx);
+        setClaimNetworkError(null);
         setStep('paid');
-      } else if (res.status === 'expired') {
+      } else if (outcome === 'expired') {
+        setClaimNetworkError(null);
         setStep('expired');
-      } else if (res.status === 'cancelled') {
+      } else if (outcome === 'cancelled') {
+        setClaimNetworkError(null);
         setStep('cancelled');
-      } else if (res.status === 'failed') {
+      } else if (outcome === 'failed') {
         setFailureReason(res.failureReason || 'verification_failed');
+        setClaimExpectedPaisa(res.expectedAmountPaisa ?? null);
+        setClaimReceivedPaisa(res.receivedAmountPaisa ?? null);
+        setClaimNetworkError(null);
         setStep('failed');
+      } else if (outcome === 'not_found') {
+        setStep('not_found');
       }
     } catch (err) {
+      if (seqAtStart !== claimSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।';
-      if (!sessionData) {
+      if (!hasSessionDataRef.current) {
         setFatalError(msg);
+      } else if (stepRef.current === 'verifying') {
+        // Never spin forever on a status HTTP/network error
+        setClaimErrorSource('status');
+        setClaimNetworkError(msg);
+        setStep('network_error');
       } else {
         setPollWarning(msg);
       }
       setLoading(false);
     }
-  }, [isPreview, workerBaseUrl, sessionId, sessionData]);
+  }, [isPreview, workerBaseUrl, sessionId]);
 
   useEffect(() => {
     if (isPreview) return;
@@ -297,12 +388,22 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   useEffect(() => {
     if (isPreview) return;
     if (!sessionData) return;
-    if (step === 'paid' || step === 'expired' || step === 'cancelled') return;
+    if (submitting) return;
+    if (
+      step === 'paid' ||
+      step === 'expired' ||
+      step === 'cancelled' ||
+      step === 'network_error'
+    ) {
+      return;
+    }
+    const intervalMs =
+      step === 'not_found' ? CLAIM_BACKGROUND_POLL_INTERVAL_MS : CLAIM_ACTIVE_POLL_INTERVAL_MS;
     const id = window.setInterval(() => {
       void pollStatus();
-    }, 3000);
+    }, intervalMs);
     return () => window.clearInterval(id);
-  }, [isPreview, sessionData, step, pollStatus]);
+  }, [isPreview, sessionData, step, submitting, pollStatus]);
 
   // Derived merchant & session view model (strictly from previewConfig OR sessionData)
   const storeName = previewConfig ? previewConfig.storeName : sessionData?.storeName || '';
@@ -408,7 +509,8 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       return;
     }
     if (hasAutoRedirectedRef.current) return;
-    setRedirectCountdown(5);
+    const initialSeconds = effectiveStep === 'paid' ? PAID_REDIRECT_DELAY_SECONDS : 5;
+    setRedirectCountdown(initialSeconds);
     const interval = window.setInterval(() => {
       setRedirectCountdown((prev) => {
         if (prev === null) return null;
@@ -424,7 +526,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [autoRedirectTarget]);
+  }, [autoRedirectTarget, effectiveStep]);
 
   const handleSelectMethod = (method: WalletMethod) => {
     setSelectedMethod(method);
@@ -492,6 +594,68 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     }
   };
 
+  const runClaimSubmission = async (
+    method: WalletMethod,
+    normalizedTrxId: string,
+    normalizedSender: string
+  ) => {
+    claimSeqRef.current += 1;
+    const startedAt = Date.now();
+    setSubmittedTrxId(normalizedTrxId);
+    setFailureReason(null);
+    setClaimNetworkError(null);
+    setClaimExpectedPaisa(null);
+    setClaimReceivedPaisa(null);
+    setClaimWaitAnchorMs(startedAt);
+
+    if (isPreview) {
+      // Safe preview mode: enters verifying screen, never fakes live payment
+      setStep('verifying');
+      return;
+    }
+
+    setSubmitting(true);
+    setStep('verifying');
+    try {
+      const result = await submitSessionVerification(workerBaseUrl, sessionId, {
+        method,
+        trxId: normalizedTrxId,
+        sender: normalizedSender,
+      });
+
+      if (result.networkError) {
+        setClaimErrorSource('claim');
+        setClaimNetworkError(result.networkError);
+        setStep('network_error');
+        return;
+      }
+
+      if (result.supported) {
+        if (result.status === 'paid') {
+          if (result.trxId) setSubmittedTrxId(result.trxId);
+          setStep('paid');
+          return;
+        }
+        if (result.status === 'expired') {
+          setStep('expired');
+          return;
+        }
+        if (result.status === 'failed' || (result.failureReason && result.failureReason.trim())) {
+          setFailureReason(result.failureReason || 'verification_failed');
+          setClaimExpectedPaisa(result.expectedAmountPaisa ?? null);
+          setClaimReceivedPaisa(result.receivedAmountPaisa ?? null);
+          setStep('failed');
+          return;
+        }
+      }
+
+      // Status is still 'waiting' (or legacy fallback) — stay on verifying and poll GET /status every 3s
+      void pollStatus();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmitVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOption) return;
@@ -506,51 +670,49 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     setSenderError(senderCheck.errorBn);
     if (!trxCheck.valid || !senderCheck.valid) return;
 
-    setSubmittedTrxId(trxCheck.normalized);
-    setFailureReason(null);
-
-    if (isPreview) {
-      // Safe preview mode: enters verifying screen, never fakes live payment
-      setStep('verifying');
-      return;
-    }
-
-    setSubmitting(true);
-    setStep('verifying');
-    try {
-      const result = await submitSessionVerification(workerBaseUrl, sessionId, {
-        method: activeOption.method,
-        trxId: trxCheck.normalized,
-        sender: senderCheck.normalized,
-      });
-
-      if (result.supported) {
-        if (result.status === 'paid') {
-          if (result.trxId) setSubmittedTrxId(result.trxId);
-          setStep('paid');
-        } else if (result.status === 'failed') {
-          setFailureReason(result.failureReason || 'verification_failed');
-          setStep('failed');
-        } else if (result.status === 'expired') {
-          setStep('expired');
-        }
-        // If status === 'waiting', stay calmly on verifying while polling continues
-      }
-      // If Worker does not yet implement /verify, remain on verifying and poll GET /status
-    } finally {
-      setSubmitting(false);
-    }
+    await runClaimSubmission(activeOption.method, trxCheck.normalized, senderCheck.normalized);
   };
 
-  const handleRetryFromFailure = () => {
+  const handleEditTrxId = () => {
+    claimSeqRef.current += 1;
     setFailureReason(null);
+    setClaimNetworkError(null);
     setTrxError(null);
     setSenderError(null);
+    if (submittedTrxId && !trxIdInput.trim()) {
+      setTrxIdInput(submittedTrxId);
+    }
     if (!selectedMethod && enabledOptions[0]) {
       setSelectedMethod(enabledOptions[0].method);
     }
     setStep(selectedMethod || enabledOptions[0] ? 'method' : 'choose');
   };
+
+  const handleResumePolling = () => {
+    claimSeqRef.current += 1;
+    setFailureReason(null);
+    setClaimNetworkError(null);
+    setClaimWaitAnchorMs(Date.now());
+    setStep('verifying');
+    void pollStatus();
+  };
+
+  const handleRetryAfterNetworkError = () => {
+    if (claimErrorSource === 'claim' && activeOption && submittedTrxId) {
+      const senderCheck = senderInput.trim()
+        ? validateSenderPhone(senderInput)
+        : { valid: true, normalized: '' };
+      void runClaimSubmission(
+        activeOption.method,
+        submittedTrxId,
+        senderCheck.valid ? senderCheck.normalized : ''
+      );
+      return;
+    }
+    handleResumePolling();
+  };
+
+  const handleRetryFromFailure = handleEditTrxId;
 
   // ─── Loading State ───────────────────────────────────────────────────────
   if (loading) {
@@ -727,11 +889,20 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           activeOption.number
         )
       : [];
+  const effectiveExpectedPaisa =
+    claimExpectedPaisa ?? sessionData?.expectedAmountPaisa ?? payablePaisa;
+  const effectiveReceivedPaisa = claimReceivedPaisa ?? sessionData?.receivedAmountPaisa ?? null;
   const failureInfo = mapFailureReasonBn(
     failureReason,
-    sessionData?.expectedAmountPaisa ?? payablePaisa,
-    sessionData?.receivedAmountPaisa
+    effectiveExpectedPaisa,
+    effectiveReceivedPaisa
   );
+  const failureHeadlineBn = formatClaimFailureHeadlineBn(
+    failureReason,
+    effectiveExpectedPaisa,
+    effectiveReceivedPaisa
+  );
+  const displayPaidTrxId = submittedTrxId || sessionData?.trxId || sessionData?.claimedTrxId || null;
 
   return (
     <div
@@ -1181,9 +1352,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <h2 className="text-lg font-bold text-[#142523]">
-                  আপনার পেমেন্ট যাচাই করা হচ্ছে…
-                </h2>
+                <h2 className="text-lg font-bold text-[#142523]">যাচাই করা হচ্ছে…</h2>
                 <p className="text-xs sm:text-sm text-[#4F6360] leading-relaxed">
                   অনুগ্রহ করে এই পেজটি বন্ধ করবেন না। সার্ভার থেকে নিশ্চিত হলে সাথে সাথেই ফলাফল দেখানো হবে।
                 </p>
@@ -1212,11 +1381,110 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               <div>
                 <button
                   type="button"
-                  onClick={() => setStep('method')}
+                  onClick={handleEditTrxId}
                   className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-semibold text-[#0F766E] hover:underline"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  তথ্য সংশোধন করুন
+                  TrxID বদলান
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* ─── STEP 3A-2: NOT FOUND AFTER 90s (BACKGROUND POLL CONTINUES EVERY 10s) ─ */}
+          {effectiveStep === 'not_found' && (
+            <section
+              className="bg-white rounded-2xl border border-[#E8DEC8] shadow-xs p-6 text-center space-y-5"
+              data-testid="checkout-step-not-found"
+            >
+              <div className="w-14 h-14 mx-auto rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+                <AlertCircle className="w-7 h-7" />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-lg font-bold text-[#142523]">এখনো পেমেন্ট পাওয়া যায়নি</h2>
+                <p className="text-sm text-[#4F6360] leading-relaxed">
+                  এখনো পেমেন্ট পাওয়া যায়নি। TrxID ঠিক আছে কিনা দেখুন, টাকা পাঠানো হয়ে থাকলে আরেকটু অপেক্ষা করে আবার যাচাই করুন।
+                </p>
+              </div>
+
+              {(activeBrand || submittedTrxId) && (
+                <div className="rounded-xl bg-[#FFF9EC] border border-[#E8DEC8] p-3.5 text-xs space-y-1.5">
+                  {activeBrand && activeOption && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#556B68]">মাধ্যম</span>
+                      <span className="inline-flex items-center gap-2 font-bold text-[#142523]">
+                        <PaymentLogo method={activeOption.method} size="sm" />
+                        <span>{activeBrand.nameBn}</span>
+                      </span>
+                    </div>
+                  )}
+                  {submittedTrxId && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#556B68]">Transaction ID</span>
+                      <span className="font-mono font-bold text-[#142523]">{submittedTrxId}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleResumePolling}
+                  data-testid="checkout-reverify-btn"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-2xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  আবার যাচাই করুন
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEditTrxId}
+                  data-testid="checkout-edit-trx-btn"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-2xl border border-[#DDD2BC] bg-white text-[#142523] text-sm font-bold hover:bg-[#FFF9EC] transition-colors"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  TrxID বদলান
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* ─── STEP 3A-3: NETWORK / HTTP ERROR DURING CLAIM OR STATUS ─ */}
+          {effectiveStep === 'network_error' && (
+            <section
+              className="bg-white rounded-2xl border border-[#E8DEC8] shadow-xs p-6 text-center space-y-5"
+              data-testid="checkout-step-network-error"
+            >
+              <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
+                <AlertCircle className="w-7 h-7" />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-lg font-bold text-[#142523]">যাচাই সম্পন্ন করা যায়নি</h2>
+                <p className="text-sm text-[#4F6360] leading-relaxed">
+                  {claimNetworkError || 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleRetryAfterNetworkError}
+                  data-testid="checkout-network-retry-btn"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-2xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  আবার চেষ্টা করুন
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEditTrxId}
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-2xl border border-[#DDD2BC] bg-white text-[#142523] text-sm font-bold hover:bg-[#FFF9EC] transition-colors"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  TrxID বদলান
                 </button>
               </div>
             </section>
@@ -1245,7 +1513,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     </span>
                   </div>
                 )}
-                <h2 className="text-xl font-bold text-[#142523]">পেমেন্ট সফল হয়েছে</h2>
+                <h2 className="text-xl font-bold text-[#142523]">পেমেন্ট সফল</h2>
                 <p className="text-sm text-[#4F6360]">
                   {isTestSession
                     ? `${storeName}-এর টেস্ট যাচাই সম্পন্ন হয়েছে (প্রোডাকশন ওয়েববুক চালানো হয়নি)।`
@@ -1267,11 +1535,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     </span>
                   </div>
                 )}
-                {(submittedTrxId || sessionData?.trxId) && (
+                {displayPaidTrxId && (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[#556B68] text-xs">Transaction ID</span>
                     <span className="font-mono font-bold text-[#0F766E]">
-                      {submittedTrxId || sessionData?.trxId}
+                      {displayPaidTrxId}
                     </span>
                   </div>
                 )}
@@ -1316,8 +1584,17 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
                   <XCircle className="w-8 h-8" />
                 </div>
-                <h2 className="text-lg font-bold text-[#142523]">{failureInfo.headline}</h2>
+                <h2 className="text-lg font-bold text-[#142523]" data-testid="checkout-failure-headline">
+                  {failureHeadlineBn}
+                </h2>
               </div>
+
+              {submittedTrxId && (
+                <div className="rounded-xl bg-[#FFF9EC] border border-[#E8DEC8] px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#556B68]">Transaction ID</span>
+                  <span className="font-mono font-bold text-[#142523]">{submittedTrxId}</span>
+                </div>
+              )}
 
               <div className="rounded-xl bg-[#FFF9EC] border border-[#E8DEC8] p-4 space-y-2">
                 <div className="text-xs font-bold text-[#142523]">সম্ভাব্য কারণসমূহ:</div>
@@ -1343,7 +1620,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-2xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] transition-colors"
                   >
                     <RefreshCw className="w-4 h-4" />
-                    আবার চেষ্টা করুন
+                    TrxID বদলান ও আবার চেষ্টা করুন
                   </button>
                 )}
 
@@ -1377,7 +1654,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <Clock className="w-7 h-7" />
               </div>
               <div className="space-y-1.5">
-                <h2 className="text-xl font-bold text-[#142523]">সময় শেষ</h2>
+                <h2 className="text-xl font-bold text-[#142523]">সময় শেষ হয়ে গেছে</h2>
                 <p className="text-sm text-[#4F6360] leading-relaxed">
                   এই পেমেন্ট সেশনের নির্ধারিত সময় শেষ হয়ে গেছে। নিরাপদ পেমেন্টের জন্য অনুগ্রহ করে দোকানে ফিরে নতুন করে অর্ডার করুন।
                 </p>
