@@ -193,6 +193,42 @@ export function resolveWebhookUrlPreservingSaved(
   return typeof existingUrl === 'string' ? existingUrl.trim().slice(0, 512) : '';
 }
 
+export interface WorkerWebhookSecretFields {
+  webhookSecret: string;
+  webhookSecretHash: string;
+  webhookSecretTail: string;
+}
+
+/**
+ * Builds the Worker payload fields required when rotating/saving a Webhook Secret.
+ * Includes plain `webhookSecret` (trimmed, no prefix added or stripped) alongside
+ * `webhookSecretHash` and `webhookSecretTail`, strictly for authenticated Worker save calls.
+ */
+export function buildWorkerWebhookSecretFields(input: {
+  webhookSecret?: string | null;
+  webhookSecretHash?: unknown;
+  webhookSecretTail?: unknown;
+}): Partial<WorkerWebhookSecretFields> {
+  const trimmedSecret =
+    typeof input.webhookSecret === 'string' ? input.webhookSecret.trim() : '';
+  if (
+    !trimmedSecret ||
+    typeof input.webhookSecretHash !== 'string' ||
+    !input.webhookSecretHash
+  ) {
+    return {};
+  }
+  const tail =
+    typeof input.webhookSecretTail === 'string' && input.webhookSecretTail.trim()
+      ? input.webhookSecretTail.trim()
+      : trimmedSecret.slice(-4);
+  return {
+    webhookSecret: trimmedSecret,
+    webhookSecretHash: input.webhookSecretHash,
+    webhookSecretTail: tail,
+  };
+}
+
 export type ConnectedWebsiteSource =
   | 'owner_override'
   | 'store_website'

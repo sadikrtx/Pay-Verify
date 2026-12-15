@@ -120,7 +120,10 @@ import {
   planLegacySettingsMigration,
 } from './migration';
 import { formatWebhookDestinationHostPath } from './credentialFormat';
-import { resolveWebhookUrlPreservingSaved } from './webhookConnection';
+import {
+  buildWorkerWebhookSecretFields,
+  resolveWebhookUrlPreservingSaved,
+} from './webhookConnection';
 import { buildStoreOwnershipRepairPatch } from './storeOwnershipAudit';
 import {
   cacheWorkerConfigLocally,
@@ -5965,6 +5968,54 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
+      const secretWorkerFields = buildWorkerWebhookSecretFields({
+        webhookSecret: newSecretTrimmed,
+        webhookSecretHash: patch.webhookSecretHash,
+        webhookSecretTail: patch.webhookSecretTail,
+      });
+      const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+      const workerPayload: Record<string, unknown> = {
+        name,
+        nameEn,
+        paymentAccounts: canonicalAccounts,
+        numberEnabled: syncedEnabled,
+        uniquePaisa: Boolean(input.uniquePaisa),
+        sessionMinutes,
+        logoUrl,
+        logoDataUrl,
+        websiteUrl,
+        socialLinks,
+        accentColor,
+        webhookUrl,
+        ...secretWorkerFields,
+      };
+
+      // When saving a new Webhook Secret, send plain webhookSecret + hash + tail directly to the Worker
+      // over the authenticated Worker endpoint; never write plain webhookSecret from the browser to Firestore.
+      if (newSecretTrimmed) {
+        if (!workerBase || !fbUser) {
+          throw new Error('Webhook Secret সংরক্ষণ করতে অনুগ্রহ করে পুনরায় সাইন ইন করুন।');
+        }
+        const workerRes = await saveStoreViaWorker(
+          workerBase,
+          storeId,
+          'settings',
+          (force) => fbUser.getIdToken(Boolean(force)),
+          workerPayload
+        );
+        if (workerRes.supported && workerRes.ok) {
+          setOwnedStores((prev) => prev.map(applyLocal));
+          setSharedStores((prev) => prev.map(applyLocal));
+          setAllStores((prev) => prev.map(applyLocal));
+          return;
+        }
+        throw new Error(
+          workerRes.supported && !workerRes.ok && workerRes.error
+            ? workerRes.error
+            : 'Webhook Secret সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।'
+        );
+      }
+
       try {
         // Strictly owner-editable settings fields only — never mix admin-only fields
         await updateDoc(doc(getDb(), 'payStores', storeId), {
@@ -5975,28 +6026,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
-        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
         if (isFirestorePermissionError(err) && workerBase && fbUser) {
-          const workerPayload: Record<string, unknown> = {
-            name,
-            nameEn,
-            paymentAccounts: canonicalAccounts,
-            numberEnabled: syncedEnabled,
-            uniquePaisa: Boolean(input.uniquePaisa),
-            sessionMinutes,
-            logoUrl,
-            logoDataUrl,
-            websiteUrl,
-            socialLinks,
-            accentColor,
-            webhookUrl,
-            ...(typeof patch.webhookSecretHash === 'string'
-              ? {
-                  webhookSecretHash: patch.webhookSecretHash,
-                  webhookSecretTail: patch.webhookSecretTail,
-                }
-              : {}),
-          };
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
@@ -6369,25 +6399,53 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
+      const secretWorkerFields = buildWorkerWebhookSecretFields({
+        webhookSecret: newSecretTrimmed,
+        webhookSecretHash: patch.webhookSecretHash,
+        webhookSecretTail: patch.webhookSecretTail,
+      });
+      const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+      const workerPayload: Record<string, unknown> = {
+        webhookUrl: nextUrl,
+        ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
+        ...(hasWebsiteUrlUpdate ? { websiteUrl: nextWebsiteUrl } : {}),
+        ...secretWorkerFields,
+      };
+
+      // When saving a new Webhook Secret, send plain webhookSecret + hash + tail directly to the Worker
+      // over the authenticated Worker endpoint so the signer receives the active secret; never write plain
+      // webhookSecret from the browser to Firestore.
+      if (newSecretTrimmed) {
+        if (!workerBase || !fbUser) {
+          throw new Error('Webhook Secret সংরক্ষণ করতে অনুগ্রহ করে পুনরায় সাইন ইন করুন।');
+        }
+        const workerRes = await saveStoreViaWorker(
+          workerBase,
+          storeId,
+          'webhook',
+          (force) => fbUser.getIdToken(Boolean(force)),
+          workerPayload
+        );
+        if (workerRes.supported && workerRes.ok) {
+          setOwnedStores((prev) => prev.map(applyLocal));
+          setSharedStores((prev) => prev.map(applyLocal));
+          setAllStores((prev) => prev.map(applyLocal));
+          return;
+        }
+        throw new Error(
+          workerRes.supported && !workerRes.ok && workerRes.error
+            ? workerRes.error
+            : 'Webhook Secret সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।'
+        );
+      }
+
       try {
         await updateDoc(doc(getDb(), 'payStores', storeId), {
           ...patch,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
         if (isFirestorePermissionError(err) && workerBase && fbUser) {
-          const workerPayload: Record<string, unknown> = {
-            webhookUrl: nextUrl,
-            ...(hasWebsiteNameUpdate ? { connectedWebsiteName: nextConnectedWebsiteName } : {}),
-            ...(hasWebsiteUrlUpdate ? { websiteUrl: nextWebsiteUrl } : {}),
-            ...(typeof patch.webhookSecretHash === 'string'
-              ? {
-                  webhookSecretHash: patch.webhookSecretHash,
-                  webhookSecretTail: patch.webhookSecretTail,
-                }
-              : {}),
-          };
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
