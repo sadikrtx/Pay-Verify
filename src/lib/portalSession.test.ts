@@ -181,7 +181,10 @@ test('resolveAppScreenMode handles logged-out and /download routes cleanly', () 
     }),
     'app_download'
   );
-  assert.equal(ADMIN_NO_PERMISSION_ERROR_BN, 'এই অ্যাকাউন্টের অ্যাডমিন অনুমতি নেই');
+  assert.equal(
+    ADMIN_NO_PERMISSION_ERROR_BN,
+    'এই অ্যাকাউন্টের Admin Portal-এ প্রবেশের অনুমতি নেই।'
+  );
 });
 
 function createMemoryStorage(): Storage {

@@ -32,6 +32,8 @@ interface BrandedLoginPageProps {
   prefilledEmail?: string;
   justCreatedAccount?: boolean;
   sessionExpiredMessage?: string | null;
+  blockedMessage?: string | null;
+  onClearBlockedMessage?: () => void;
   pendingGoogleLink?: PendingGoogleLinkChallenge | null;
   onEmailSignIn: (email: string, password: string, portal: 'buyer' | 'admin') => Promise<void>;
   onGoogleSignIn: (portal: 'buyer' | 'admin') => Promise<void>;
@@ -84,6 +86,8 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
   prefilledEmail = '',
   justCreatedAccount = false,
   sessionExpiredMessage = null,
+  blockedMessage = null,
+  onClearBlockedMessage,
   pendingGoogleLink = null,
   onEmailSignIn,
   onGoogleSignIn,
@@ -99,6 +103,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const displayError = error || blockedMessage || null;
   const activeGoogleLink =
     pendingGoogleLink && pendingGoogleLink.portal === portal ? pendingGoogleLink : null;
 
@@ -152,6 +157,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    onClearBlockedMessage?.();
     setBusy(true);
     try {
       await onEmailSignIn(email.trim(), password, portal);
@@ -164,6 +170,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
 
   const handleGoogleClick = async () => {
     setError(null);
+    onClearBlockedMessage?.();
     setBusy(true);
     try {
       await onGoogleSignIn(portal);
@@ -178,6 +185,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
     e.preventDefault();
     if (!onCompletePendingGoogleLink) return;
     setError(null);
+    onClearBlockedMessage?.();
     setBusy(true);
     try {
       await onCompletePendingGoogleLink(linkPassword);
@@ -306,7 +314,7 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             </div>
           )}
 
-          {sessionExpiredMessage && !error && (
+          {sessionExpiredMessage && !displayError && (
             <div
               className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm font-semibold flex items-start gap-2.5"
               data-testid="session-expired-banner"
@@ -316,13 +324,13 @@ export const BrandedLoginPage: React.FC<BrandedLoginPageProps> = ({
             </div>
           )}
 
-          {error && (
+          {displayError && (
             <div
               className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold flex items-start gap-2.5"
               data-testid="login-error-banner"
             >
               <AlertCircle className="w-4.5 h-4.5 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span>{displayError}</span>
             </div>
           )}
 

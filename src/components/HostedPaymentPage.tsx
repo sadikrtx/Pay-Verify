@@ -85,6 +85,76 @@ interface HostedPaymentPageProps {
 
 type CheckoutStep = 'choose' | 'method' | 'verifying' | 'paid' | 'failed' | 'expired' | 'cancelled';
 
+const METHOD_UI_ACCENTS: Record<
+  WalletMethod,
+  {
+    cardHoverBorder: string;
+    cardFocusRing: string;
+    cardHoverBg: string;
+    cardChevronHover: string;
+    cardAccentBar: string;
+    badgePill: string;
+    copyBtn: string;
+    copyCheck: string;
+    textAccent: string;
+    inputFocusRing: string;
+    verifyBtn: string;
+  }
+> = {
+  bkash: {
+    cardHoverBorder: 'hover:border-[#E2136E]',
+    cardFocusRing: 'focus:ring-[#E2136E]',
+    cardHoverBg: 'hover:bg-[#FFF1F7]/60',
+    cardChevronHover: 'group-hover:text-[#E2136E]',
+    cardAccentBar: 'bg-[#E2136E]',
+    badgePill: 'bg-[#FFF1F7] border-[#F8BBD6] text-[#B80D58]',
+    copyBtn: 'border-[#E2136E] text-[#E2136E] hover:bg-[#FFF1F7]',
+    copyCheck: 'text-[#E2136E]',
+    textAccent: 'text-[#E2136E]',
+    inputFocusRing: 'focus:ring-[#E2136E]',
+    verifyBtn: 'bg-[#E2136E] hover:bg-[#B80D58]',
+  },
+  nagad: {
+    cardHoverBorder: 'hover:border-[#E04F16]',
+    cardFocusRing: 'focus:ring-[#E04F16]',
+    cardHoverBg: 'hover:bg-[#FFF5F0]/60',
+    cardChevronHover: 'group-hover:text-[#E04F16]',
+    cardAccentBar: 'bg-[#E04F16]',
+    badgePill: 'bg-[#FFF5F0] border-[#F7C6B0] text-[#B83E0F]',
+    copyBtn: 'border-[#E04F16] text-[#E04F16] hover:bg-[#FFF5F0]',
+    copyCheck: 'text-[#E04F16]',
+    textAccent: 'text-[#E04F16]',
+    inputFocusRing: 'focus:ring-[#E04F16]',
+    verifyBtn: 'bg-[#E04F16] hover:bg-[#B83E0F]',
+  },
+  rocket: {
+    cardHoverBorder: 'hover:border-[#892B91]',
+    cardFocusRing: 'focus:ring-[#892B91]',
+    cardHoverBg: 'hover:bg-[#FAF0FB]/60',
+    cardChevronHover: 'group-hover:text-[#892B91]',
+    cardAccentBar: 'bg-[#892B91]',
+    badgePill: 'bg-[#FAF0FB] border-[#DFBBE3] text-[#6D1F74]',
+    copyBtn: 'border-[#892B91] text-[#892B91] hover:bg-[#FAF0FB]',
+    copyCheck: 'text-[#892B91]',
+    textAccent: 'text-[#892B91]',
+    inputFocusRing: 'focus:ring-[#892B91]',
+    verifyBtn: 'bg-[#892B91] hover:bg-[#6D1F74]',
+  },
+  upay: {
+    cardHoverBorder: 'hover:border-[#005BAC]',
+    cardFocusRing: 'focus:ring-[#005BAC]',
+    cardHoverBg: 'hover:bg-[#EEF6FF]/60',
+    cardChevronHover: 'group-hover:text-[#005BAC]',
+    cardAccentBar: 'bg-[#005BAC]',
+    badgePill: 'bg-[#EEF6FF] border-[#B8D7F7] text-[#004687]',
+    copyBtn: 'border-[#005BAC] text-[#005BAC] hover:bg-[#EEF6FF]',
+    copyCheck: 'text-[#005BAC]',
+    textAccent: 'text-[#005BAC]',
+    inputFocusRing: 'focus:ring-[#005BAC]',
+    verifyBtn: 'bg-[#005BAC] hover:bg-[#004687]',
+  },
+};
+
 export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   sessionId,
   previewConfig,
@@ -99,13 +169,10 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     return new URLSearchParams(window.location.search).get('embed') === '1';
   }, [embeddedProp]);
 
-  const workerBaseUrl = useMemo(
-    () =>
-      workerBaseUrlOverride
-        ? workerBaseUrlOverride.trim().replace(/\/+$/, '')
-        : resolvePublicWorkerBaseUrl(),
-    [workerBaseUrlOverride]
-  );
+  const workerBaseUrl = useMemo(() => {
+    const trimmedOverride = workerBaseUrlOverride?.trim().replace(/\/+$/, '');
+    return trimmedOverride || resolvePublicWorkerBaseUrl();
+  }, [workerBaseUrlOverride]);
   const urlFallbacks = useMemo(() => resolvePublicRedirectFallbacks(), []);
   const notifiedTerminalRef = useRef<string | null>(null);
 
@@ -183,11 +250,6 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   // Poll Worker for real sessions ONLY (never reads Firestore)
   const pollStatus = useCallback(async () => {
     if (isPreview) return;
-    if (!workerBaseUrl) {
-      setLoading(false);
-      setFatalError('পেমেন্ট সার্ভারের ঠিকানা যুক্ত নেই। দোকানের মূল লিঙ্ক থেকে আবার চেষ্টা করুন।');
-      return;
-    }
     try {
       const res = await fetchSessionStatus(workerBaseUrl, sessionId);
       // Hard Rule: NEVER fall back to another merchant's name/logo/numbers or demo data.
@@ -274,7 +336,17 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     return resolveSessionCheckoutOptions(sessionData);
   }, [previewConfig, sessionData]);
 
-  // Active option is resolved ONLY when the buyer has picked a method (or preview forced an initial step)
+  const isMethodLocked = Boolean(!isPreview && sessionData?.methodLocked && enabledOptions.length > 0);
+
+  // When a session is method-locked by the store, open directly into that locked method
+  useEffect(() => {
+    if (!isMethodLocked) return;
+    const lockedMethod = enabledOptions[0].method;
+    setSelectedMethod((prev) => (prev === lockedMethod ? prev : lockedMethod));
+    setStep((prev) => (prev === 'choose' ? 'method' : prev));
+  }, [isMethodLocked, enabledOptions]);
+
+  // Active option is resolved ONLY when the buyer has picked a method (or session is methodLocked / preview forced)
   const activeOption: CheckoutMethodOption | null = useMemo(() => {
     if (!selectedMethod) return null;
     return enabledOptions.find((o) => o.method === selectedMethod) ?? null;
@@ -368,6 +440,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   };
 
   const handleBackToChoose = () => {
+    if (isMethodLocked) return;
     setTrxError(null);
     setSenderError(null);
     setCopiedNumber(false);
@@ -638,6 +711,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     expiresAtMs > 0 ? toBanglaDigits(formatCountdown(remainingMs)) : '--:--';
   const timerProgressPct = computeSessionTimerProgress(remainingMs, totalWindowMs);
   const activeBrand = activeOption ? CHECKOUT_METHOD_BRANDS[activeOption.method] : null;
+  const activeAccent = activeOption ? METHOD_UI_ACCENTS[activeOption.method] : null;
   const activeActionType = activeOption
     ? normalizePaymentActionType(activeOption.actionType, activeOption.type)
     : 'send_money';
@@ -852,21 +926,28 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <div className="space-y-3">
                   {enabledOptions.map((option) => {
                     const brand = CHECKOUT_METHOD_BRANDS[option.method];
+                    const accent = METHOD_UI_ACCENTS[option.method];
                     return (
                       <button
                         key={option.method}
                         type="button"
                         data-testid={`method-card-${option.method}`}
                         onClick={() => handleSelectMethod(option.method)}
-                        className="group w-full h-16 min-h-[64px] px-4 rounded-2xl bg-white border border-[#E8DEC8] hover:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E] shadow-xs hover:shadow-sm transition-all flex items-center justify-between gap-3 text-left"
+                        className={`group relative overflow-hidden w-full h-16 min-h-[64px] pl-5 pr-4 rounded-2xl bg-white border border-[#E8DEC8] ${accent.cardHoverBorder} ${accent.cardHoverBg} focus:outline-none focus:ring-2 ${accent.cardFocusRing} shadow-xs hover:shadow-sm transition-all flex items-center justify-between gap-3 text-left`}
                       >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-0 top-0 bottom-0 w-1.5 ${accent.cardAccentBar}`}
+                        />
                         <div className="flex items-center gap-3.5 min-w-0">
                           <PaymentLogo method={option.method} size="md" />
-                          <span className="text-[16px] font-medium text-[#142523] truncate">
+                          <span className="text-[16px] font-semibold text-[#142523] truncate">
                             {brand.nameBn}
                           </span>
                         </div>
-                        <ChevronRight className="w-5 h-5 text-[#6B7E7B] group-hover:text-[#0F766E] shrink-0 transition-colors" />
+                        <ChevronRight
+                          className={`w-5 h-5 text-[#6B7E7B] ${accent.cardChevronHover} shrink-0 transition-colors`}
+                        />
                       </button>
                     );
                   })}
@@ -887,7 +968,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           )}
 
           {/* Fallback if method step entered while activeOption is unavailable */}
-          {effectiveStep === 'method' && (!activeOption || !activeBrand) && (
+          {effectiveStep === 'method' && (!activeOption || !activeBrand || !activeAccent) && (
             <div
               className="p-6 rounded-2xl bg-white border border-[#E8DEC8] shadow-xs text-center space-y-2"
               data-testid="checkout-no-methods"
@@ -901,31 +982,37 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
             </div>
           )}
 
-          {/* ─── STEP 2: METHOD VIEW (Strict Order: ← মাধ্যম বদলান -> Number + Copy -> Warm Ivory Instruction Box -> TrxID + Deep Teal Verify) ─── */}
-          {effectiveStep === 'method' && activeOption && activeBrand && (
+          {/* ─── STEP 2: METHOD VIEW (Strict Order: ← মাধ্যম বদলান -> Number + Copy -> Warm Ivory Instruction Box -> TrxID + Brand Verify) ─── */}
+          {effectiveStep === 'method' && activeOption && activeBrand && activeAccent && (
             <section
               className="bg-white rounded-2xl border border-[#E8DEC8] shadow-xs p-5 space-y-4"
               data-testid={`checkout-step-method-${activeOption.method}`}
             >
-              {/* 1. Top Text Action: ← মাধ্যম বদলান */}
+              {/* 1. Top Text Action: ← মাধ্যম বদলান (hidden when methodLocked) + Active Method Badge */}
               <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={handleBackToChoose}
-                  data-testid="checkout-change-method"
-                  className="inline-flex items-center gap-1.5 min-h-[36px] text-sm font-semibold text-[#0F766E] hover:text-[#0B5E58] transition-colors"
+                {!isMethodLocked ? (
+                  <button
+                    type="button"
+                    onClick={handleBackToChoose}
+                    data-testid="checkout-change-method"
+                    className={`inline-flex items-center gap-1.5 min-h-[36px] text-sm font-semibold ${activeAccent.textAccent} hover:opacity-80 transition-opacity`}
+                  >
+                    <span>← মাধ্যম বদলান</span>
+                  </button>
+                ) : (
+                  <span className="text-xs font-semibold text-[#556B68]">নির্ধারিত মাধ্যম</span>
+                )}
+                <div
+                  className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border ${activeAccent.badgePill}`}
                 >
-                  <span>← মাধ্যম বদলান</span>
-                </button>
-                <div className="inline-flex items-center gap-2">
                   <PaymentLogo method={activeOption.method} size="sm" />
-                  <span className="text-sm font-semibold text-[#142523]">
+                  <span className="text-sm font-semibold">
                     {activeBrand.nameBn}
                   </span>
                 </div>
               </div>
 
-              {/* 2. Receiving Number Block (13px muted label, 22px semibold letter-spaced number, outline teal Copy button right) */}
+              {/* 2. Receiving Number Block (13px muted label, 22px semibold letter-spaced number, outline brand Copy button right) */}
               <div className="pt-1 border-t border-[#F1E8D6] space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -944,11 +1031,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     type="button"
                     onClick={() => void handleCopyNumber(activeOption.number)}
                     data-testid="checkout-copy-number"
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#0F766E] text-[#0F766E] bg-white hover:bg-[#0F766E]/5 text-xs font-semibold shrink-0 transition-colors"
+                    className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border bg-white text-xs font-semibold shrink-0 transition-colors ${activeAccent.copyBtn}`}
                   >
                     {copiedNumber ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-[#0F766E]" />
+                        <Check className={`w-3.5 h-3.5 ${activeAccent.copyCheck}`} />
                         <span>কপি হয়েছে</span>
                       </>
                     ) : (
@@ -969,7 +1056,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     type="button"
                     onClick={() => void handleCopyAmount(copyableAmount)}
                     data-testid="checkout-copy-amount"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline"
+                    className={`inline-flex items-center gap-1 text-xs font-semibold ${activeAccent.textAccent} hover:underline`}
                   >
                     {copiedAmount ? 'টাকা কপি হয়েছে' : `পরিমাণ কপি (${formattedAmount})`}
                   </button>
@@ -991,7 +1078,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   <ol className="space-y-1.5" data-testid="checkout-auto-steps">
                     {autoActionSteps.map((line, idx) => (
                       <li key={idx} className="flex items-start gap-2">
-                        <span className="font-semibold text-[#0F766E] shrink-0">
+                        <span className={`font-semibold ${activeAccent.textAccent} shrink-0`}>
                           {toBanglaDigits(idx + 1)}.
                         </span>
                         <span>{line}</span>
@@ -1001,7 +1088,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 )}
               </div>
 
-              {/* 4. TrxID Input (52px tall, 16px radius, label above) & Full-width Deep Teal Verify Button */}
+              {/* 4. TrxID Input (52px tall, 16px radius, label above) & Full-width Brand Verify Button */}
               <form onSubmit={handleSubmitVerify} noValidate className="space-y-4 pt-1">
                 <div className="space-y-1.5">
                   <label
@@ -1026,7 +1113,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     className={`w-full h-[52px] min-h-[52px] px-4 rounded-2xl border text-base font-mono font-semibold uppercase tracking-wide focus:outline-none focus:ring-2 ${
                       trxError
                         ? 'border-rose-400 bg-rose-50/40 focus:ring-rose-500'
-                        : 'border-[#DDD2BC] bg-white text-[#142523] focus:ring-[#0F766E]'
+                        : `border-[#DDD2BC] bg-white text-[#142523] ${activeAccent.inputFocusRing}`
                     }`}
                   />
                   {trxError ? (
@@ -1059,7 +1146,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     className={`w-full min-h-[46px] px-4 py-2.5 rounded-2xl border text-sm font-mono text-[#142523] focus:outline-none focus:ring-2 ${
                       senderError
                         ? 'border-rose-400 bg-rose-50/40 focus:ring-rose-500'
-                        : 'border-[#DDD2BC] bg-white focus:ring-[#0F766E]'
+                        : `border-[#DDD2BC] bg-white ${activeAccent.inputFocusRing}`
                     }`}
                   />
                   {senderError && (
@@ -1071,7 +1158,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   type="submit"
                   disabled={submitting}
                   data-testid="checkout-verify-btn"
-                  className="w-full h-[52px] min-h-[52px] px-5 rounded-2xl bg-[#0F766E] hover:bg-[#0B5E58] text-white text-base font-bold shadow-xs transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+                  className={`w-full h-[52px] min-h-[52px] px-5 rounded-2xl ${activeAccent.verifyBtn} text-white text-base font-bold shadow-xs transition-colors disabled:opacity-60 flex items-center justify-center gap-2`}
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>পেমেন্ট যাচাই করুন</span>

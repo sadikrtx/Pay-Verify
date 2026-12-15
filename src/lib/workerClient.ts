@@ -6,6 +6,7 @@ import type {
   TestVerificationType,
   WalletMethod,
   WorkerCreateSessionResponse,
+  WorkerSessionMethodOption,
   WorkerSessionStatusResponse,
 } from '../types/payment';
 import {
@@ -20,6 +21,7 @@ import { sanitizeRedirectUrl } from './platformLogic';
 
 const WORKER_URL_CACHE_KEY = 'payverify_bd_worker_base_url';
 const STORE_NAME_CACHE_KEY = 'payverify_bd_store_name';
+export const DEFAULT_PUBLIC_WORKER_BASE_URL = 'https://pay-verify.sadikulislam45974.workers.dev';
 
 export function normalizeWorkerBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -64,7 +66,7 @@ export function resolvePublicWorkerBaseUrl(): string {
   if (fromEnv && isSafeHttpUrl(fromEnv)) {
     return fromEnv.trim().replace(/\/+$/, '');
   }
-  return '';
+  return DEFAULT_PUBLIC_WORKER_BASE_URL;
 }
 
 export function resolvePublicStoreName(): string {
@@ -239,6 +241,40 @@ export async function fetchSessionStatus(
     }
   }
 
+  let methods: WorkerSessionMethodOption[] | undefined;
+  if (Array.isArray(data.methods)) {
+    const seen = new Set<WalletMethod>();
+    const parsedMethods: WorkerSessionMethodOption[] = [];
+    for (const item of data.methods) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const m = String(obj.method || '').trim().toLowerCase();
+      if (m !== 'bkash' && m !== 'nagad' && m !== 'rocket' && m !== 'upay') continue;
+      const walletMethod = m as WalletMethod;
+      if (seen.has(walletMethod)) continue;
+      const num = String(obj.number || '').trim();
+      if (!num) continue;
+      seen.add(walletMethod);
+      const entryType: NumberAccountType | undefined =
+        obj.type === 'agent' ? 'agent' : obj.type === 'personal' ? 'personal' : undefined;
+      const customInstruction = sanitizeCustomInstruction(obj.customInstruction);
+      parsedMethods.push({
+        method: walletMethod,
+        number: num,
+        ...(entryType ? { type: entryType } : {}),
+        ...(obj.actionType
+          ? { actionType: normalizePaymentActionType(obj.actionType, entryType ?? 'personal') }
+          : {}),
+        ...(customInstruction ? { customInstruction } : {}),
+      });
+    }
+    if (parsedMethods.length > 0) {
+      methods = parsedMethods;
+    }
+  }
+
+  const methodLocked = typeof data.methodLocked === 'boolean' ? data.methodLocked : undefined;
+
   const rawLogoDataUrl = typeof data.logoDataUrl === 'string' ? data.logoDataUrl : undefined;
   const topNumberType: NumberAccountType = data.numberType === 'agent' ? 'agent' : 'personal';
   const topCustomInstruction = sanitizeCustomInstruction(data.customInstruction);
@@ -260,6 +296,8 @@ export async function fetchSessionStatus(
     status: String(data.status || 'waiting') as WorkerSessionStatusResponse['status'],
     method: parsedMethod,
     number: String(data.number || ''),
+    ...(methods ? { methods } : {}),
+    ...(typeof methodLocked === 'boolean' ? { methodLocked } : {}),
     numberType: topNumberType,
     actionType: normalizePaymentActionType(data.actionType, topNumberType),
     ...(topCustomInstruction ? { customInstruction: topCustomInstruction } : {}),
@@ -333,11 +371,52 @@ export interface SubmitVerificationResult {
   failureReason?: string | null;
 }
 
+function parseSessionVerificationResponse(
+  res: Response,
+  body: Record<string, unknown>,
+  fallbackTrxId: string
+): SubmitVerificationResult {
+  const failureReason =
+    typeof body.failureReason === 'string' && body.failureReason.trim()
+      ? body.failureReason.trim()
+      : typeof body.reason === 'string' && body.reason.trim()
+        ? body.reason.trim()
+        : typeof body.error === 'string' && body.error.trim()
+          ? body.error.trim()
+          : null;
+
+  if (!res.ok) {
+    return {
+      supported: true,
+      status: 'failed',
+      failureReason: failureReason ?? 'verification_failed',
+    };
+  }
+
+  let statusStr: SessionStatus;
+  if (typeof body.status === 'string' && body.status.trim()) {
+    statusStr = body.status.trim().toLowerCase() as SessionStatus;
+  } else if (body.matched === true || body.verified === true) {
+    statusStr = 'paid';
+  } else if (body.ok === false) {
+    statusStr = 'failed';
+  } else {
+    statusStr = 'waiting';
+  }
+
+  return {
+    supported: true,
+    status: statusStr,
+    trxId: body.trxId ? String(body.trxId) : fallbackTrxId,
+    failureReason,
+  };
+}
+
 /**
- * Public Worker Contract: POST {workerBaseUrl}/session/{sessionId}/verify
- * Submits customer's chosen method, Transaction ID, and sender phone to the Worker.
- * If the deployed Worker does not yet expose /verify (404/405/501), returns supported: false
- * so the page safely continues server-side polling without faking any result.
+ * Public Worker Contract (v5.8+): POST {workerBaseUrl}/session/{sessionId}/claim
+ * Sends { trxId, method } (plus optional sender) to match the buyer's chosen payment method.
+ * Falls back to legacy POST /session/{sessionId}/verify only if /claim returns 404/405/501.
+ * If neither endpoint is supported, returns supported: false so the page keeps polling safely.
  */
 export async function submitSessionVerification(
   workerBaseUrl: string,
@@ -354,46 +433,40 @@ export async function submitSessionVerification(
     return { supported: false };
   }
 
+  const encodedSessionId = encodeURIComponent(sessionId);
+  const claimBody: { trxId: string; method: WalletMethod; sender?: string } = {
+    trxId: payload.trxId,
+    method: payload.method,
+    ...(payload.sender && payload.sender.trim() ? { sender: payload.sender.trim() } : {}),
+  };
+
   try {
-    const res = await fetchImpl(`${base}/session/${encodeURIComponent(sessionId)}/verify`, {
+    let res = await fetchImpl(`${base}/session/${encodedSessionId}/claim`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(claimBody),
     });
+
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      res = await fetchImpl(`${base}/session/${encodedSessionId}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+    }
 
     if (res.status === 404 || res.status === 405 || res.status === 501) {
       return { supported: false };
     }
 
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      return {
-        supported: true,
-        status: 'failed',
-        failureReason:
-          typeof body.failureReason === 'string' && body.failureReason.trim()
-            ? body.failureReason.trim()
-            : typeof body.reason === 'string' && body.reason.trim()
-              ? body.reason.trim()
-              : typeof body.error === 'string' && body.error.trim()
-                ? body.error.trim()
-                : 'verification_failed',
-      };
-    }
-
-    const statusStr = String(body.status || 'waiting').toLowerCase() as SessionStatus;
-    return {
-      supported: true,
-      status: statusStr,
-      trxId: body.trxId ? String(body.trxId) : payload.trxId,
-      failureReason:
-        typeof body.failureReason === 'string' && body.failureReason.trim()
-          ? body.failureReason.trim()
-          : null,
-    };
+    return parseSessionVerificationResponse(res, body, payload.trxId);
   } catch {
     return { supported: false };
   }

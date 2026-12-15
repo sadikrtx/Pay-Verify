@@ -97,22 +97,20 @@ service cloud.firestore {
         && (!inc.keys().hasAny(['ownedAddons']) || isBoundedOwnedAddonsList(inc.ownedAddons));
     }
 
-    // Designated verified Super Admins (null-safe & case-insensitive email check)
+    // Designated verified Super Admins ONLY (exact allowlist; never trusts self-writable flags)
     function isSuperAdmin() {
-      return isSignedIn()
-        && (
-          (hasVerifiedTokenEmail()
-            && request.auth.token.email.lower() in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com']) ||
-          (exists(/databases/$(database)/documents/payAccounts/$(request.auth.uid)) &&
-           get(/databases/$(database)/documents/payAccounts/$(request.auth.uid)).data.isSuperAdmin == true)
-        );
+      return hasVerifiedTokenEmail()
+        && request.auth.token.email.lower() in ['ayshamukta00@gmail.com', 'sadikrtx3060@gmail.com'];
     }
 
-    // Active staff checks (single-doc get() used only in non-list rules to uphold Pillar 8)
+    // Active staff checks (single-doc get() keyed on request.auth.uid)
     function isActiveStaff() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
-        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.status == 'active';
+        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.status == 'active'
+        && (!('email' in request.auth.token)
+          || !(request.auth.token.email is string)
+          || get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.email.lower() == request.auth.token.email.lower());
     }
 
     function hasStaffRule(area, action) {
@@ -1166,7 +1164,13 @@ service cloud.firestore {
           hasStaffRule('reports', 'view') ||
           hasStaffRule('notifications', 'view')
         );
-      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.email != '');
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        hasStaffRule('merchants', 'view') ||
+        hasStaffRule('reports', 'view') ||
+        hasStaffRule('notifications', 'view') ||
+        (hasVerifiedTokenEmail() && resource.data.email == request.auth.token.email.lower())
+      );
       allow create: if isValidId(accountId)
         && isValidPayAccount(incoming())
         && isSignedIn()
@@ -1189,6 +1193,7 @@ service cloud.firestore {
         && isSignedIn()
         && (!existing().keys().hasAny(['createdAt']) || incoming().createdAt == existing().createdAt)
         && incoming().isSuperAdmin == existing().isSuperAdmin
+        && (incoming().isSuperAdmin == false || isSuperAdmin())
         && (
           // Account holder can update displayName, pendingEmailChange, lastChangelogReadAt, tokensRevokedAt,
           // and sync verified email ONLY when it matches request.auth.token.email with email_verified == true.
@@ -1256,10 +1261,14 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         resource.data.accountId == request.auth.uid ||
         (resource.data.keys().hasAny(['ownerUid']) && resource.data.ownerUid == request.auth.uid) ||
-        (hasVerifiedTokenEmail() && resource.data.keys().hasAny(['ownerEmail']) && resource.data.ownerEmail is string && resource.data.ownerEmail.lower() == request.auth.token.email.lower()) ||
+        (hasVerifiedTokenEmail() && resource.data.keys().hasAny(['ownerEmail']) && resource.data.ownerEmail == request.auth.token.email.lower()) ||
         (resource.data.keys().hasAny(['memberUids']) && resource.data.memberUids is list && request.auth.uid in resource.data.memberUids) ||
         isSuperAdmin() ||
-        resource.data.accountId != ''
+        hasStaffRule('merchants', 'view') ||
+        hasStaffRule('payments', 'view') ||
+        hasStaffRule('platform_store', 'view') ||
+        hasStaffRule('stores', 'view') ||
+        hasStaffRule('reports', 'view')
       );
       allow create: if isValidId(storeId)
         && isValidPayStore(incoming())
@@ -1423,6 +1432,7 @@ service cloud.firestore {
           && isStoreMember(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data)) ||
         isSuperAdmin() ||
         hasStaffRule('payments', 'view') ||
+        hasStaffRule('platform_store', 'view') ||
         hasStaffRule('reports', 'view')
       );
       allow list: if isSignedIn() && (
@@ -1430,7 +1440,9 @@ service cloud.firestore {
         (resource.data.keys().hasAny(['subscriptionRefAccountId']) && resource.data.subscriptionRefAccountId == request.auth.uid) ||
         (resource.data.keys().hasAny(['memberUids']) && resource.data.memberUids is list && request.auth.uid in resource.data.memberUids) ||
         isSuperAdmin() ||
-        resource.data.orderId != ''
+        hasStaffRule('payments', 'view') ||
+        hasStaffRule('platform_store', 'view') ||
+        hasStaffRule('reports', 'view')
       );
       allow create: if isValidId(sessionId)
         && isValidPaySession(incoming())
@@ -1499,11 +1511,12 @@ service cloud.firestore {
         (existing().keys().hasAny(['accountId']) && existing().accountId == request.auth.uid) ||
         (existing().keys().hasAny(['accountId']) && isSameVerifiedEmailAccount(existing().accountId)) ||
         (isSuperAdmin() && (!existing().keys().hasAny(['accountId']) || isPlatformOwnedSmsData(existing()))) ||
-        (hasStaffRule('payments', 'view') && isPlatformOwnedSmsData(existing()))
+        ((hasStaffRule('payments', 'view') || hasStaffRule('platform_store', 'view') || hasStaffRule('reports', 'view')) && isPlatformOwnedSmsData(existing()))
       );
       allow list: if isSignedIn() && (
         (resource.data.keys().hasAny(['accountId']) && resource.data.accountId == request.auth.uid) ||
-        (isSuperAdmin() && (!resource.data.keys().hasAny(['accountId']) || isPlatformOwnedSmsData(resource.data)))
+        (isSuperAdmin() && (!resource.data.keys().hasAny(['accountId']) || isPlatformOwnedSmsData(resource.data))) ||
+        ((hasStaffRule('payments', 'view') || hasStaffRule('platform_store', 'view') || hasStaffRule('reports', 'view')) && isPlatformOwnedSmsData(resource.data))
       );
       // Real payment SMS writes remain strictly Worker-only; simulated test SMS allowed ONLY for owner against existing isTest == true session
       allow create: if isValidId(smsId)
@@ -1641,8 +1654,8 @@ service cloud.firestore {
       );
       allow list: if isSignedIn() && (
         isSuperAdmin() ||
-        (resource.data.keys().hasAny(['accountId']) && resource.data.accountId == request.auth.uid) ||
-        resource.data.actorAccountId != ''
+        isActiveStaff() ||
+        (resource.data.keys().hasAny(['accountId']) && resource.data.accountId == request.auth.uid)
       );
       allow create: if isValidId(entryId)
         && isValidPayActivity(incoming())
@@ -1705,7 +1718,7 @@ service cloud.firestore {
       );
       allow list: if resource.data.published == true
         || isSuperAdmin()
-        || (isSignedIn() && resource.data.versionCode >= 1);
+        || hasStaffRule('app_updates', 'view');
       allow create: if isValidId(releaseId)
         && isValidAppRelease(incoming())
         && (isSuperAdmin() || hasStaffRule('app_updates', 'create'))
@@ -1729,40 +1742,40 @@ service cloud.firestore {
       allow delete: if isValidId(releaseId) && (isSuperAdmin() || hasStaffRule('app_updates', 'delete'));
     }
 
-    // Admin Custom Roles (Super Admin or explicitly granted staff.view/create/edit/delete; denied by default)
+    // Admin Custom Roles (strictly Super Admin managed; prevents privilege escalation)
     match /roles/{roleId} {
       allow get: if isValidId(roleId) && (isSuperAdmin() || isActiveStaff());
-      allow list: if isSuperAdmin() || hasStaffRule('staff', 'view') || hasStaffRule('reports', 'view');
+      allow list: if isSuperAdmin();
       allow create: if isValidId(roleId)
         && isValidStaffRole(incoming())
-        && (isSuperAdmin() || hasStaffRule('staff', 'create'))
+        && isSuperAdmin()
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(roleId)
         && isValidStaffRole(incoming())
-        && (isSuperAdmin() || hasStaffRule('staff', 'edit'))
+        && isSuperAdmin()
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rules', 'isStarter', 'updatedAt']);
-      allow delete: if isValidId(roleId) && (isSuperAdmin() || hasStaffRule('staff', 'delete'));
+      allow delete: if isValidId(roleId) && isSuperAdmin();
     }
 
-    // Admin Staff Accounts (Super Admin or explicitly granted staff.view/create/edit/delete; staff can always get own doc & update lastLoginAt/mustChangePassword)
+    // Admin Staff Accounts (strictly Super Admin managed; staff can read ONLY own doc & update lastLoginAt/mustChangePassword)
     match /staff/{staffUid} {
       allow get: if isValidId(staffUid) && isSignedIn() && (
-        isSuperAdmin() || request.auth.uid == staffUid || hasStaffRule('staff', 'view') || hasStaffRule('reports', 'view')
+        isSuperAdmin() || request.auth.uid == staffUid
       );
-      allow list: if isSuperAdmin() || hasStaffRule('staff', 'view') || hasStaffRule('reports', 'view');
+      allow list: if isSuperAdmin();
       allow create: if isValidId(staffUid)
         && isValidStaffMember(incoming())
-        && (isSuperAdmin() || hasStaffRule('staff', 'create'))
+        && isSuperAdmin()
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(staffUid)
         && isValidStaffMember(incoming())
         && incoming().createdAt == existing().createdAt
         && (
-          ((isSuperAdmin() || hasStaffRule('staff', 'edit'))
+          (isSuperAdmin()
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'email', 'phone', 'roleId', 'roleName',
@@ -1776,12 +1789,13 @@ service cloud.firestore {
             && incoming().email == existing().email
             && incoming().roleId == existing().roleId
             && incoming().effectiveRules == existing().effectiveRules
+            && (incoming().mustChangePassword == false || incoming().mustChangePassword == existing().mustChangePassword)
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'mustChangePassword', 'lastLoginAt', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(staffUid) && (isSuperAdmin() || hasStaffRule('staff', 'delete'));
+      allow delete: if isValidId(staffUid) && isSuperAdmin();
     }
 
     // Merchant Notes / Support Comments (managed by Super Admin or staff with merchant_notes rules)
@@ -1789,7 +1803,7 @@ service cloud.firestore {
       allow get: if isValidId(noteId) && (
         isSuperAdmin() || hasStaffRule('merchant_notes', 'view')
       );
-      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.merchantAccountId != '');
+      allow list: if isSuperAdmin() || hasStaffRule('merchant_notes', 'view');
       allow create: if isValidId(noteId)
         && isValidMerchantSupportNote(incoming())
         && isSignedIn()

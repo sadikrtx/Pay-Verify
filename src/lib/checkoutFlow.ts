@@ -583,11 +583,97 @@ export function resolveStoreCheckoutOptions(
 
 /**
  * Resolves enabled checkout methods from a Worker session status response.
- * Never invents methods or leaks OFF methods when `enabledMethods` is provided.
+ * Priority:
+ * 1. If `methodLocked` is true, return ONLY the locked `session.method`.
+ * 2. If Worker v5.8 `methods: [{ method, number }]` is present and non-empty, return one option per entry.
+ * 3. Legacy `methodNumbers` + `enabledMethods` map (preserves strict empty-list behavior).
+ * 4. Old single-method `session.method` + `session.number` fallback.
  */
 export function resolveSessionCheckoutOptions(
   session: WorkerSessionStatusResponse
 ): CheckoutMethodOption[] {
+  const isWalletMethod = (val: unknown): val is WalletMethod => {
+    const m = String(val || '').trim().toLowerCase();
+    return m === 'bkash' || m === 'nagad' || m === 'rocket' || m === 'upay';
+  };
+
+  const buildOption = (
+    method: WalletMethod,
+    number: string,
+    meta?: {
+      type?: NumberAccountType;
+      actionType?: PaymentActionType;
+      customInstruction?: string;
+    }
+  ): CheckoutMethodOption => {
+    const fromMap = session.methodNumbers?.[method];
+    const isTopMethod = String(session.method || '').trim().toLowerCase() === method;
+    const entryType: NumberAccountType =
+      meta?.type === 'agent' ||
+      (!meta?.type && fromMap?.type === 'agent') ||
+      (!meta?.type && !fromMap?.type && isTopMethod && session.numberType === 'agent')
+        ? 'agent'
+        : 'personal';
+    const rawAction =
+      meta?.actionType ?? fromMap?.actionType ?? (isTopMethod ? session.actionType : undefined);
+    const customInstruction = sanitizeCustomInstruction(
+      meta?.customInstruction ??
+        fromMap?.customInstruction ??
+        (isTopMethod ? session.customInstruction : undefined)
+    );
+    return {
+      method,
+      number: number.trim(),
+      type: entryType,
+      actionType: normalizePaymentActionType(rawAction, entryType),
+      ...(customInstruction ? { customInstruction } : {}),
+      accountCount: 1,
+    };
+  };
+
+  // 1. Locked session: show ONLY the session's locked method
+  if (session.methodLocked === true) {
+    const lockedRaw = String(session.method || '').trim().toLowerCase();
+    if (isWalletMethod(lockedRaw)) {
+      const lockedMethod = lockedRaw as WalletMethod;
+      const fromMethods = Array.isArray(session.methods)
+        ? session.methods.find(
+            (entry) =>
+              String(entry?.method || '').trim().toLowerCase() === lockedMethod &&
+              String(entry?.number || '').trim().length > 0
+          )
+        : undefined;
+      const fromMap = session.methodNumbers?.[lockedMethod];
+      const lockedNumber =
+        String(fromMethods?.number || '').trim() ||
+        String(fromMap?.number || '').trim() ||
+        String(session.number || '').trim();
+      if (lockedNumber) {
+        return [buildOption(lockedMethod, lockedNumber, fromMethods)];
+      }
+    }
+  }
+
+  // 2. Worker v5.8 `methods: [{ method, number }]` array
+  if (Array.isArray(session.methods) && session.methods.length > 0) {
+    const seen = new Set<WalletMethod>();
+    const options: CheckoutMethodOption[] = [];
+    for (const entry of session.methods) {
+      const m = String(entry?.method || '').trim().toLowerCase();
+      if (!isWalletMethod(m)) continue;
+      const method = m as WalletMethod;
+      if (seen.has(method)) continue;
+      const num = String(entry?.number || '').trim();
+      if (!num) continue;
+      seen.add(method);
+      options.push(buildOption(method, num, entry));
+    }
+    if (options.length > 0) {
+      return options;
+    }
+  }
+
+  // 3. Legacy `methodNumbers` + `enabledMethods`
   const options: CheckoutMethodOption[] = [];
 
   if (session.methodNumbers && typeof session.methodNumbers === 'object') {
@@ -616,7 +702,7 @@ export function resolveSessionCheckoutOptions(
     }
   }
 
-  // Backward-compatible single-method session from current Worker
+  // 4. Backward-compatible single-method session (missing/empty `methods`)
   const m = String(session.method || '').toLowerCase();
   if ((m === 'bkash' || m === 'nagad' || m === 'rocket' || m === 'upay') && session.number) {
     if (Array.isArray(session.enabledMethods) && !session.enabledMethods.includes(m)) {

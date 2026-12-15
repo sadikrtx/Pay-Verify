@@ -82,7 +82,11 @@ test('firestore.rules enforces multi-tenant isolation, plan authority, hard devi
   const listBlocks = rules.match(/allow list:[^;]+;/g) || [];
   assert.ok(listBlocks.length >= 10);
   for (const lb of listBlocks) {
-    assert.ok(!lb.includes('resource.data.') || !lb.includes('get('), `Found per-doc lookup inside allow list: ${lb}`);
+    assert.ok(
+      !lb.includes('get(/databases/$(database)/documents/payStores/$(resource.data') &&
+        !lb.includes('get(/databases/$(database)/documents/payAccounts/$(resource.data'),
+      `Found per-doc resource.data lookup inside allow list: ${lb}`
+    );
   }
 });
 
@@ -179,17 +183,19 @@ test('firestore.rules enforces 12-area Staff & Custom Roles RBAC and scopes staf
     rules.indexOf('match /roles/{roleId}'),
     rules.indexOf('match /staff/{staffUid}')
   );
-  assert.match(rolesBlock, /allow list: if isSuperAdmin\(\) \|\| hasStaffRule\('staff', 'view'\)/);
-  assert.match(rolesBlock, /allow create:[\s\S]*isValidStaffRole\(incoming\(\)\)[\s\S]*hasStaffRule\('staff', 'create'\)/);
-  assert.match(rolesBlock, /allow delete:[\s\S]*hasStaffRule\('staff', 'delete'\)/);
+  assert.match(rolesBlock, /allow list: if isSuperAdmin\(\);/);
+  assert.match(rolesBlock, /allow create:[\s\S]*isValidStaffRole\(incoming\(\)\)[\s\S]*isSuperAdmin\(\)/);
+  assert.match(rolesBlock, /allow update:[\s\S]*isValidStaffRole\(incoming\(\)\)[\s\S]*isSuperAdmin\(\)/);
+  assert.match(rolesBlock, /allow delete: if isValidId\(roleId\) && isSuperAdmin\(\);/);
 
   const staffBlock = rules.slice(
     rules.indexOf('match /staff/{staffUid}'),
     rules.indexOf('match /merchantSupportNotes/{noteId}')
   );
-  assert.match(staffBlock, /allow list: if isSuperAdmin\(\) \|\| hasStaffRule\('staff', 'view'\)/);
-  assert.match(staffBlock, /allow create:[\s\S]*isValidStaffMember\(incoming\(\)\)[\s\S]*hasStaffRule\('staff', 'create'\)/);
-  assert.match(staffBlock, /allow delete:[\s\S]*hasStaffRule\('staff', 'delete'\)/);
+  assert.match(staffBlock, /allow get: if isValidId\(staffUid\) && isSignedIn\(\) && \(\s*isSuperAdmin\(\) \|\| request\.auth\.uid == staffUid\s*\);/);
+  assert.match(staffBlock, /allow list: if isSuperAdmin\(\);/);
+  assert.match(staffBlock, /allow create:[\s\S]*isValidStaffMember\(incoming\(\)\)[\s\S]*isSuperAdmin\(\)/);
+  assert.match(staffBlock, /allow delete: if isValidId\(staffUid\) && isSuperAdmin\(\);/);
 
   // Platform config: landing staff can ONLY edit landing/brand/support/chatWidget keys (never workerBaseUrl/trialPlanId/subscriptionStoreId)
   const platformBlock = rules.slice(
@@ -510,3 +516,76 @@ test('firestore.rules validates socialLinks map and allows store owners, co-owne
   );
   assert.ok(coOwnerUpdateMatch && coOwnerUpdateMatch[1].includes("'socialLinks'"));
 });
+
+test('firestore.rules locks Admin Portal allowlist strictly and closes all blanket allow list holes', () => {
+  // 1. isSuperAdmin() must ONLY trust verified designated Super Admin emails — never payAccounts.isSuperAdmin
+  const superAdminFn = rules.slice(
+    rules.indexOf('function isSuperAdmin()'),
+    rules.indexOf('function isActiveStaff()')
+  );
+  assert.match(superAdminFn, /hasVerifiedTokenEmail\(\)/);
+  assert.match(superAdminFn, /'ayshamukta00@gmail\.com'/);
+  assert.match(superAdminFn, /'sadikrtx3060@gmail\.com'/);
+  assert.ok(
+    !superAdminFn.includes('payAccounts'),
+    'isSuperAdmin() must never trust mutable payAccounts.isSuperAdmin flags'
+  );
+
+  // 2. isActiveStaff() must verify active status AND matching email
+  const activeStaffFn = rules.slice(
+    rules.indexOf('function isActiveStaff()'),
+    rules.indexOf('function hasStaffRule(')
+  );
+  assert.match(activeStaffFn, /status == 'active'/);
+  assert.match(activeStaffFn, /email\.lower\(\) == request\.auth\.token\.email\.lower\(\)/);
+
+  // 3. Zero blanket allow list bypasses for signed-in merchants
+  const forbiddenBlanketPatterns = [
+    "resource.data.email != ''",
+    "resource.data.accountId != ''",
+    "resource.data.orderId != ''",
+    "resource.data.actorAccountId != ''",
+    'resource.data.versionCode >= 1',
+    "resource.data.merchantAccountId != ''",
+  ];
+  for (const forbidden of forbiddenBlanketPatterns) {
+    assert.ok(
+      !rules.includes(forbidden),
+      `Blanket allow list bypass must be removed from firestore.rules: ${forbidden}`
+    );
+  }
+
+  // 4. Signed-in merchant cannot list other payAccounts (only own verified email or authorized admin/staff)
+  const accountsBlock = rules.slice(
+    rules.indexOf('match /payAccounts/{accountId}'),
+    rules.indexOf('match /payStores/{storeId}')
+  );
+  assert.match(
+    accountsBlock,
+    /allow list: if isSignedIn\(\) && \([\s\S]*hasVerifiedTokenEmail\(\) && resource\.data\.email == request\.auth\.token\.email\.lower\(\)/
+  );
+  assert.match(
+    accountsBlock,
+    /\(incoming\(\)\.isSuperAdmin == false \|\| isSuperAdmin\(\)\)/
+  );
+
+  // 5. Staff self-update cannot escalate role/status/rules or re-enable disabled staff
+  const staffBlock = rules.slice(
+    rules.indexOf('match /staff/{staffUid}'),
+    rules.indexOf('match /merchantSupportNotes/{noteId}')
+  );
+  assert.match(staffBlock, /existing\(\)\.status == 'active'/);
+  assert.match(staffBlock, /incoming\(\)\.status == 'active'/);
+  assert.match(staffBlock, /incoming\(\)\.email == existing\(\)\.email/);
+  assert.match(staffBlock, /incoming\(\)\.roleId == existing\(\)\.roleId/);
+  assert.match(staffBlock, /incoming\(\)\.effectiveRules == existing\(\)\.effectiveRules/);
+  assert.match(
+    staffBlock,
+    /incoming\(\)\.mustChangePassword == false \|\| incoming\(\)\.mustChangePassword == existing\(\)\.mustChangePassword/
+  );
+  assert.match(
+    staffBlock,
+    /affectedKeys\(\)\.hasOnly\(\[\s*'mustChangePassword', 'lastLoginAt', 'updatedAt'\s*\]\)/
+  );
+});
+

@@ -533,5 +533,91 @@ describe('checkoutFlow pure logic', () => {
     });
     assert.equal(mappedInvalidWeb.websiteUrl, '');
   });
+
+  it('resolves Worker v5.8 methods array, respects methodLocked, and falls back for legacy sessions', () => {
+    // 1. All four methods present in methods array -> all 4 returned in order with per-method numbers
+    const allFour = resolveSessionCheckoutOptions({
+      status: 'waiting',
+      method: 'bkash',
+      number: '01711000001',
+      methods: [
+        { method: 'bkash', number: '01711000001' },
+        { method: 'nagad', number: '01811000002' },
+        { method: 'rocket', number: '01911000003' },
+        { method: 'upay', number: '01611000004' },
+      ],
+      methodLocked: false,
+      payablePaisa: 95000,
+      expiresAt: Date.now() + 600_000,
+      trxId: null,
+      storeName: 'মাল্টি মেথড শপ',
+    });
+    assert.deepEqual(
+      allFour.map((o) => ({ method: o.method, number: o.number })),
+      [
+        { method: 'bkash', number: '01711000001' },
+        { method: 'nagad', number: '01811000002' },
+        { method: 'rocket', number: '01911000003' },
+        { method: 'upay', number: '01611000004' },
+      ]
+    );
+
+    // 2. Subset in methods array -> methods not in the list are not shown
+    const twoMethods = resolveSessionCheckoutOptions({
+      status: 'waiting',
+      method: 'nagad',
+      number: '01811000002',
+      methods: [
+        { method: 'nagad', number: '01811000002' },
+        { method: 'upay', number: '01611000004' },
+      ],
+      methodLocked: false,
+      payablePaisa: 40000,
+      expiresAt: Date.now() + 600_000,
+      trxId: null,
+      storeName: 'নগদ উপায় শপ',
+    });
+    assert.deepEqual(
+      twoMethods.map((o) => o.method),
+      ['nagad', 'upay']
+    );
+
+    // 3. methodLocked: true -> returns ONLY the session's locked method even when methods has multiple entries
+    const lockedOnly = resolveSessionCheckoutOptions({
+      status: 'waiting',
+      method: 'rocket',
+      number: '01911000003',
+      methods: [
+        { method: 'bkash', number: '01711000001' },
+        { method: 'rocket', number: '01911000003' },
+      ],
+      methodLocked: true,
+      payablePaisa: 40000,
+      expiresAt: Date.now() + 600_000,
+      trxId: null,
+      storeName: 'লকড শপ',
+    });
+    assert.deepEqual(
+      lockedOnly.map((o) => ({ method: o.method, number: o.number })),
+      [{ method: 'rocket', number: '01911000003' }]
+    );
+
+    // 4. Old session with missing or empty methods falls back to single method/number
+    const legacyFallback = resolveSessionCheckoutOptions({
+      status: 'waiting',
+      method: 'bkash',
+      number: '01711000001',
+      methods: [],
+      payablePaisa: 40000,
+      expiresAt: Date.now() + 600_000,
+      trxId: null,
+      storeName: 'পুরনো সেশন শপ',
+    });
+    assert.deepEqual(
+      legacyFallback.map((o) => ({ method: o.method, number: o.number })),
+      [{ method: 'bkash', number: '01711000001' }]
+    );
+  });
 });
+
 

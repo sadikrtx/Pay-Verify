@@ -204,6 +204,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     account,
     currentStaff,
     isAdminPortalUser,
+    mustChangeStaffPassword,
     canAdmin,
     staffRoles,
     staffMembers,
@@ -487,7 +488,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   }
 
   // ─── PART D.4: FORCED FIRST-LOGIN PASSWORD CHANGE FOR STAFF ───
-  if (!isSuperAdmin && currentStaff?.mustChangePassword) {
+  if (mustChangeStaffPassword) {
     const handleFirstLoginSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       setFirstLoginError(null);

@@ -4,12 +4,14 @@ import {
   buildDeviceQrPayload,
   createStoreApiCredentialViaWorker,
   createWorkerSession,
+  DEFAULT_PUBLIC_WORKER_BASE_URL,
   fetchPublicSubscriptionStatus,
   fetchSessionStatus,
   fetchStoreApiCredentialStatus,
   formatMaskedApiSecretFromTail,
   normalizeWorkerBaseUrl,
   recoverSubscriptionPurchase,
+  resolvePublicWorkerBaseUrl,
   revokeStoreApiCredentialViaWorker,
   submitSessionVerification,
 } from './workerClient';
@@ -360,4 +362,98 @@ test('revokeStoreApiCredentialViaWorker posts to /store/:id/api-credential/revok
   assert.equal(formatMaskedApiSecretFromTail('••••a9b8'), '••••a9b8');
   assert.equal(formatMaskedApiSecretFromTail(null), '••••••••••••••••••••••••');
 });
+
+test('resolvePublicWorkerBaseUrl falls back to default platform Worker URL when ?worker= is absent', () => {
+  assert.equal(DEFAULT_PUBLIC_WORKER_BASE_URL, 'https://pay-verify.sadikulislam45974.workers.dev');
+  assert.equal(resolvePublicWorkerBaseUrl(), 'https://pay-verify.sadikulislam45974.workers.dev');
+});
+
+test('fetchSessionStatus parses Worker v5.8 methods array and methodLocked flag cleanly', async () => {
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        status: 'waiting',
+        method: 'bkash',
+        number: '01711000001',
+        methods: [
+          { method: 'bkash', number: '01711000001' },
+          { method: 'nagad', number: '01811000002' },
+          { method: 'rocket', number: '01911000003' },
+          { method: 'upay', number: '01611000004' },
+          { method: 'nagad', number: '01899999999' }, // duplicate ignored
+          { method: 'unknown', number: '01500000000' }, // invalid ignored
+        ],
+        methodLocked: false,
+        payablePaisa: 55000,
+        amountPaisa: 55000,
+        expiresAt: 1_900_000_000_000,
+        storeName: 'সব মাধ্যম শপ',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  const status = await fetchSessionStatus(DEFAULT_PUBLIC_WORKER_BASE_URL, 'ps_v58', mockFetch);
+  assert.equal(status.methodLocked, false);
+  assert.deepEqual(status.methods, [
+    { method: 'bkash', number: '01711000001' },
+    { method: 'nagad', number: '01811000002' },
+    { method: 'rocket', number: '01911000003' },
+    { method: 'upay', number: '01611000004' },
+  ]);
+});
+
+test('submitSessionVerification POSTs { trxId, method } to /session/{sessionId}/claim and falls back to /verify on 404', async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const mockClaimOk = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({
+      url: String(url),
+      body: JSON.parse(String(init?.body || '{}')) as Record<string, unknown>,
+    });
+    return new Response(JSON.stringify({ ok: true, matched: true, trxId: 'NGD88AA99' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const claimed = await submitSessionVerification(
+    'https://pay-verify.sadikulislam45974.workers.dev',
+    'ps_claim_1',
+    { method: 'nagad', trxId: 'NGD88AA99', sender: '' },
+    mockClaimOk
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://pay-verify.sadikulislam45974.workers.dev/session/ps_claim_1/claim');
+  assert.deepEqual(calls[0].body, { trxId: 'NGD88AA99', method: 'nagad' });
+  assert.equal(claimed.supported, true);
+  assert.equal(claimed.status, 'paid');
+  assert.equal(claimed.trxId, 'NGD88AA99');
+
+  // Legacy Worker without /claim (404) falls back to /verify
+  const fallbackUrls: string[] = [];
+  const mockFallback = (async (url: string | URL | Request) => {
+    const u = String(url);
+    fallbackUrls.push(u);
+    if (u.endsWith('/claim')) {
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+    }
+    return new Response(JSON.stringify({ status: 'waiting', trxId: 'RKT77BB66' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const fallbackRes = await submitSessionVerification(
+    'https://w.example.com',
+    'ps_legacy_1',
+    { method: 'rocket', trxId: 'RKT77BB66', sender: '01911223344' },
+    mockFallback
+  );
+  assert.deepEqual(fallbackUrls, [
+    'https://w.example.com/session/ps_legacy_1/claim',
+    'https://w.example.com/session/ps_legacy_1/verify',
+  ]);
+  assert.equal(fallbackRes.supported, true);
+  assert.equal(fallbackRes.status, 'waiting');
+});
+
 

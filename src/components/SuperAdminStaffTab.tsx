@@ -226,6 +226,7 @@ function summarizeRuleMatrixBn(rules: StaffRuleMatrix): string[] {
 
 export const SuperAdminStaffTab: React.FC = () => {
   const {
+    account,
     canAdmin,
     staffRoles,
     staffMembers,
@@ -236,13 +237,15 @@ export const SuperAdminStaffTab: React.FC = () => {
     adminUpdateStaffMember,
     adminToggleStaffStatus,
     adminSendStaffPasswordReset,
+    adminRotateStaffTempPassword,
     adminRemoveStaffMember,
   } = usePayVerify();
 
-  const canViewStaff = canAdmin('staff', 'view');
-  const canCreateStaff = canAdmin('staff', 'create');
-  const canEditStaff = canAdmin('staff', 'edit');
-  const canDeleteStaff = canAdmin('staff', 'delete');
+  const isSuperAdmin = Boolean(account?.isSuperAdmin);
+  const canViewStaff = isSuperAdmin || canAdmin('staff', 'view');
+  const canCreateStaff = isSuperAdmin;
+  const canEditStaff = isSuperAdmin;
+  const canDeleteStaff = isSuperAdmin;
 
   const [subTab, setSubTab] = useState<'staff_list' | 'roles_rules'>('staff_list');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -285,6 +288,11 @@ export const SuperAdminStaffTab: React.FC = () => {
   const [updatingStaff, setUpdatingStaff] = useState(false);
 
   const [busyStaffId, setBusyStaffId] = useState<string | null>(null);
+  const [resetPassTarget, setResetPassTarget] = useState<StaffMemberDoc | null>(null);
+  const [resetPrevPass, setResetPrevPass] = useState('');
+  const [resetNewTempPass, setResetNewTempPass] = useState('');
+  const [resetPassBusy, setResetPassBusy] = useState(false);
+  const [resetPassError, setResetPassError] = useState<string | null>(null);
   const [removeStaffTarget, setRemoveStaffTarget] = useState<StaffMemberDoc | null>(null);
   const [removeConfirmText, setRemoveConfirmText] = useState('');
   const [removingStaff, setRemovingStaff] = useState(false);
@@ -514,16 +522,69 @@ export const SuperAdminStaffTab: React.FC = () => {
     }
   };
 
+  const openResetPasswordModal = (member: StaffMemberDoc) => {
+    setResetPassTarget(member);
+    setResetPrevPass('');
+    setResetNewTempPass('');
+    setResetPassError(null);
+    setErrorMsg(null);
+  };
+
   const handleSendResetEmail = async (member: StaffMemberDoc) => {
+    setResetPassError(null);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setResetPassBusy(true);
     setBusyStaffId(member.id);
     try {
       await adminSendStaffPasswordReset(member.id);
-      flashSuccess(`${member.email}-এ পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে।`);
+      setResetPassTarget(null);
+      flashSuccess(
+        `${member.email}-এ পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে এবং পরবর্তী লগইনে নতুন পাসওয়ার্ড সেট করা বাধ্যতামূলক করা হয়েছে।`
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট ইমেইল পাঠানো যায়নি।');
+      setResetPassError(
+        err instanceof Error ? err.message : 'পাসওয়ার্ড রিসেট ইমেইল পাঠানো যায়নি।'
+      );
     } finally {
+      setResetPassBusy(false);
+      setBusyStaffId(null);
+    }
+  };
+
+  const handleRotateTempPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPassTarget) return;
+    setResetPassError(null);
+    if (!resetPrevPass.trim()) {
+      setResetPassError('পূর্বের পাসওয়ার্ড লিখুন।');
+      return;
+    }
+    if (resetNewTempPass.trim().length < 6) {
+      setResetPassError('নতুন অস্থায়ী পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+    setResetPassBusy(true);
+    setBusyStaffId(resetPassTarget.id);
+    try {
+      await adminRotateStaffTempPassword(
+        resetPassTarget.id,
+        resetPrevPass,
+        resetNewTempPass
+      );
+      const staffName = resetPassTarget.name;
+      setResetPassTarget(null);
+      setResetPrevPass('');
+      setResetNewTempPass('');
+      flashSuccess(
+        `"${staffName}"-এর নতুন অস্থায়ী পাসওয়ার্ড সেট করা হয়েছে। পরবর্তী লগইনে নতুন পাসওয়ার্ড সেট করা বাধ্যতামূলক থাকবে।`
+      );
+    } catch (err) {
+      setResetPassError(
+        err instanceof Error ? err.message : 'নতুন অস্থায়ী পাসওয়ার্ড সেট করা যায়নি।'
+      );
+    } finally {
+      setResetPassBusy(false);
       setBusyStaffId(null);
     }
   };
@@ -749,7 +810,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                                   <button
                                     type="button"
                                     disabled={isBusy}
-                                    onClick={() => void handleSendResetEmail(m)}
+                                    onClick={() => openResetPasswordModal(m)}
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
                                   >
                                     <KeyRound className="w-3.5 h-3.5" />
@@ -850,7 +911,7 @@ export const SuperAdminStaffTab: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleSendResetEmail(m)}
+                                onClick={() => openResetPasswordModal(m)}
                                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
                               >
                                 <KeyRound className="w-3.5 h-3.5" />
@@ -1493,6 +1554,125 @@ export const SuperAdminStaffTab: React.FC = () => {
                   className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-50"
                 >
                   {removingStaff ? 'মুছে ফেলা হচ্ছে...' : 'স্টাফ মুছে ফেলুন'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════
+          MODAL: RESET STAFF PASSWORD (FORCED CHANGE ON NEXT LOGIN)
+         ═══════════════════════════════════════════════════════════════════ */}
+      {resetPassTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-5"
+            data-testid="reset-staff-password-modal"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    পাসওয়ার্ড রিসেট: {resetPassTarget.name}
+                  </h3>
+                  <p className="text-xs font-mono text-slate-500 mt-0.5">{resetPassTarget.email}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetPassTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {resetPassError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+                {resetPassError}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+              <div className="text-xs font-bold text-slate-900">
+                পদ্ধতি ১: রিসেট লিংক ইমেইল পাঠান (প্রস্তাবিত)
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                স্টাফের ইমেইলে নিরাপদ পাসওয়ার্ড রিসেট লিংক পাঠানো হবে এবং পরবর্তী ইমেইল/পাসওয়ার্ড লগইনে নতুন পাসওয়ার্ড সেট করা বাধ্যতামূলক থাকবে।
+              </p>
+              <button
+                type="button"
+                data-testid="send-staff-reset-email-btn"
+                disabled={resetPassBusy}
+                onClick={() => void handleSendResetEmail(resetPassTarget)}
+                className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700 disabled:opacity-50"
+              >
+                {resetPassBusy ? 'পাঠানো হচ্ছে...' : 'রিসেট ইমেইল পাঠান ও বাধ্যতামূলক পরিবর্তন চালু করুন'}
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleRotateTempPasswordSubmit}
+              className="rounded-xl border border-slate-200 p-4 space-y-3"
+            >
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  পদ্ধতি ২: নতুন অস্থায়ী পাসওয়ার্ড সেট করুন
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  পূর্বের অস্থায়ী পাসওয়ার্ড জানা থাকলে সরাসরি নতুন অস্থায়ী পাসওয়ার্ড সেট করতে পারবেন। পরবর্তী লগইনে স্টাফকে নতুন পাসওয়ার্ড সেট করতে হবে।
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    পূর্বের পাসওয়ার্ড
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    data-testid="reset-staff-prev-password"
+                    value={resetPrevPass}
+                    onChange={(e) => setResetPrevPass(e.target.value)}
+                    placeholder="বর্তমান অস্থায়ী পাসওয়ার্ড"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    নতুন অস্থায়ী পাসওয়ার্ড
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    data-testid="reset-staff-new-temp-password"
+                    value={resetNewTempPass}
+                    onChange={(e) => setResetNewTempPass(e.target.value)}
+                    placeholder="কমপক্ষে ৬ অক্ষর"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setResetPassTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  data-testid="submit-rotate-temp-password-btn"
+                  disabled={resetPassBusy}
+                  className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {resetPassBusy ? 'আপডেট হচ্ছে...' : 'নতুন অস্থায়ী পাসওয়ার্ড সেট করুন'}
                 </button>
               </div>
             </form>

@@ -18,7 +18,8 @@ export type AppScreenMode =
   | 'merchant_login'
   | 'merchant_portal';
 
-export const ADMIN_NO_PERMISSION_ERROR_BN = 'এই অ্যাকাউন্টের অ্যাডমিন অনুমতি নেই';
+export const ADMIN_NO_PERMISSION_ERROR_BN =
+  'এই অ্যাকাউন্টের Admin Portal-এ প্রবেশের অনুমতি নেই।';
 export const STAFF_USE_ADMIN_PORTAL_ERROR_BN =
   'স্টাফ অ্যাকাউন্টের জন্য অ্যাডমিন পোর্টাল (/admin) ব্যবহার করুন।';
 export const SESSION_EXPIRED_3D_MESSAGE_BN =

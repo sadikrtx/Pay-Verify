@@ -599,10 +599,20 @@ export interface BrowserSessionDoc {
   revokedAtMs: number | null;
 }
 
+export interface WorkerSessionMethodOption {
+  method: WalletMethod;
+  number: string;
+  type?: NumberAccountType;
+  actionType?: PaymentActionType;
+  customInstruction?: string;
+}
+
 export interface WorkerSessionStatusResponse {
   status: SessionStatus;
   method: WalletMethod | null;
   number: string;
+  methods?: WorkerSessionMethodOption[];
+  methodLocked?: boolean;
   numberType?: NumberAccountType;
   actionType?: PaymentActionType;
   customInstruction?: string;

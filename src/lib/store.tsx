@@ -5,6 +5,7 @@ import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
   fetchSignInMethodsForEmail,
+  getAdditionalUserInfo,
   getAuth,
   linkWithCredential,
   linkWithPopup,
@@ -197,6 +198,16 @@ import {
   type PortalContext,
 } from './portalSession';
 import {
+  ADMIN_ACCESS_DENIED_BN,
+  clearAdminSignInMethod,
+  evaluateAdminAllowlist,
+  isVerifiedSuperAdminSession,
+  readAdminSignInMethod,
+  shouldRequireStaffPasswordChange,
+  writeAdminSignInMethod,
+  type AdminSignInMethod,
+} from './adminAccess';
+import {
   buildPrettyMerchantUrl,
   clearPersistedSelectedStoreId,
   getStoreSlug,
@@ -379,6 +390,8 @@ interface PayVerifyContextValue {
   sessionExpiredMessage: string | null;
   clearSessionExpiredMessage: () => void;
   isAdminPortalUser: boolean;
+  mustChangeStaffPassword: boolean;
+  adminSignInMethod: AdminSignInMethod;
   staffBlockedReason: string | null;
   clearStaffBlockedReason: () => void;
   canAdmin: (area: StaffAreaKey, action: StaffActionKey) => boolean;
@@ -722,6 +735,11 @@ interface PayVerifyContextValue {
   ) => Promise<void>;
   adminToggleStaffStatus: (staffUid: string, nextStatus: StaffMemberStatus) => Promise<void>;
   adminSendStaffPasswordReset: (staffUid: string) => Promise<void>;
+  adminRotateStaffTempPassword: (
+    staffUid: string,
+    previousPassword: string,
+    newTempPassword: string
+  ) => Promise<void>;
   adminRemoveStaffMember: (staffUid: string) => Promise<void>;
 }
 
@@ -863,6 +881,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   });
   const [staffBlockedReason, setStaffBlockedReason] = useState<string | null>(null);
+  const [adminSignInMethod, setAdminSignInMethod] = useState<AdminSignInMethod>('unknown');
   const [merchantSupportNotes, setMerchantSupportNotes] = useState<MerchantSupportNoteDoc[]>([]);
 
   const [account, setAccount] = useState<PayAccountDoc | null>(() => {
@@ -1659,6 +1678,31 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setChangelog([]);
     };
 
+    const verifyAdminAllowlistPreRender = async (
+      u: User,
+      signInMethod: AdminSignInMethod
+    ): Promise<boolean> => {
+      const emailLower = normalizeAuthEmail(u.email);
+      let staffDoc: StaffMemberDoc | null = null;
+      if (!isSuperAdminEmail(emailLower)) {
+        try {
+          const staffSnap = await getDoc(doc(adminFirebaseRuntime.db, 'staff', u.uid));
+          if (staffSnap.exists()) {
+            staffDoc = mapStaffMember(staffSnap.id, staffSnap.data());
+          }
+        } catch {
+          staffDoc = null;
+        }
+      }
+      const decision = evaluateAdminAllowlist({
+        email: emailLower,
+        emailVerified: u.emailVerified === true,
+        staffDoc,
+        signInMethod,
+      });
+      return decision.allowed;
+    };
+
     const unsub = onAuthStateChanged(activeAuth, (u) => {
       if (cancelled) return;
       // During Step 4 account creation or portal-entry verification, hold auth transition
@@ -1682,6 +1726,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           clearStoredPortalContext(routePortal);
           clearPortalLastActiveAt(routePortal, u.uid);
           clearTabBrowserSessionId(routePortal);
+          if (routePortal === 'admin') {
+            clearAdminSignInMethod(u.uid);
+            setAdminSignInMethod('unknown');
+          }
           setPortalContext(null);
           setFbUser(null);
           setPortalSessionExpiredNotice(routePortal, SESSION_EXPIRED_3D_MESSAGE_BN);
@@ -1697,10 +1745,57 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         const storedPortal = readStoredPortalContext(u.uid, routePortal);
+
+        // CRITICAL SECURITY GATE: On /admin, verify exact allowlist BEFORE authReady=true
+        // or setting fbUser/portalContext so ZERO admin UI or data ever renders for non-allowlisted users.
+        if (routePortal === 'admin') {
+          const storedMethod = readAdminSignInMethod(u.uid);
+          void verifyAdminAllowlistPreRender(u, storedMethod).then((allowed) => {
+            if (cancelled) return;
+            if (!allowed) {
+              clearStoredPortalContext('admin');
+              clearPortalLastActiveAt('admin', u.uid);
+              clearTabBrowserSessionId('admin');
+              clearAdminSignInMethod(u.uid);
+              setAdminSignInMethod('unknown');
+              setPortalContext(null);
+              setFbUser(null);
+              setStaffBlockedReason(ADMIN_ACCESS_DENIED_BN);
+              resetPortalSessionSlices();
+              void signOut(activeAuth)
+                .catch(() => {})
+                .finally(() => {
+                  if (!cancelled) {
+                    setAuthReady(true);
+                  }
+                });
+              return;
+            }
+
+            if (storedPortal === 'admin') {
+              writePortalLastActiveAt('admin', u.uid, Date.now());
+              setPortalSessionExpiredNotice('admin', null);
+              setAdminSignInMethod(storedMethod);
+              setDataLoading(true);
+              setPortalContext('admin');
+              setFbUser(u);
+              setAuthReady(true);
+              return;
+            }
+
+            setAdminSignInMethod(storedMethod);
+            setPortalContext(null);
+            setFbUser(u);
+            setAuthReady(true);
+          });
+          return;
+        }
+
         if (storedPortal === routePortal) {
           // Valid session within 3-day window (or first restore after deploy): restart 3-day window
           writePortalLastActiveAt(routePortal, u.uid, Date.now());
           setPortalSessionExpiredNotice(routePortal, null);
+          setDataLoading(true);
         }
         setPortalContext(storedPortal);
         setFbUser(u);
@@ -1711,6 +1806,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       clearStoredPortalContext(routePortal);
       clearPortalLastActiveAt(routePortal);
       clearTabBrowserSessionId(routePortal);
+      if (routePortal === 'admin') {
+        clearAdminSignInMethod();
+        setAdminSignInMethod('unknown');
+      }
       setPortalContext(null);
       setFbUser(null);
       setAuthReady(true);
@@ -1983,121 +2082,149 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return true;
       };
 
-      // 0. Check if this user is a Staff account (/staff/{uid}) ONLY when in Admin Portal
+      // 0. Admin Portal strict allowlist gate: if NOT verified Super Admin, user MUST be an active Staff doc.
+      // NEVER fall through to payAccounts/trial creation for any non-allowlisted user on /admin.
       if (isAdminSession && !isBootstrappedSuperAdmin) {
+        const rejectUnauthorizedAdminSession = async () => {
+          setCurrentStaff(null);
+          setAccount(null);
+          setAllAccounts([]);
+          setAllStores([]);
+          clearPlatformPaymentSlices();
+          setAllDevices([]);
+          setActivityLog([]);
+          setSubscriptionPurchases([]);
+          setStaffRoles([]);
+          setStaffMembers([]);
+          setMerchantSupportNotes([]);
+          setAppReleases([]);
+          setCoupons([]);
+          setStaffBlockedReason(ADMIN_ACCESS_DENIED_BN);
+          setPortalContext(null);
+          setFbUser(null);
+          setAdminSignInMethod('unknown');
+          setDataLoading(false);
+          clearStoredPortalContext('admin');
+          clearPortalLastActiveAt('admin', uid);
+          clearTabBrowserSessionId('admin');
+          clearAdminSignInMethod(uid);
+          await signOut(activeAuth).catch(() => {});
+        };
+
+        let staffDoc: StaffMemberDoc | null = null;
+        const staffRef = doc(activeDb, 'staff', uid);
         try {
-          const staffRef = doc(activeDb, 'staff', uid);
           const staffSnap = await getDoc(staffRef);
           if (cancelled) return;
           if (staffSnap.exists()) {
-            const staffDoc = mapStaffMember(staffSnap.id, staffSnap.data());
-            if (staffDoc.status === 'disabled') {
-              setStaffBlockedReason(
-                'আপনার স্টাফ অ্যাকাউন্টটি বর্তমানে বন্ধ আছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
-              );
-              setCurrentStaff(null);
-              setDataLoading(false);
-              clearStoredPortalContext('admin');
-              clearPortalLastActiveAt('admin', uid);
-              clearTabBrowserSessionId('admin');
-              await signOut(activeAuth).catch(() => {});
-              return;
-            }
-
-            const sessionAllowed = await attachUserSessionMonitor(uid, 'admin');
-            if (!sessionAllowed || cancelled) {
-              setDataLoading(false);
-              return;
-            }
-
-            setStaffBlockedReason(null);
-            setAccount(null);
-            setCurrentStaff(staffDoc);
-            setDataLoading(false);
-
-            // Update lastLoginAt and write staff login audit log once per session
-            if (loginLoggedUidRef.current !== uid) {
-              loginLoggedUidRef.current = uid;
-              try {
-                await updateDoc(staffRef, {
-                  lastLoginAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              } catch {
-                // Non-fatal
-              }
-              try {
-                const dev = getBrowserDeviceInfo();
-                const fp = (await sha256Hex(dev.fingerprintSeed)).slice(0, 32);
-                const loginActId = generateDocId('login');
-                await setDoc(doc(activeDb, 'payActivity', loginActId), {
-                  actorAccountId: uid,
-                  actorEmail: emailLower,
-                  actorName: staffDoc.name,
-                  actorRoleId: staffDoc.roleId,
-                  actorRoleName: staffDoc.roleName,
-                  accountId: uid,
-                  type: 'login',
-                  action: 'staff_login',
-                  targetType: 'staff',
-                  targetId: uid,
-                  detail: `স্টাফ লগইন: ${staffDoc.name} (${staffDoc.roleName})`,
-                  note: dev.label,
-                  deviceInfo: dev.label,
-                  deviceFingerprint: fp,
-                  createdAt: serverTimestamp(),
-                });
-              } catch {
-                // Non-fatal login audit
-              }
-            }
-
-            const uPlatform = onSnapshot(
-              doc(activeDb, 'payPlatform', 'config'),
-              (snap) => {
-                if (snap.exists()) {
-                  const cfg = mapPlatformConfig(snap.data());
-                  setPlatformConfig(cfg);
-                }
-              },
-              () => {}
-            );
-
-            const uStaffSelf = onSnapshot(
-              staffRef,
-              (snap) => {
-                if (!snap.exists()) {
-                  setCurrentStaff(null);
-                  setStaffBlockedReason('আপনার স্টাফ অ্যাকাউন্টের অ্যাক্সেস বাতিল করা হয়েছে।');
-                  clearStoredPortalContext('admin');
-                  clearPortalLastActiveAt('admin', uid);
-                  clearTabBrowserSessionId('admin');
-                  void signOut(activeAuth).catch(() => {});
-                  return;
-                }
-                const updatedStaff = mapStaffMember(snap.id, snap.data());
-                if (updatedStaff.status === 'disabled') {
-                  setCurrentStaff(null);
-                  setStaffBlockedReason(
-                    'আপনার স্টাফ অ্যাকাউন্টটি বন্ধ করা হয়েছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
-                  );
-                  clearStoredPortalContext('admin');
-                  clearPortalLastActiveAt('admin', uid);
-                  clearTabBrowserSessionId('admin');
-                  void signOut(activeAuth).catch(() => {});
-                  return;
-                }
-                setCurrentStaff(updatedStaff);
-              },
-              () => {}
-            );
-
-            unsubs.push(uPlatform, uStaffSelf);
-            return;
+            staffDoc = mapStaffMember(staffSnap.id, staffSnap.data());
           }
         } catch {
-          // Proceed to regular account flow if /staff/{uid} read fails
+          staffDoc = null;
         }
+
+        const allowDecision = evaluateAdminAllowlist({
+          email: emailLower,
+          emailVerified: fbUser.emailVerified === true,
+          staffDoc,
+          signInMethod: readAdminSignInMethod(uid),
+        });
+
+        if (!allowDecision.allowed || allowDecision.role !== 'staff') {
+          await rejectUnauthorizedAdminSession();
+          return;
+        }
+
+        const activeStaffDoc = allowDecision.staff;
+        const sessionAllowed = await attachUserSessionMonitor(uid, 'admin');
+        if (!sessionAllowed || cancelled) {
+          setDataLoading(false);
+          return;
+        }
+
+        setStaffBlockedReason(null);
+        setAccount(null);
+        setCurrentStaff(activeStaffDoc);
+        setDataLoading(false);
+
+        // Update lastLoginAt and write staff login audit log once per session
+        if (loginLoggedUidRef.current !== uid) {
+          loginLoggedUidRef.current = uid;
+          try {
+            await updateDoc(staffRef, {
+              lastLoginAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal
+          }
+          try {
+            const dev = getBrowserDeviceInfo();
+            const fp = (await sha256Hex(dev.fingerprintSeed)).slice(0, 32);
+            const loginActId = generateDocId('login');
+            await setDoc(doc(activeDb, 'payActivity', loginActId), {
+              actorAccountId: uid,
+              actorEmail: emailLower,
+              actorName: activeStaffDoc.name,
+              actorRoleId: activeStaffDoc.roleId,
+              actorRoleName: activeStaffDoc.roleName,
+              accountId: uid,
+              type: 'login',
+              action: 'staff_login',
+              targetType: 'staff',
+              targetId: uid,
+              detail: `স্টাফ লগইন: ${activeStaffDoc.name} (${activeStaffDoc.roleName})`,
+              note: dev.label,
+              deviceInfo: dev.label,
+              deviceFingerprint: fp,
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal login audit
+          }
+        }
+
+        const uPlatform = onSnapshot(
+          doc(activeDb, 'payPlatform', 'config'),
+          (snap) => {
+            if (snap.exists()) {
+              const cfg = mapPlatformConfig(snap.data());
+              setPlatformConfig(cfg);
+            }
+          },
+          () => {}
+        );
+
+        const uStaffSelf = onSnapshot(
+          staffRef,
+          (snap) => {
+            if (cancelled) return;
+            if (!snap.exists()) {
+              void rejectUnauthorizedAdminSession();
+              return;
+            }
+            const updatedStaff = mapStaffMember(snap.id, snap.data());
+            const liveCheck = evaluateAdminAllowlist({
+              email: emailLower,
+              emailVerified: fbUser.emailVerified === true,
+              staffDoc: updatedStaff,
+              signInMethod: readAdminSignInMethod(uid),
+            });
+            if (!liveCheck.allowed || liveCheck.role !== 'staff') {
+              void rejectUnauthorizedAdminSession();
+              return;
+            }
+            setCurrentStaff(updatedStaff);
+          },
+          () => {
+            if (!cancelled) {
+              void rejectUnauthorizedAdminSession();
+            }
+          }
+        );
+
+        unsubs.push(uPlatform, uStaffSelf);
+        return;
       }
 
       setCurrentStaff(null);
@@ -3311,6 +3438,28 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
     if (account?.isSuperAdmin) return;
+    const providerIds = fbUser.providerData.map((p) => p.providerId).filter(Boolean);
+    if (
+      shouldRequireStaffPasswordChange({
+        isSuperAdmin: false,
+        staff: currentStaff,
+        signInMethod: adminSignInMethod,
+        providerIds,
+      })
+    ) {
+      // Do NOT load any admin collection data until staff completes mandatory first-login password change
+      setAllAccounts([]);
+      setAllStores([]);
+      clearPlatformPaymentSlices();
+      setAllDevices([]);
+      setActivityLog([]);
+      setSubscriptionPurchases([]);
+      setStaffRoles([]);
+      setStaffMembers([]);
+      setMerchantSupportNotes([]);
+      setAppReleases([]);
+      return;
+    }
 
     const rules = currentStaff.effectiveRules;
     const unsubs: Array<() => void> = [];
@@ -3443,35 +3592,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSubscriptionPurchases([]);
     }
 
-    if (rules.staff.view || rules.reports.view) {
-      unsubs.push(
-        onSnapshot(
-          collection(activeDb, 'roles'),
-          (snap) => {
-            setStaffRoles(
-              snap.docs
-                .map((d) => mapStaffRole(d.id, d.data()))
-                .sort((a, b) => a.createdAtMs - b.createdAtMs)
-            );
-          },
-          () => {}
-        ),
-        onSnapshot(
-          collection(activeDb, 'staff'),
-          (snap) => {
-            setStaffMembers(
-              snap.docs
-                .map((d) => mapStaffMember(d.id, d.data()))
-                .sort((a, b) => b.createdAtMs - a.createdAtMs)
-            );
-          },
-          () => {}
-        )
-      );
-    } else {
-      setStaffRoles([]);
-      setStaffMembers([]);
-    }
+    // Only Super Admin may list /roles and /staff (strict Firestore rules isolation)
+    setStaffRoles([]);
+    setStaffMembers([]);
 
     if (rules.app_updates.view) {
       unsubs.push(
@@ -3534,6 +3657,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     portalContext,
     currentStaff,
     account?.isSuperAdmin,
+    adminSignInMethod,
     activeDb,
     clearPlatformPaymentSlices,
   ]);
@@ -3555,15 +3679,37 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [isAutoTest, fbUser, account, plans, activeDb]);
 
+  const isVerifiedSuperAdmin = useMemo(
+    () =>
+      isVerifiedSuperAdminSession({
+        isAutoTest,
+        accountIsSuperAdmin: account?.isSuperAdmin,
+        email: fbUser?.email || account?.email,
+        emailVerified: Boolean(fbUser?.emailVerified),
+      }),
+    [isAutoTest, account?.isSuperAdmin, account?.email, fbUser?.email, fbUser?.emailVerified]
+  );
+
   const canAdmin = useCallback(
     (area: StaffAreaKey, action: StaffActionKey): boolean =>
-      checkAdminPermission(Boolean(account?.isSuperAdmin), currentStaff, area, action),
-    [account?.isSuperAdmin, currentStaff]
+      checkAdminPermission(isVerifiedSuperAdmin, currentStaff, area, action),
+    [isVerifiedSuperAdmin, currentStaff]
   );
 
   const isAdminPortalUser = useMemo(
-    () => Boolean(account?.isSuperAdmin || (currentStaff && currentStaff.status === 'active')),
-    [account?.isSuperAdmin, currentStaff]
+    () => Boolean(isVerifiedSuperAdmin || (currentStaff && currentStaff.status === 'active')),
+    [isVerifiedSuperAdmin, currentStaff]
+  );
+
+  const mustChangeStaffPassword = useMemo(
+    () =>
+      shouldRequireStaffPasswordChange({
+        isSuperAdmin: isVerifiedSuperAdmin,
+        staff: currentStaff,
+        signInMethod: adminSignInMethod,
+        providerIds: fbUser?.providerData?.map((p) => p.providerId).filter(Boolean),
+      }),
+    [isVerifiedSuperAdmin, currentStaff, adminSignInMethod, fbUser]
   );
 
   // Derived data
@@ -3904,58 +4050,58 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [account, changelog]);
 
   // ─── Auth & Security Mutations (strictly isolated per portal runtime) ───
-  const verifyAdminPortalAuthorization = useCallback(async (signedInUser: User): Promise<void> => {
-    const adminDb = adminFirebaseRuntime.db;
-    const adminAuth = adminFirebaseRuntime.auth;
-    const emailLower = (signedInUser.email || '').trim().toLowerCase();
-    let authorized = isSuperAdminEmail(emailLower);
-    if (!authorized) {
-      try {
-        const accSnap = await getDoc(doc(adminDb, 'payAccounts', signedInUser.uid));
-        if (accSnap.exists() && Boolean(accSnap.data().isSuperAdmin)) {
-          authorized = true;
-        }
-      } catch {
-        authorized = false;
-      }
-    }
-    if (!authorized) {
-      try {
-        const staffSnap = await getDoc(doc(adminDb, 'staff', signedInUser.uid));
-        if (staffSnap.exists()) {
-          const staffData = mapStaffMember(staffSnap.id, staffSnap.data());
-          if (staffData.status === 'disabled') {
-            clearStoredPortalContext('admin');
-            clearPortalLastActiveAt('admin', signedInUser.uid);
-            clearTabBrowserSessionId('admin');
-            if (routePortalRef.current === 'admin') {
-              setPortalContext(null);
-            }
-            await signOut(adminAuth).catch(() => {});
-            throw new Error(
-              'আপনার স্টাফ অ্যাকাউন্টটি বর্তমানে বন্ধ আছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'
-            );
+  const verifyAdminPortalAuthorization = useCallback(
+    async (
+      signedInUser: User,
+      options?: { isNewUser?: boolean; signInMethod?: AdminSignInMethod }
+    ): Promise<void> => {
+      const adminDb = adminFirebaseRuntime.db;
+      const adminAuth = adminFirebaseRuntime.auth;
+      const emailLower = normalizeAuthEmail(signedInUser.email);
+      let staffDoc: StaffMemberDoc | null = null;
+
+      if (!isSuperAdminEmail(emailLower)) {
+        try {
+          const staffSnap = await getDoc(doc(adminDb, 'staff', signedInUser.uid));
+          if (staffSnap.exists()) {
+            staffDoc = mapStaffMember(staffSnap.id, staffSnap.data());
           }
-          authorized = true;
+        } catch {
+          staffDoc = null;
         }
-      } catch (staffErr) {
-        if (staffErr instanceof Error && staffErr.message.includes('বন্ধ আছে')) {
-          throw staffErr;
+      }
+
+      const decision = evaluateAdminAllowlist({
+        email: emailLower,
+        emailVerified: signedInUser.emailVerified === true,
+        staffDoc,
+        signInMethod: options?.signInMethod ?? 'unknown',
+      });
+
+      if (!decision.allowed) {
+        clearStoredPortalContext('admin');
+        clearPortalLastActiveAt('admin', signedInUser.uid);
+        clearTabBrowserSessionId('admin');
+        clearAdminSignInMethod(signedInUser.uid);
+        setAdminSignInMethod('unknown');
+        if (routePortalRef.current === 'admin') {
+          setPortalContext(null);
+          setFbUser(null);
+          setAccount(null);
+          setCurrentStaff(null);
         }
-        authorized = false;
+        // If Firebase Auth just created a brand-new user on this rejected /admin popup,
+        // remove that orphan Auth user so literally zero account is created.
+        // Never delete an existing merchant/staff Firebase Auth account.
+        if (options?.isNewUser === true) {
+          await signedInUser.delete().catch(() => {});
+        }
+        await signOut(adminAuth).catch(() => {});
+        throw new Error(ADMIN_ACCESS_DENIED_BN);
       }
-    }
-    if (!authorized) {
-      clearStoredPortalContext('admin');
-      clearPortalLastActiveAt('admin', signedInUser.uid);
-      clearTabBrowserSessionId('admin');
-      if (routePortalRef.current === 'admin') {
-        setPortalContext(null);
-      }
-      await signOut(adminAuth).catch(() => {});
-      throw new Error(ADMIN_NO_PERMISSION_ERROR_BN);
-    }
-  }, []);
+    },
+    []
+  );
 
   const verifyMerchantPortalAuthorization = useCallback(async (signedInUser: User): Promise<void> => {
     const merchantDb = merchantFirebaseRuntime.db;
@@ -3996,18 +4142,26 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setPendingGoogleLink(null);
 
       if (portal === 'admin') {
+        setStaffBlockedReason(null);
         adminPortalCheckingRef.current = true;
         try {
           const cred = await signInWithPopup(
             adminFirebaseRuntime.auth,
             createGoogleAuthProvider()
           );
-          await verifyAdminPortalAuthorization(cred.user);
+          const isNewUser = Boolean(getAdditionalUserInfo(cred)?.isNewUser);
+          await verifyAdminPortalAuthorization(cred.user, {
+            isNewUser,
+            signInMethod: 'google',
+          });
           writeStoredPortalContext(cred.user.uid, 'admin');
           writePortalLastActiveAt('admin', cred.user.uid, Date.now());
+          writeAdminSignInMethod(cred.user.uid, 'google');
+          setAdminSignInMethod('google');
           setPortalSessionExpiredNotice('admin', null);
           adminPortalCheckingRef.current = false;
           if (routePortalRef.current === 'admin') {
+            setDataLoading(true);
             setPortalContext('admin');
             setFbUser(cred.user);
             setAuthReady(true);
@@ -4079,7 +4233,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw err;
       }
     },
-    [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization]
+    [isAutoTest, verifyAdminPortalAuthorization, verifyMerchantPortalAuthorization, setPortalSessionExpiredNotice]
   );
 
   const completePendingGoogleLink = useCallback(
@@ -4098,6 +4252,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const isAdmin = challenge.portal === 'admin';
       const runtime = isAdmin ? adminFirebaseRuntime : merchantFirebaseRuntime;
       if (isAdmin) {
+        setStaffBlockedReason(null);
         adminPortalCheckingRef.current = true;
       } else {
         buyerPortalCheckingRef.current = true;
@@ -4123,12 +4278,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await reload(emailCred.user).catch(() => {});
 
         if (isAdmin) {
-          await verifyAdminPortalAuthorization(emailCred.user);
+          await verifyAdminPortalAuthorization(emailCred.user, {
+            isNewUser: false,
+            signInMethod: 'google',
+          });
           writeStoredPortalContext(emailCred.user.uid, 'admin');
           writePortalLastActiveAt('admin', emailCred.user.uid, Date.now());
+          writeAdminSignInMethod(emailCred.user.uid, 'google');
+          setAdminSignInMethod('google');
           setPortalSessionExpiredNotice('admin', null);
           adminPortalCheckingRef.current = false;
           if (routePortalRef.current === 'admin') {
+            setDataLoading(true);
             setPortalContext('admin');
             setFbUser(emailCred.user);
             setAuthReady(true);
@@ -4189,6 +4350,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pendingGoogleLink,
       verifyAdminPortalAuthorization,
       verifyMerchantPortalAuthorization,
+      setPortalSessionExpiredNotice,
     ]
   );
 
@@ -4197,6 +4359,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (isAutoTest) return;
       const cleanEmail = email.trim().toLowerCase();
       if (portal === 'admin') {
+        setStaffBlockedReason(null);
         adminPortalCheckingRef.current = true;
         try {
           const cred = await signInWithEmailAndPassword(
@@ -4204,12 +4367,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             cleanEmail,
             password
           );
-          await verifyAdminPortalAuthorization(cred.user);
+          await verifyAdminPortalAuthorization(cred.user, {
+            isNewUser: false,
+            signInMethod: 'password',
+          });
           writeStoredPortalContext(cred.user.uid, 'admin');
           writePortalLastActiveAt('admin', cred.user.uid, Date.now());
+          writeAdminSignInMethod(cred.user.uid, 'password');
+          setAdminSignInMethod('password');
           setPortalSessionExpiredNotice('admin', null);
           adminPortalCheckingRef.current = false;
           if (routePortalRef.current === 'admin') {
+            setDataLoading(true);
             setPortalContext('admin');
             setFbUser(cred.user);
             setAuthReady(true);
@@ -4577,9 +4746,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           );
           await reauthenticateWithCredential(fbUser, cred);
           await updatePassword(fbUser, input.newPassword);
+          if (currentStaff && !isVerifiedSuperAdmin) {
+            await updateDoc(doc(getDb(), 'staff', currentStaff.id), {
+              mustChangePassword: false,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
           await writeAccountSecurityActivity(
             'password_changed',
-            'মার্চেন্ট অ্যাকাউন্টের পাসওয়ার্ড পরিবর্তন করা হয়েছে।',
+            currentStaff && !isVerifiedSuperAdmin
+              ? `স্টাফ অ্যাকাউন্টের পাসওয়ার্ড পরিবর্তন করা হয়েছে: ${currentStaff.name}`
+              : 'মার্চেন্ট অ্যাকাউন্টের পাসওয়ার্ড পরিবর্তন করা হয়েছে।',
             'পাসওয়ার্ড পরিবর্তন সম্পন্ন'
           );
           return { mode: 'changed' };
@@ -4590,10 +4767,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const newPasswordCred = EmailAuthProvider.credential(fbUser.email, input.newPassword);
         await linkWithCredential(fbUser, newPasswordCred);
         await reload(fbUser).catch(() => {});
+        if (currentStaff && !isVerifiedSuperAdmin) {
+          await updateDoc(doc(getDb(), 'staff', currentStaff.id), {
+            mustChangePassword: false,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
         setAuthRefreshTick((t) => t + 1);
         await writeAccountSecurityActivity(
           'password_set',
-          'Google অ্যাকাউন্টে ইমেইল/পাসওয়ার্ড লগইন যুক্ত করা হয়েছে।',
+          currentStaff && !isVerifiedSuperAdmin
+            ? `স্টাফ Google অ্যাকাউন্টে পাসওয়ার্ড যুক্ত করা হয়েছে: ${currentStaff.name}`
+            : 'Google অ্যাকাউন্টে ইমেইল/পাসওয়ার্ড লগইন যুক্ত করা হয়েছে।',
           'নতুন পাসওয়ার্ড সেট সম্পন্ন'
         );
         return { mode: 'set' };
@@ -4601,7 +4786,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error(mapFirebaseAuthLinkingErrorBn(err));
       }
     },
-    [authMetadata.hasPasswordProvider, fbUser, isAutoTest, writeAccountSecurityActivity]
+    [
+      authMetadata.hasPasswordProvider,
+      currentStaff,
+      fbUser,
+      getDb,
+      isAutoTest,
+      isVerifiedSuperAdmin,
+      writeAccountSecurityActivity,
+    ]
   );
 
   const requestAccountEmailChange = useCallback(
@@ -4787,6 +4980,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     clearStoredPortalContext(targetPortal);
     clearPortalLastActiveAt(targetPortal, uidToClear);
     clearTabBrowserSessionId(targetPortal);
+    if (targetPortal === 'admin') {
+      clearAdminSignInMethod(uidToClear);
+      setAdminSignInMethod('unknown');
+    }
     setPortalSessionExpiredNotice(targetPortal, null);
     setPortalContext(null);
     setCurrentBrowserSessionId(null);
@@ -9851,6 +10048,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (cleanNew.length < 6) {
         throw new Error('নতুন পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।');
       }
+      if (currentTempPassword && cleanNew === currentTempPassword.trim()) {
+        throw new Error('নতুন পাসওয়ার্ডটি অস্থায়ী পাসওয়ার্ডের চেয়ে আলাদা হতে হবে।');
+      }
 
       const nowMs = Date.now();
       const actId = generateDocId('act');
@@ -9891,15 +10091,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!fbUser) throw new Error('সাইন ইন সেশন পাওয়া যায়নি। আবার লগইন করুন।');
 
       try {
-        await updatePassword(fbUser, cleanNew);
-      } catch (err) {
         if (currentTempPassword && fbUser.email) {
           const cred = EmailAuthProvider.credential(fbUser.email, currentTempPassword);
           await reauthenticateWithCredential(fbUser, cred);
-          await updatePassword(fbUser, cleanNew);
-        } else {
-          throw err;
         }
+        await updatePassword(fbUser, cleanNew);
+      } catch (err) {
+        throw new Error(mapFirebaseAuthLinkingErrorBn(err));
       }
 
       try {
@@ -9924,11 +10122,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: serverTimestamp(),
         });
         await batch.commit();
+        setCurrentStaff((prev) =>
+          prev ? { ...prev, mustChangePassword: false, updatedAtMs: nowMs } : prev
+        );
       } catch (err) {
         reportFirestoreError(err, OperationType.UPDATE, `staff/${currentStaff.id}`);
       }
     },
-    [currentStaff, fbUser, isAutoTest]
+    [currentStaff, fbUser, getDb, isAutoTest]
   );
 
   // ─── Part B, C, D, E: Super Admin ONLY Staff & Custom Roles Management ──
@@ -9937,9 +10138,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       input: { name: string; rules: StaffRuleMatrix; isStarter?: boolean },
       existingRoleId?: string
     ): Promise<StaffRoleDoc> => {
-      const isEditRole = Boolean(existingRoleId);
-      if (!canAdmin('staff', isEditRole ? 'edit' : 'create')) {
-        throw new Error('রোল তৈরি বা পরিবর্তন করার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন রোল তৈরি বা পরিবর্তন করতে পারবেন।');
       }
       const cleanName = input.name.trim().slice(0, 80);
       if (!cleanName) throw new Error('রোলের নাম লিখুন (যেমন: হিসাবরক্ষক, সাপোর্ট লিড)।');
@@ -10064,13 +10264,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       return savedRole;
     },
-    [canAdmin, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffRoles, staffMembers, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const adminDuplicateStaffRole = useCallback(
     async (roleId: string): Promise<StaffRoleDoc> => {
-      if (!canAdmin('staff', 'create')) {
-        throw new Error('রোল ডুপ্লিকেট করার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন রোল ডুপ্লিকেট করতে পারবেন।');
       }
       const source = staffRoles.find((r) => r.id === roleId);
       if (!source) throw new Error('রোলটি খুঁজে পাওয়া যায়নি।');
@@ -10088,13 +10288,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isStarter: false,
       });
     },
-    [canAdmin, staffRoles, adminSaveStaffRole]
+    [isVerifiedSuperAdmin, staffRoles, adminSaveStaffRole]
   );
 
   const adminDeleteStaffRole = useCallback(
     async (roleId: string) => {
-      if (!canAdmin('staff', 'delete')) {
-        throw new Error('রোল মুছে ফেলার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন রোল মুছে ফেলতে পারবেন।');
       }
       const target = staffRoles.find((r) => r.id === roleId);
       if (!target) throw new Error('রোলটি খুঁজে পাওয়া যায়নি।');
@@ -10148,7 +10348,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.DELETE, `roles/${roleId}`);
       }
     },
-    [canAdmin, staffRoles, staffMembers, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffRoles, staffMembers, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const adminCreateStaffAccount = useCallback(
@@ -10161,8 +10361,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       hasCustomOverride: boolean;
       overrideRules: StaffRuleMatrix | null;
     }): Promise<StaffMemberDoc> => {
-      if (!canAdmin('staff', 'create')) {
-        throw new Error('নতুন স্টাফ অ্যাকাউন্ট তৈরি করার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন নতুন স্টাফ অ্যাকাউন্ট তৈরি করতে পারবেন।');
       }
 
       const cleanName = input.name.trim().slice(0, 80);
@@ -10327,7 +10527,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       return createdStaff;
     },
-    [canAdmin, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffMembers, staffRoles, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const adminUpdateStaffMember = useCallback(
@@ -10341,8 +10541,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         overrideRules: StaffRuleMatrix | null;
       }
     ) => {
-      if (!canAdmin('staff', 'edit')) {
-        throw new Error('স্টাফের রোল বা নিয়ম পরিবর্তন করার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফের রোল বা নিয়ম পরিবর্তন করতে পারবেন।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -10434,13 +10634,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
-    [canAdmin, staffMembers, staffRoles, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffMembers, staffRoles, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const adminToggleStaffStatus = useCallback(
     async (staffUid: string, nextStatus: StaffMemberStatus) => {
-      if (!canAdmin('staff', 'edit')) {
-        throw new Error('স্টাফ অ্যাকাউন্ট সক্রিয় বা বন্ধ করার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফ অ্যাকাউন্ট সক্রিয় বা বন্ধ করতে পারবেন।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -10494,22 +10694,28 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
-    [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffMembers, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const adminSendStaffPasswordReset = useCallback(
     async (staffUid: string) => {
-      if (!canAdmin('staff', 'edit')) {
-        throw new Error('স্টাফের পাসওয়ার্ড রিসেট ইমেইল পাঠানোর অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফের পাসওয়ার্ড রিসেট করতে পারবেন।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
 
+      const nowMs = Date.now();
       const actor = getAdminActorMeta();
       const actId = generateDocId('act');
-      const detail = `স্টাফ পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে: ${target.name} (${target.email})`;
+      const detail = `স্টাফ পাসওয়ার্ড রিসেট ও বাধ্যতামূলক পরিবর্তন চালু করা হয়েছে: ${target.name} (${target.email})`;
 
       if (isAutoTest) {
+        setStaffMembers((prev) =>
+          prev.map((s) =>
+            s.id === staffUid ? { ...s, mustChangePassword: true, updatedAtMs: nowMs } : s
+          )
+        );
         setActivityLog((prev) => [
           {
             id: actId,
@@ -10520,16 +10726,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             targetId: staffUid,
             detail,
             note: detail,
-            createdAtMs: Date.now(),
+            createdAtMs: nowMs,
           },
           ...prev,
         ]);
         return;
       }
 
-      await sendPasswordResetEmail(getPortalAuth(), target.email);
+      await sendPasswordResetEmail(adminFirebaseRuntime.auth, target.email);
       try {
-        await setDoc(doc(getDb(), 'payActivity', actId), {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'staff', staffUid), {
+          mustChangePassword: true,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(getDb(), 'payActivity', actId), {
           ...actor,
           type: 'admin_action',
           action: 'reset_staff_password_email',
@@ -10539,17 +10750,102 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           note: detail.slice(0, 300),
           createdAt: serverTimestamp(),
         });
-      } catch {
-        // Non-fatal audit write
+        await batch.commit();
+      } catch (err) {
+        reportFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
       }
     },
-    [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffMembers, getAdminActorMeta, getDb, isAutoTest]
+  );
+
+  const adminRotateStaffTempPassword = useCallback(
+    async (staffUid: string, previousPassword: string, newTempPassword: string) => {
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফের অস্থায়ী পাসওয়ার্ড সেট করতে পারবেন।');
+      }
+      const target = staffMembers.find((s) => s.id === staffUid);
+      if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
+      const cleanPrev = previousPassword.trim();
+      const cleanNext = newTempPassword.trim();
+      if (!cleanPrev) {
+        throw new Error('স্টাফের পূর্বের অস্থায়ী পাসওয়ার্ড লিখুন।');
+      }
+      if (cleanNext.length < 6) {
+        throw new Error('নতুন অস্থায়ী পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।');
+      }
+      if (cleanPrev === cleanNext) {
+        throw new Error('নতুন অস্থায়ী পাসওয়ার্ড পূর্বের পাসওয়ার্ডের চেয়ে আলাদা হতে হবে।');
+      }
+
+      const nowMs = Date.now();
+      const actor = getAdminActorMeta();
+      const actId = generateDocId('act');
+      const detail = `স্টাফের নতুন অস্থায়ী পাসওয়ার্ড সেট করা হয়েছে (পরবর্তী লগইনে পরিবর্তন বাধ্যতামূলক): ${target.name} (${target.email})`;
+
+      if (isAutoTest) {
+        setStaffMembers((prev) =>
+          prev.map((s) =>
+            s.id === staffUid ? { ...s, mustChangePassword: true, updatedAtMs: nowMs } : s
+          )
+        );
+        setActivityLog((prev) => [
+          {
+            id: actId,
+            ...actor,
+            type: 'admin_action',
+            action: 'reset_staff_temp_password',
+            targetType: 'staff',
+            targetId: staffUid,
+            detail,
+            note: detail,
+            createdAtMs: nowMs,
+          },
+          ...prev,
+        ]);
+        return;
+      }
+
+      const secondaryAppName = `StaffPassReset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const secondaryApp = initializeApp(firebaseProjectConfig, secondaryAppName);
+      const secondaryAuth = getAuth(secondaryApp);
+      try {
+        const cred = await signInWithEmailAndPassword(secondaryAuth, target.email, cleanPrev);
+        await updatePassword(cred.user, cleanNext);
+        await signOut(secondaryAuth).catch(() => {});
+      } catch (err) {
+        throw new Error(mapFirebaseAuthLinkingErrorBn(err));
+      } finally {
+        await deleteApp(secondaryApp).catch(() => {});
+      }
+
+      try {
+        const batch = writeBatch(getDb());
+        batch.update(doc(getDb(), 'staff', staffUid), {
+          mustChangePassword: true,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(getDb(), 'payActivity', actId), {
+          ...actor,
+          type: 'admin_action',
+          action: 'reset_staff_temp_password',
+          targetType: 'staff',
+          targetId: staffUid,
+          detail: detail.slice(0, 400),
+          note: detail.slice(0, 300),
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (err) {
+        reportFirestoreError(err, OperationType.UPDATE, `staff/${staffUid}`);
+      }
+    },
+    [isVerifiedSuperAdmin, staffMembers, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const adminRemoveStaffMember = useCallback(
     async (staffUid: string) => {
-      if (!canAdmin('staff', 'delete')) {
-        throw new Error('স্টাফ অ্যাকাউন্ট মুছে ফেলার অনুমতি আপনার নেই।');
+      if (!isVerifiedSuperAdmin) {
+        throw new Error('শুধুমাত্র সুপার অ্যাডমিন স্টাফ অ্যাকাউন্ট মুছে ফেলতে পারবেন।');
       }
       const target = staffMembers.find((s) => s.id === staffUid);
       if (!target) throw new Error('স্টাফ অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।');
@@ -10595,7 +10891,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.DELETE, `staff/${staffUid}`);
       }
     },
-    [canAdmin, staffMembers, getAdminActorMeta, isAutoTest]
+    [isVerifiedSuperAdmin, staffMembers, getAdminActorMeta, getDb, isAutoTest]
   );
 
   const dismissNewDeviceLoginAlert = useCallback(() => setNewDeviceLoginAlert(false), []);
@@ -10651,6 +10947,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       sessionExpiredMessage: sessionExpiredNotices[routePortal],
       clearSessionExpiredMessage,
       isAdminPortalUser,
+      mustChangeStaffPassword,
+      adminSignInMethod,
       staffBlockedReason,
       clearStaffBlockedReason,
       canAdmin,
@@ -10794,6 +11092,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminUpdateStaffMember,
       adminToggleStaffStatus,
       adminSendStaffPasswordReset,
+      adminRotateStaffTempPassword,
       adminRemoveStaffMember,
     }),
     [
@@ -10810,6 +11109,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       sessionExpiredNotices,
       clearSessionExpiredMessage,
       isAdminPortalUser,
+      mustChangeStaffPassword,
+      adminSignInMethod,
       staffBlockedReason,
       clearStaffBlockedReason,
       canAdmin,
@@ -10952,6 +11253,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       adminUpdateStaffMember,
       adminToggleStaffStatus,
       adminSendStaffPasswordReset,
+      adminRotateStaffTempPassword,
       adminRemoveStaffMember,
     ]
   );

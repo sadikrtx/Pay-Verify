@@ -123,7 +123,9 @@ const PortalRouterShell: React.FC = () => {
   const isLoadingMatchingPortalSession = Boolean(
     user &&
       publicRoute !== 'app_download' &&
-      ((publicRoute === 'admin' && portalContext === 'admin' && dataLoading) ||
+      ((publicRoute === 'admin' &&
+        portalContext === 'admin' &&
+        (dataLoading || !isAdminPortalUser)) ||
         (publicRoute !== 'admin' &&
           portalContext === 'merchant' &&
           (dataLoading || (!isAutoTestMode && !storesLoaded))))
@@ -247,30 +249,18 @@ const PortalRouterShell: React.FC = () => {
   if (screenMode === 'public_logged_out') {
     if (publicRoute === 'admin') {
       return (
-        <div>
-          {staffBlockedReason && (
-            <div className="bg-rose-600 text-white px-4 py-3 text-xs font-bold flex items-center justify-between gap-3">
-              <span>{staffBlockedReason}</span>
-              <button
-                type="button"
-                onClick={clearStaffBlockedReason}
-                className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25"
-              >
-                বন্ধ করুন
-              </button>
-            </div>
-          )}
-          <BrandedLoginPage
-            portal="admin"
-            platformConfig={platformConfig}
-            sessionExpiredMessage={sessionExpiredMessage}
-            pendingGoogleLink={pendingGoogleLink}
-            onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
-            onGoogleSignIn={(portal) => signInWithGoogle(portal)}
-            onCompletePendingGoogleLink={completePendingGoogleLink}
-            onCancelPendingGoogleLink={cancelPendingGoogleLink}
-          />
-        </div>
+        <BrandedLoginPage
+          portal="admin"
+          platformConfig={platformConfig}
+          sessionExpiredMessage={sessionExpiredMessage}
+          blockedMessage={staffBlockedReason}
+          onClearBlockedMessage={clearStaffBlockedReason}
+          pendingGoogleLink={pendingGoogleLink}
+          onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
+          onGoogleSignIn={(portal) => signInWithGoogle(portal)}
+          onCompletePendingGoogleLink={completePendingGoogleLink}
+          onCancelPendingGoogleLink={cancelPendingGoogleLink}
+        />
       );
     }
 
@@ -387,30 +377,18 @@ const PortalRouterShell: React.FC = () => {
   // ─── CROSS-PORTAL / UNVERIFIED PORTAL GATES (NEVER mix admin & merchant shells) ───
   if (screenMode === 'admin_login') {
     return (
-      <div>
-        {staffBlockedReason && (
-          <div className="bg-rose-600 text-white px-4 py-3 text-xs font-bold flex items-center justify-between gap-3">
-            <span>{staffBlockedReason}</span>
-            <button
-              type="button"
-              onClick={clearStaffBlockedReason}
-              className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25"
-            >
-              বন্ধ করুন
-            </button>
-          </div>
-        )}
-        <BrandedLoginPage
-          portal="admin"
-          platformConfig={platformConfig}
-          sessionExpiredMessage={sessionExpiredMessage}
-          pendingGoogleLink={pendingGoogleLink}
-          onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
-          onGoogleSignIn={(portal) => signInWithGoogle(portal)}
-          onCompletePendingGoogleLink={completePendingGoogleLink}
-          onCancelPendingGoogleLink={cancelPendingGoogleLink}
-        />
-      </div>
+      <BrandedLoginPage
+        portal="admin"
+        platformConfig={platformConfig}
+        sessionExpiredMessage={sessionExpiredMessage}
+        blockedMessage={staffBlockedReason}
+        onClearBlockedMessage={clearStaffBlockedReason}
+        pendingGoogleLink={pendingGoogleLink}
+        onEmailSignIn={(email, password, portal) => signInWithEmail(email, password, portal)}
+        onGoogleSignIn={(portal) => signInWithGoogle(portal)}
+        onCompletePendingGoogleLink={completePendingGoogleLink}
+        onCancelPendingGoogleLink={cancelPendingGoogleLink}
+      />
     );
   }
 
