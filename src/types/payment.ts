@@ -71,6 +71,27 @@ export interface PaymentAccountsMap {
 
 export type NormalizedPaymentAccountsMap = Record<WalletMethod, MethodNumberEntry[]>;
 
+export type PaymentCategoryKey = 'mobile_banking' | 'card' | 'bank' | 'bangla_qr';
+
+export interface StorePaymentCategories {
+  mobileBanking: boolean;
+  card: boolean;
+  bank: boolean;
+  banglaQr: boolean;
+}
+
+export interface StoreBankDetails {
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  branch: string;
+}
+
+export interface StoreBanglaQrConfig {
+  merchantId: string;
+  qrImageDataUrl: string;
+}
+
 export interface LastWebhookInfo {
   ok?: boolean;
   status?: number | string;
@@ -179,6 +200,7 @@ export interface PayPlatformConfig {
   appUpdateMandatory?: boolean;
   appUpdatePublishedAtMs?: number | null;
   appReleaseId?: string | null;
+  claimWaitSeconds?: number;
   updatedAtMs: number | null;
 }
 
@@ -335,6 +357,9 @@ export interface PayStoreDoc {
   numbers: WalletNumbersMap;
   numberEnabled: WalletEnabledMap;
   paymentAccounts?: PaymentAccountsMap;
+  paymentCategories?: StorePaymentCategories;
+  bankDetails?: StoreBankDetails;
+  banglaQr?: StoreBanglaQrConfig;
   uniquePaisa: boolean;
   sessionMinutes: number;
   storeKeyHash: string;
@@ -621,6 +646,7 @@ export interface WorkerSessionStatusResponse {
   trxId: string | null;
   claimedTrxId?: string | null;
   claimedAt?: number | null;
+  claimWaitSeconds?: number;
   buyerEmail?: string | null;
   storeName?: string;
   storeNameEn?: string;
@@ -634,6 +660,9 @@ export interface WorkerSessionStatusResponse {
   successUrl?: string | null;
   failUrl?: string | null;
   enabledMethods?: WalletMethod[];
+  paymentCategories?: StorePaymentCategories;
+  bankDetails?: StoreBankDetails;
+  banglaQr?: StoreBanglaQrConfig;
   methodNumbers?: Partial<
     Record<
       WalletMethod,

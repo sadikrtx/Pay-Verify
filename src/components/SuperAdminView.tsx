@@ -7,6 +7,7 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -59,6 +60,13 @@ import {
   type LimitOverrideMode,
 } from '../lib/planEngine';
 import { isPlatformOwnedStore } from '../lib/storeMappers';
+import {
+  MAX_CLAIM_WAIT_SECONDS,
+  MIN_CLAIM_WAIT_SECONDS,
+  normalizeClaimWaitSeconds,
+  toBanglaDigits,
+  validateClaimWaitSecondsInput,
+} from '../lib/checkoutFlow';
 import {
   getStoreLifecycleStatus,
   resolveAdminStoreRowControl,
@@ -235,6 +243,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     signOutUser,
     completeStaffFirstLoginPasswordChange,
     adminSaveWorkerBaseUrl,
+    adminSavePlatformSettings,
     adminUpdateAccount,
     adminDeleteMerchantAccount,
     adminSetStoreSuspended,
@@ -346,6 +355,21 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [workerUrl, setWorkerUrl] = useState(platformConfig.workerBaseUrl);
   const [workerSaving, setWorkerSaving] = useState(false);
   const [workerNotice, setWorkerNotice] = useState<string | null>(null);
+
+  // TrxID Claim Wait Seconds setting (Super Admin ONLY — locked saved view with edit button)
+  const savedClaimWaitSeconds = normalizeClaimWaitSeconds(platformConfig.claimWaitSeconds);
+  const [claimWaitEditing, setClaimWaitEditing] = useState(false);
+  const [claimWaitDraft, setClaimWaitDraft] = useState<string>(String(savedClaimWaitSeconds));
+  const [claimWaitSaving, setClaimWaitSaving] = useState(false);
+  const [claimWaitError, setClaimWaitError] = useState<string | null>(null);
+  const [claimWaitNotice, setClaimWaitNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!claimWaitEditing) {
+      setClaimWaitDraft(String(savedClaimWaitSeconds));
+    }
+  }, [savedClaimWaitSeconds, claimWaitEditing]);
+
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [globalSuccess, setGlobalSuccess] = useState<string | null>(null);
 
@@ -629,6 +653,31 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       setGlobalError(err instanceof Error ? err.message : 'সংরক্ষণ ব্যর্থ হয়েছে।');
     } finally {
       setWorkerSaving(false);
+    }
+  };
+
+  const handleSaveClaimWait = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClaimWaitError(null);
+    setClaimWaitNotice(null);
+    const check = validateClaimWaitSecondsInput(claimWaitDraft);
+    if (!check.valid) {
+      setClaimWaitError(check.errorBn || 'সঠিক সংখ্যা লিখুন (১০–৩০০ সেকেন্ড)।');
+      return;
+    }
+    setClaimWaitSaving(true);
+    try {
+      await adminSavePlatformSettings(
+        { claimWaitSeconds: check.value },
+        'TrxID যাচাই অপেক্ষার সময় আপডেট'
+      );
+      setClaimWaitDraft(String(check.value));
+      setClaimWaitEditing(false);
+      setClaimWaitNotice('TrxID যাচাই অপেক্ষার সময় সংরক্ষিত হয়েছে।');
+    } catch (err) {
+      setClaimWaitError(err instanceof Error ? err.message : 'সংরক্ষণ ব্যর্থ হয়েছে।');
+    } finally {
+      setClaimWaitSaving(false);
     }
   };
 
@@ -1124,6 +1173,134 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 </div>
               )}
             </form>
+          )}
+
+          {/* TrxID Claim Wait Seconds Config — HARD RULE: SUPER ADMIN ONLY, LOCKED SAVED VIEW */}
+          {isSuperAdmin && (
+            <div
+              className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4"
+              data-testid="admin-claim-wait-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-teal-700 shrink-0" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    TrxID যাচাই অপেক্ষার সময় (সেকেন্ড)
+                  </h2>
+                </div>
+                {!claimWaitEditing && (
+                  <button
+                    type="button"
+                    data-testid="claim-wait-edit-btn"
+                    onClick={() => {
+                      setClaimWaitDraft(String(savedClaimWaitSeconds));
+                      setClaimWaitError(null);
+                      setClaimWaitNotice(null);
+                      setClaimWaitEditing(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    সম্পাদনা করুন
+                  </button>
+                )}
+              </div>
+
+              {!claimWaitEditing ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-3 px-4 py-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <span
+                      className="text-xl font-bold text-slate-900 tabular-nums"
+                      data-testid="claim-wait-saved-value"
+                    >
+                      {toBanglaDigits(savedClaimWaitSeconds)} সেকেন্ড
+                    </span>
+                    <span className="text-xs font-medium text-slate-500">
+                      ({savedClaimWaitSeconds}s · সীমা {toBanglaDigits(MIN_CLAIM_WAIT_SECONDS)}–
+                      {toBanglaDigits(MAX_CLAIM_WAIT_SECONDS)} সেকেন্ড)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    ক্রেতা TrxID জমা দেওয়ার পর এই সময়ের মধ্যে SMS না মিললে পেমেন্ট পেজের স্পিনার থেমে যাবে এবং ব্যাকগ্রাউন্ডে প্রতি ১০ সেকেন্ডে যাচাই চলতে থাকবে।
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveClaimWait} noValidate className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="admin-claim-wait-seconds"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      TrxID যাচাই অপেক্ষার সময় (সেকেন্ড)
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        id="admin-claim-wait-seconds"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_CLAIM_WAIT_SECONDS}
+                        max={MAX_CLAIM_WAIT_SECONDS}
+                        step={1}
+                        value={claimWaitDraft}
+                        onChange={(e) => {
+                          setClaimWaitDraft(e.target.value);
+                          if (claimWaitError) setClaimWaitError(null);
+                        }}
+                        placeholder="30"
+                        data-testid="claim-wait-input"
+                        className={`flex-1 max-w-[220px] px-3.5 py-2.5 rounded-xl border text-sm font-mono font-semibold focus:outline-none focus:ring-2 ${
+                          claimWaitError
+                            ? 'border-rose-300 bg-rose-50/40 focus:ring-rose-500'
+                            : 'border-slate-200 bg-white text-slate-900 focus:ring-teal-500'
+                        }`}
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={claimWaitSaving}
+                          data-testid="claim-wait-save-btn"
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-semibold hover:bg-teal-700 disabled:opacity-50"
+                        >
+                          <Save className="w-4 h-4" />
+                          {claimWaitSaving ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={claimWaitSaving}
+                          data-testid="claim-wait-cancel-btn"
+                          onClick={() => {
+                            setClaimWaitDraft(String(savedClaimWaitSeconds));
+                            setClaimWaitError(null);
+                            setClaimWaitEditing(false);
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <X className="w-4 h-4" />
+                          বাতিল
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      ন্যূনতম ১০ সেকেন্ড, সর্বোচ্চ ৩০০ সেকেন্ড (ডিফল্ট ৩০ সেকেন্ড)।
+                    </p>
+                  </div>
+
+                  {claimWaitError && (
+                    <div className="flex items-center gap-2 text-xs font-semibold text-rose-600">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{claimWaitError}</span>
+                    </div>
+                  )}
+                </form>
+              )}
+
+              {claimWaitNotice && (
+                <div className="flex items-center gap-2 text-xs text-emerald-700 font-medium">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{claimWaitNotice}</span>
+                </div>
+              )}
+            </div>
           )}
 
           {/* PART H — Activity Log with Staff Member & Role Filtering */}

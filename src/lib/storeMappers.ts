@@ -2,9 +2,14 @@ import type { DocumentData } from 'firebase/firestore';
 import { parseTimestampMs } from './money';
 import { isValidHexColor } from './platformLogic';
 import {
+  DEFAULT_CLAIM_WAIT_SECONDS,
   enforceEnabledRequiresSavedNumber,
   isValidLogoDataUrl,
+  normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
+  normalizeStoreBanglaQr,
+  normalizeStoreBankDetails,
+  normalizeStorePaymentCategories,
   normalizeStoreSocialLinks,
   syncLegacyNumbersFromAccounts,
   validateStoreLogoUrl,
@@ -73,6 +78,7 @@ export const DEFAULT_PLATFORM_CONFIG: PayPlatformConfig = {
   appUpdateMandatory: false,
   appUpdatePublishedAtMs: null,
   appReleaseId: null,
+  claimWaitSeconds: DEFAULT_CLAIM_WAIT_SECONDS,
   updatedAtMs: null,
 };
 
@@ -119,6 +125,7 @@ export function mapPlatformConfig(d: DocumentData): PayPlatformConfig {
     appUpdateMandatory: Boolean(d.appUpdateMandatory),
     appUpdatePublishedAtMs: parseTimestampMs(d.appUpdatePublishedAt),
     appReleaseId: typeof d.appReleaseId === 'string' && d.appReleaseId.trim() ? d.appReleaseId.trim() : null,
+    claimWaitSeconds: normalizeClaimWaitSeconds(d.claimWaitSeconds),
     updatedAtMs: parseTimestampMs(d.updatedAt),
   };
 }
@@ -430,6 +437,9 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     numbers: syncedNumbers,
     numberEnabled,
     paymentAccounts,
+    paymentCategories: normalizeStorePaymentCategories(d.paymentCategories),
+    bankDetails: normalizeStoreBankDetails(d.bankDetails),
+    banglaQr: normalizeStoreBanglaQr(d.banglaQr),
     uniquePaisa: Boolean(d.uniquePaisa),
     sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(d.sessionMinutes ?? 15)))),
     storeKeyHash: String(d.storeKeyHash || ''),
@@ -585,6 +595,9 @@ export function buildPlatformSubscriptionStoreSeed(
     numbers,
     numberEnabled,
     paymentAccounts,
+    paymentCategories: normalizeStorePaymentCategories(mappedLegacy?.paymentCategories),
+    bankDetails: normalizeStoreBankDetails(mappedLegacy?.bankDetails),
+    banglaQr: normalizeStoreBanglaQr(mappedLegacy?.banglaQr),
     uniquePaisa: mappedLegacy ? mappedLegacy.uniquePaisa : true,
     sessionMinutes: mappedLegacy ? mappedLegacy.sessionMinutes : 15,
     storeKeyHash: mappedLegacy?.storeKeyHash || 'platform_subscription_store_hash',

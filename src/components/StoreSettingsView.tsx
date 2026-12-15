@@ -48,11 +48,11 @@ import {
   type StoreMemberRole,
   type StoreSocialLinkKey,
 } from '../types/payment';
-import { PaymentMethodsManager } from './PaymentMethodsManager';
 import { StoreBrandAvatar } from './PaymentMethodMarks';
 import { StoreApiCredentialCard } from './StoreApiCredentialCard';
 import { StoreApiKeyCard } from './StoreApiKeyCard';
 import { StoreLogoUploader } from './StoreLogoUploader';
+import { StorePaymentCategorySettings } from './StorePaymentCategorySettings';
 import { StoreWebhookCard } from './StoreWebhookCard';
 import { StoreStatusPill } from './WalletBadge';
 import { formatFirestoreErrorMessageBn } from '../lib/firestoreErrorFormat';
@@ -75,6 +75,7 @@ export const StoreSettingsView: React.FC = () => {
     selectedStoreIsPaused,
     effectivePlan,
     saveStorePaymentMethods,
+    saveStorePaymentCategories,
     saveStoreSettings,
     addStoreMember,
     removeStoreMember,
@@ -1210,15 +1211,15 @@ export const StoreSettingsView: React.FC = () => {
       {/* ট্যাব ২: পেমেন্ট নম্বর */}
       {activeTab === 'numbers' && (
         <section className="space-y-4 min-w-0" data-testid="store-settings-panel-numbers">
-          <PaymentMethodsManager
+          <StorePaymentCategorySettings
             store={selectedStore}
             canEdit={canEdit}
             onSaveMethods={(nextAccounts, nextEnabled) =>
               saveStorePaymentMethods(selectedStore.id, nextAccounts, nextEnabled)
             }
-            showBulkRuleBar={false}
-            showHonestCustomerPreview
-            layout="grid"
+            onSavePaymentCategories={(input) =>
+              saveStorePaymentCategories(selectedStore.id, input)
+            }
           />
         </section>
       )}

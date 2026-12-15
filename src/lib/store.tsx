@@ -283,7 +283,10 @@ import {
   type StaffMemberStatus,
   type StaffRoleDoc,
   type StaffRuleMatrix,
+  type StoreBankDetails,
+  type StoreBanglaQrConfig,
   type StoreMemberRole,
+  type StorePaymentCategories,
   type StoreSocialLinks,
   type StoreType,
   type TestVerificationType,
@@ -298,11 +301,19 @@ import {
   CHECKOUT_METHODS,
   enforceEnabledRequiresSavedNumber,
   isValidLogoDataUrl,
+  MAX_CLAIM_WAIT_SECONDS,
+  MIN_CLAIM_WAIT_SECONDS,
+  normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizeStoreBanglaQr,
+  normalizeStoreBankDetails,
+  normalizeStorePaymentCategories,
   normalizeStoreSocialLinks,
   sanitizeCustomInstruction,
   syncLegacyNumbersFromAccounts,
+  validateStoreBanglaQr,
+  validateStoreBankDetails,
   validateStoreLogoUrl,
   validateStoreSocialLinks,
   validateStoreWebsiteUrl,
@@ -517,6 +528,14 @@ interface PayVerifyContextValue {
     paymentAccounts: PaymentAccountsMap,
     numberEnabled: WalletEnabledMap
   ) => Promise<void>;
+  saveStorePaymentCategories: (
+    storeId: string,
+    input: {
+      paymentCategories?: Partial<StorePaymentCategories>;
+      bankDetails?: Partial<StoreBankDetails>;
+      banglaQr?: Partial<StoreBanglaQrConfig>;
+    }
+  ) => Promise<void>;
   saveStoreSettings: (
     storeId: string,
     input: {
@@ -630,6 +649,7 @@ interface PayVerifyContextValue {
       supportPhone?: string;
       landing?: LandingPageConfig;
       chatWidget?: ChatWidgetConfig | null;
+      claimWaitSeconds?: number;
     },
     note: string
   ) => Promise<void>;
@@ -5471,6 +5491,108 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ]
   );
 
+  const saveStorePaymentCategories = useCallback(
+    async (
+      storeId: string,
+      input: {
+        paymentCategories?: Partial<StorePaymentCategories>;
+        bankDetails?: Partial<StoreBankDetails>;
+        banglaQr?: Partial<StoreBanglaQrConfig>;
+      }
+    ) => {
+      if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account?.isSuperAdmin);
+      const isPlatformSubStoreAdmin = Boolean(
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
+      );
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
+      const target =
+        accessibleStores.find((s) => s.id === storeId) ||
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+      const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
+      if (!target || (!isPrivilegedAdmin && !perms.canEditSettings)) {
+        throw new Error('এই স্টোরের পেমেন্ট সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
+      }
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
+        throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
+      }
+
+      const patch: Record<string, unknown> = {};
+      let nextCategories = normalizeStorePaymentCategories(target.paymentCategories);
+      let nextBankDetails = normalizeStoreBankDetails(target.bankDetails);
+      let nextBanglaQr = normalizeStoreBanglaQr(target.banglaQr);
+
+      if (input.paymentCategories !== undefined) {
+        nextCategories = normalizeStorePaymentCategories({
+          ...nextCategories,
+          ...input.paymentCategories,
+        });
+        patch.paymentCategories = nextCategories;
+      }
+
+      if (input.bankDetails !== undefined) {
+        const bankCheck = validateStoreBankDetails(input.bankDetails);
+        if (!bankCheck.valid) {
+          throw new Error(bankCheck.errorBn || 'ব্যাংকের তথ্য সঠিকভাবে লিখুন।');
+        }
+        nextBankDetails = bankCheck.normalized;
+        patch.bankDetails = nextBankDetails;
+      }
+
+      if (input.banglaQr !== undefined) {
+        const qrCheck = validateStoreBanglaQr(input.banglaQr);
+        if (!qrCheck.valid) {
+          throw new Error(qrCheck.errorBn || 'বাংলা QR তথ্য সঠিক নয়।');
+        }
+        nextBanglaQr = qrCheck.normalized;
+        patch.banglaQr = nextBanglaQr;
+      }
+
+      if (Object.keys(patch).length === 0) return;
+
+      const applyLocal = (s: PayStoreDoc): PayStoreDoc =>
+        s.id === storeId
+          ? {
+              ...s,
+              paymentCategories: nextCategories,
+              bankDetails: nextBankDetails,
+              banglaQr: nextBanglaQr,
+            }
+          : s;
+
+      if (isAutoTest) {
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
+        return;
+      }
+
+      try {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        setOwnedStores((prev) => prev.map(applyLocal));
+        setSharedStores((prev) => prev.map(applyLocal));
+        setAllStores((prev) => prev.map(applyLocal));
+      } catch (err) {
+        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+      }
+    },
+    [
+      activeUser,
+      account,
+      canAdmin,
+      platformConfig.subscriptionStoreId,
+      accessibleStores,
+      allStores,
+      isAutoTest,
+      reportFirestoreError,
+    ]
+  );
+
   const saveStoreSettings = useCallback(
     async (
       storeId: string,
@@ -7792,13 +7914,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         supportPhone?: string;
         landing?: LandingPageConfig;
         chatWidget?: ChatWidgetConfig | null;
+        claimWaitSeconds?: number;
       },
       note: string
     ) => {
       const touchesSystemCore =
         input.workerBaseUrl !== undefined ||
         input.trialPlanId !== undefined ||
-        input.subscriptionStoreId !== undefined;
+        input.subscriptionStoreId !== undefined ||
+        input.claimWaitSeconds !== undefined;
       if (touchesSystemCore) {
         if (!account?.isSuperAdmin) {
           throw new Error('শুধুমাত্র সুপার অ্যাডমিন এটি পরিবর্তন করতে পারেন।');
@@ -7815,6 +7939,18 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const nextTrialPlan =
         input.trialPlanId !== undefined ? input.trialPlanId : platformConfig.trialPlanId;
       const nextSubStore = PLATFORM_SUBSCRIPTION_STORE_ID;
+      let nextClaimWaitSeconds = normalizeClaimWaitSeconds(platformConfig.claimWaitSeconds);
+      if (input.claimWaitSeconds !== undefined) {
+        const rawWait = Number(input.claimWaitSeconds);
+        if (
+          !Number.isInteger(rawWait) ||
+          rawWait < MIN_CLAIM_WAIT_SECONDS ||
+          rawWait > MAX_CLAIM_WAIT_SECONDS
+        ) {
+          throw new Error('অপেক্ষার সময় ন্যূনতম ১০ সেকেন্ড এবং সর্বোচ্চ ৩০০ সেকেন্ড হতে হবে।');
+        }
+        nextClaimWaitSeconds = rawWait;
+      }
 
       const rawBrandUrl =
         input.brandLogoUrl !== undefined
@@ -7877,6 +8013,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           supportPhone: nextPhone,
           landing: nextLanding,
           chatWidget: nextChatWidget,
+          claimWaitSeconds: nextClaimWaitSeconds,
           updatedAtMs: Date.now(),
         }));
         setActivityLog((prev) => [
@@ -7908,6 +8045,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           configPayload.trialPlanId = nextTrialPlan;
           configPayload.subscriptionStoreId = nextSubStore;
           configPayload.plansSeeded = true;
+          configPayload.claimWaitSeconds = nextClaimWaitSeconds;
         }
         if (input.brandLogoUrl !== undefined || touchesSystemCore) {
           configPayload.brandLogoUrl = rawBrandUrl;
@@ -7939,6 +8077,20 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: serverTimestamp(),
         });
         await batch.commit();
+        setPlatformConfig((prev) => ({
+          ...prev,
+          workerBaseUrl: nextWorker,
+          trialPlanId: nextTrialPlan,
+          subscriptionStoreId: nextSubStore,
+          brandLogoUrl: rawBrandUrl,
+          brandLogoDataUrl: nextBrandDataUrl,
+          supportWhatsApp: nextWhatsApp,
+          supportPhone: nextPhone,
+          landing: nextLanding,
+          chatWidget: nextChatWidget,
+          claimWaitSeconds: nextClaimWaitSeconds,
+          updatedAtMs: Date.now(),
+        }));
       } catch (err) {
         reportFirestoreError(err, OperationType.WRITE, 'payPlatform/config');
       }
@@ -11029,6 +11181,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       completeStaffFirstLoginPasswordChange,
       createStore,
       saveStorePaymentMethods,
+      saveStorePaymentCategories,
       saveStoreSettings,
       saveStoreWebhook,
       testStoreWebhookConnection,
@@ -11190,6 +11343,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       completeStaffFirstLoginPasswordChange,
       createStore,
       saveStorePaymentMethods,
+      saveStorePaymentCategories,
       saveStoreSettings,
       saveStoreWebhook,
       testStoreWebhookConnection,

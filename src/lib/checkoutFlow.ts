@@ -9,7 +9,11 @@ import {
   type NumberAccountType,
   type PaymentActionType,
   type PaymentAccountsMap,
+  type PaymentCategoryKey,
   type PayStoreDoc,
+  type StoreBankDetails,
+  type StoreBanglaQrConfig,
+  type StorePaymentCategories,
   type StoreSocialLinkKey,
   type StoreSocialLinks,
   type WalletEnabledMap,
@@ -886,10 +890,102 @@ export function mapFailureReasonBn(
   };
 }
 
-export const CLAIM_WAIT_TIMEOUT_MS = 90_000;
+export const DEFAULT_CLAIM_WAIT_SECONDS = 30;
+export const MIN_CLAIM_WAIT_SECONDS = 10;
+export const MAX_CLAIM_WAIT_SECONDS = 300;
+export const CLAIM_WAIT_TIMEOUT_MS = DEFAULT_CLAIM_WAIT_SECONDS * 1000;
+export const PRE_CLAIM_POLL_INTERVAL_MS = 5_000;
 export const CLAIM_ACTIVE_POLL_INTERVAL_MS = 3_000;
 export const CLAIM_BACKGROUND_POLL_INTERVAL_MS = 10_000;
 export const PAID_REDIRECT_DELAY_SECONDS = 2;
+
+const BN_DIGIT_TO_ASCII: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+function toAsciiDigits(raw: string): string {
+  return raw.replace(/[০-৯]/g, (ch) => BN_DIGIT_TO_ASCII[ch] ?? ch);
+}
+
+/**
+ * Normalizes a persisted or server-returned `claimWaitSeconds` value into a safe integer
+ * bounded to [10, 300], defaulting to 30 when missing or invalid.
+ */
+export function normalizeClaimWaitSeconds(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === '') return DEFAULT_CLAIM_WAIT_SECONDS;
+  const normalized = typeof raw === 'string' ? toAsciiDigits(raw).trim() : raw;
+  const num = Number(normalized);
+  if (!Number.isFinite(num)) return DEFAULT_CLAIM_WAIT_SECONDS;
+  const whole = Math.trunc(num);
+  if (whole < MIN_CLAIM_WAIT_SECONDS) return MIN_CLAIM_WAIT_SECONDS;
+  if (whole > MAX_CLAIM_WAIT_SECONDS) return MAX_CLAIM_WAIT_SECONDS;
+  return whole;
+}
+
+export function validateClaimWaitSecondsInput(raw: string): {
+  valid: boolean;
+  value: number;
+  errorBn: string | null;
+} {
+  const cleaned = toAsciiDigits(String(raw ?? '')).trim();
+  if (!cleaned) {
+    return {
+      valid: false,
+      value: DEFAULT_CLAIM_WAIT_SECONDS,
+      errorBn: 'অপেক্ষার সময় লিখুন (১০ থেকে ৩০০ সেকেন্ডের মধ্যে)।',
+    };
+  }
+  if (!/^\d+$/.test(cleaned)) {
+    return {
+      valid: false,
+      value: DEFAULT_CLAIM_WAIT_SECONDS,
+      errorBn: 'শুধুমাত্র পূর্ণ সংখ্যা লিখুন (যেমন ৩০)।',
+    };
+  }
+  const num = Number.parseInt(cleaned, 10);
+  if (!Number.isFinite(num) || num < MIN_CLAIM_WAIT_SECONDS || num > MAX_CLAIM_WAIT_SECONDS) {
+    return {
+      valid: false,
+      value: DEFAULT_CLAIM_WAIT_SECONDS,
+      errorBn: 'অপেক্ষার সময় ন্যূনতম ১০ সেকেন্ড এবং সর্বোচ্চ ৩০০ সেকেন্ড হতে হবে।',
+    };
+  }
+  return { valid: true, value: num, errorBn: null };
+}
+
+/**
+ * Computes bounded countdown seconds and smooth 0..100 progress percentage for the
+ * verifying screen so the buyer sees intentional progress during the wait window.
+ */
+export function computeClaimWaitProgress(
+  elapsedMs: number,
+  claimWaitSeconds?: number | null
+): {
+  totalSeconds: number;
+  remainingSeconds: number;
+  progressPct: number;
+} {
+  const totalSeconds = normalizeClaimWaitSeconds(claimWaitSeconds);
+  const totalMs = totalSeconds * 1000;
+  const safeElapsed = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  const remainingMs = Math.max(0, totalMs - safeElapsed);
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const progressPct = Math.max(0, Math.min(100, Math.round((safeElapsed / totalMs) * 100)));
+  return {
+    totalSeconds,
+    remainingSeconds,
+    progressPct,
+  };
+}
 
 export function formatClaimAmountMismatchBn(
   receivedAmountPaisa?: number | null,
@@ -933,13 +1029,15 @@ export type ClaimPollOutcome =
  * Pure state resolver for TrxID claim polling.
  * - Only Worker `status === 'paid'` confirms payment.
  * - Non-empty `failureReason` during an active claim immediately stops the spinner.
- * - After 90 seconds from `waitAnchorMs` (or Worker `claimedAtMs`), flips from `verifying` to `not_found`.
+ * - After `claimWaitSeconds` (default 30s) from `waitAnchorMs` (or Worker `claimedAtMs`),
+ *   flips from `verifying` to `not_found`.
  */
 export function resolveClaimPollOutcome(input: {
   status: string;
   failureReason?: string | null;
   claimedAtMs?: number | null;
   waitAnchorMs?: number | null;
+  claimWaitSeconds?: number | null;
   nowMs: number;
   expiresAtMs?: number | null;
   hasActiveClaim: boolean;
@@ -967,7 +1065,8 @@ export function resolveClaimPollOutcome(input: {
         : typeof input.claimedAtMs === 'number' && input.claimedAtMs > 0
           ? input.claimedAtMs
           : null;
-    if (anchor !== null && input.nowMs - anchor >= CLAIM_WAIT_TIMEOUT_MS) {
+    const timeoutMs = normalizeClaimWaitSeconds(input.claimWaitSeconds) * 1000;
+    if (anchor !== null && input.nowMs - anchor >= timeoutMs) {
       return 'not_found';
     }
   }
@@ -1333,3 +1432,245 @@ export async function compressLogoFileToDataUrl(file: File): Promise<string> {
 export function buildEmptyEnabledMap(): WalletEnabledMap {
   return { bkash: false, nagad: false, rocket: false, upay: false };
 }
+
+export interface PaymentCategoryTabMeta {
+  key: PaymentCategoryKey;
+  labelBn: string;
+}
+
+export const PAYMENT_CATEGORY_TABS: readonly PaymentCategoryTabMeta[] = [
+  { key: 'mobile_banking', labelBn: 'মোবাইল ব্যাংকিং' },
+  { key: 'card', labelBn: 'কার্ড' },
+  { key: 'bank', labelBn: 'ব্যাংক' },
+  { key: 'bangla_qr', labelBn: 'বাংলা QR' },
+];
+
+export const DEFAULT_STORE_PAYMENT_CATEGORIES: StorePaymentCategories = {
+  mobileBanking: true,
+  card: false,
+  bank: false,
+  banglaQr: false,
+};
+
+export const DEFAULT_STORE_BANK_DETAILS: StoreBankDetails = {
+  bankName: '',
+  accountName: '',
+  accountNumber: '',
+  branch: '',
+};
+
+export const DEFAULT_STORE_BANGLA_QR: StoreBanglaQrConfig = {
+  merchantId: '',
+  qrImageDataUrl: '',
+};
+
+export function normalizeStorePaymentCategories(raw: unknown): StorePaymentCategories {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_STORE_PAYMENT_CATEGORIES };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    mobileBanking: obj.mobileBanking !== undefined ? Boolean(obj.mobileBanking) : true,
+    card: Boolean(obj.card),
+    bank: Boolean(obj.bank),
+    banglaQr: Boolean(obj.banglaQr),
+  };
+}
+
+export function normalizeStoreBankDetails(raw: unknown): StoreBankDetails {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_STORE_BANK_DETAILS };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    bankName: typeof obj.bankName === 'string' ? obj.bankName.trim().slice(0, 120) : '',
+    accountName: typeof obj.accountName === 'string' ? obj.accountName.trim().slice(0, 120) : '',
+    accountNumber: typeof obj.accountNumber === 'string' ? obj.accountNumber.trim().slice(0, 64) : '',
+    branch: typeof obj.branch === 'string' ? obj.branch.trim().slice(0, 120) : '',
+  };
+}
+
+export function validateStoreBankDetails(raw: Partial<StoreBankDetails> | null | undefined): {
+  valid: boolean;
+  normalized: StoreBankDetails;
+  errorBn: string | null;
+} {
+  const normalized = normalizeStoreBankDetails(raw);
+  const anyFilled = Boolean(
+    normalized.bankName ||
+      normalized.accountName ||
+      normalized.accountNumber ||
+      normalized.branch
+  );
+  if (!anyFilled) {
+    return { valid: true, normalized, errorBn: null };
+  }
+  if (!normalized.bankName) {
+    return { valid: false, normalized, errorBn: 'ব্যাংকের নাম লিখুন।' };
+  }
+  if (!normalized.accountName) {
+    return { valid: false, normalized, errorBn: 'অ্যাকাউন্টের নাম লিখুন।' };
+  }
+  if (!normalized.accountNumber) {
+    return { valid: false, normalized, errorBn: 'অ্যাকাউন্ট নম্বর লিখুন।' };
+  }
+  return { valid: true, normalized, errorBn: null };
+}
+
+export function normalizeStoreBanglaQr(raw: unknown): StoreBanglaQrConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_STORE_BANGLA_QR };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawQr = typeof obj.qrImageDataUrl === 'string' ? obj.qrImageDataUrl.trim() : '';
+  return {
+    merchantId: typeof obj.merchantId === 'string' ? obj.merchantId.trim().slice(0, 80) : '',
+    qrImageDataUrl: rawQr && isValidLogoDataUrl(rawQr) ? rawQr : '',
+  };
+}
+
+export function validateStoreBanglaQr(raw: Partial<StoreBanglaQrConfig> | null | undefined): {
+  valid: boolean;
+  normalized: StoreBanglaQrConfig;
+  errorBn: string | null;
+} {
+  const rawQr = typeof raw?.qrImageDataUrl === 'string' ? raw.qrImageDataUrl.trim() : '';
+  if (rawQr && !isValidLogoDataUrl(rawQr)) {
+    return {
+      valid: false,
+      normalized: normalizeStoreBanglaQr(raw),
+      errorBn: 'আপলোড করা QR ইমেজটি সঠিক নয় বা আকার অনেক বড়।',
+    };
+  }
+  return {
+    valid: true,
+    normalized: normalizeStoreBanglaQr(raw),
+    errorBn: null,
+  };
+}
+
+/**
+ * Compresses an uploaded Bangla QR image File into a crisp square data URL (< 60KB)
+ * preserving white background so scanners read the QR cleanly in light and dark modes.
+ */
+export async function compressQrFileToDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('শুধুমাত্র ইমেজ ফাইল (PNG, JPG, WebP) আপলোড করা যাবে।');
+  }
+  if (file.size > MAX_LOGO_FILE_BYTES) {
+    throw new Error('ইমেজ ফাইল সর্বোচ্চ ৫ মেগাবাইট হতে পারবে।');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('ইমেজ পড়া যায়নি।'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('ইমেজ লোড করা যায়নি।'));
+    image.src = rawDataUrl;
+  });
+
+  const maxSide = 320;
+  const srcW = Math.max(1, img.width || 1);
+  const srcH = Math.max(1, img.height || 1);
+  const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('QR ইমেজ প্রসেস করা যায়নি।');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  let out = canvas.toDataURL('image/webp', 0.85);
+  if (!out.startsWith('data:image/webp') || out.length > 58000) {
+    out = canvas.toDataURL('image/png');
+  }
+  if (out.length > 58000) {
+    out = canvas.toDataURL('image/jpeg', 0.82);
+  }
+  if (!isValidLogoDataUrl(out)) {
+    throw new Error('QR ইমেজটির আকার অনেক বড় — আরেকটু ছোট ফাইল ব্যবহার করুন।');
+  }
+  return out;
+}
+
+/**
+ * Returns ONLY the payment categories enabled for the store in display order.
+ * Disabled categories are strictly excluded — never shown as placeholders.
+ */
+export function resolveEnabledPaymentCategories(
+  categories: Partial<StorePaymentCategories> | null | undefined,
+  options?: { hasMobileMethods?: boolean }
+): PaymentCategoryKey[] {
+  const norm = normalizeStorePaymentCategories(categories);
+  const list: PaymentCategoryKey[] = [];
+  if (norm.mobileBanking) list.push('mobile_banking');
+  if (norm.card) list.push('card');
+  if (norm.bank) list.push('bank');
+  if (norm.banglaQr) list.push('bangla_qr');
+  // Fallback: if all categories are disabled but mobile methods exist, keep mobile_banking accessible
+  if (list.length === 0 && options?.hasMobileMethods !== false) {
+    list.push('mobile_banking');
+  }
+  return list;
+}
+
+/**
+ * Builds the compact 3 numbered steps for the Daraz/SSLCommerz-style checkout panel.
+ */
+export function buildCompactThreeStepsBn(
+  method: WalletMethod,
+  actionType: PaymentActionType,
+  formattedAmount: string
+): [string, string, string] {
+  const brandName = CHECKOUT_METHOD_BRANDS[method]?.name || WALLET_META[method].name;
+  let step1: string;
+  switch (actionType) {
+    case 'cash_out':
+      step1 = `${brandName} অ্যাপে Cash Out খুলুন`;
+      break;
+    case 'cash_in':
+      step1 = `${brandName} এজেন্ট থেকে Cash In করুন`;
+      break;
+    case 'payment':
+      step1 = `${brandName} অ্যাপে Payment খুলুন`;
+      break;
+    case 'send_money':
+    default:
+      step1 = `${brandName} অ্যাপে Send Money খুলুন`;
+      break;
+  }
+  return [
+    step1,
+    `নিচের নম্বরে ${formattedAmount} পাঠান`,
+    'TrxID বসিয়ে যাচাই করুন',
+  ];
+}
+
+/**
+ * Returns the buyer-facing order ID ONLY when explicitly provided and distinct from the internal session ID.
+ * Guarantees internal session IDs are NEVER rendered anywhere in the payment UI.
+ */
+export function resolveDisplayOrderId(
+  orderId: string | null | undefined,
+  sessionId: string | null | undefined
+): string {
+  const cleanOrder = typeof orderId === 'string' ? orderId.trim() : '';
+  const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!cleanOrder) return '';
+  if (cleanSession && cleanOrder === cleanSession) return '';
+  return cleanOrder;
+}
+

@@ -11,7 +11,11 @@ import type {
 } from '../types/payment';
 import {
   isValidLogoDataUrl,
+  normalizeClaimWaitSeconds,
   normalizePaymentActionType,
+  normalizeStoreBanglaQr,
+  normalizeStoreBankDetails,
+  normalizeStorePaymentCategories,
   sanitizeCustomInstruction,
   validateStoreWebsiteUrl,
 } from './checkoutFlow';
@@ -312,6 +316,7 @@ export async function fetchSessionStatus(
     trxId: data.trxId ? String(data.trxId) : null,
     claimedTrxId: rawClaimedTrxId,
     claimedAt: claimedAtMs,
+    claimWaitSeconds: normalizeClaimWaitSeconds(data.claimWaitSeconds),
     buyerEmail: rawBuyerEmail || null,
     storeName: typeof data.storeName === 'string' ? data.storeName.trim() : undefined,
     storeNameEn: typeof data.storeNameEn === 'string' ? data.storeNameEn.trim() : undefined,
@@ -327,6 +332,15 @@ export async function fetchSessionStatus(
       typeof data.successUrl === 'string' ? sanitizeRedirectUrl(data.successUrl) : null,
     failUrl: typeof data.failUrl === 'string' ? sanitizeRedirectUrl(data.failUrl) : null,
     enabledMethods: rawEnabled,
+    ...(data.paymentCategories && typeof data.paymentCategories === 'object'
+      ? { paymentCategories: normalizeStorePaymentCategories(data.paymentCategories) }
+      : {}),
+    ...(data.bankDetails && typeof data.bankDetails === 'object'
+      ? { bankDetails: normalizeStoreBankDetails(data.bankDetails) }
+      : {}),
+    ...(data.banglaQr && typeof data.banglaQr === 'object'
+      ? { banglaQr: normalizeStoreBanglaQr(data.banglaQr) }
+      : {}),
     methodNumbers,
     failureReason: typeof data.failureReason === 'string' ? data.failureReason : null,
     isTest: Boolean(data.isTest),

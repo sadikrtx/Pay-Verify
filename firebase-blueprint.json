@@ -24,6 +24,7 @@
         "appUpdateMandatory": { "type": "boolean" },
         "appUpdatePublishedAt": { "type": "string", "format": "date-time" },
         "appReleaseId": { "type": "string", "maxLength": 128 },
+        "claimWaitSeconds": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workerBaseUrl", "updatedAt"]
@@ -226,6 +227,31 @@
         "memberRoles": { "type": "object" },
         "memberEmails": { "type": "object" },
         "memberUids": { "type": "array" },
+        "paymentCategories": {
+          "type": "object",
+          "properties": {
+            "mobileBanking": { "type": "boolean" },
+            "card": { "type": "boolean" },
+            "bank": { "type": "boolean" },
+            "banglaQr": { "type": "boolean" }
+          }
+        },
+        "bankDetails": {
+          "type": "object",
+          "properties": {
+            "bankName": { "type": "string", "maxLength": 120 },
+            "accountName": { "type": "string", "maxLength": 120 },
+            "accountNumber": { "type": "string", "maxLength": 64 },
+            "branch": { "type": "string", "maxLength": 120 }
+          }
+        },
+        "banglaQr": {
+          "type": "object",
+          "properties": {
+            "merchantId": { "type": "string", "maxLength": 80 },
+            "qrImageDataUrl": { "type": "string", "maxLength": 65000 }
+          }
+        },
         "liveConfirmedManually": { "type": "boolean" },
         "status": { "type": "string", "enum": ["active", "inactive", "suspended"] },
         "suspended": { "type": "boolean" },

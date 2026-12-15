@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildActionHeadlineBn,
   buildActionStepsBn,
+  buildCompactThreeStepsBn,
   buildEmptyEnabledMap,
   buildEmptyPaymentAccounts,
   buildMerchantReturnUrl,
@@ -10,7 +11,9 @@ import {
   CLAIM_ACTIVE_POLL_INTERVAL_MS,
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
   CLAIM_WAIT_TIMEOUT_MS,
+  computeClaimWaitProgress,
   computeSquareCropRect,
+  DEFAULT_CLAIM_WAIT_SECONDS,
   deleteMethodNumberRow,
   enforceEnabledRequiresSavedNumber,
   formatBanglaTaka,
@@ -22,22 +25,32 @@ import {
   hasSavedNumberForMethod,
   isValidLogoDataUrl,
   mapFailureReasonBn,
+  normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizeStoreBanglaQr,
+  normalizeStoreBankDetails,
+  normalizeStorePaymentCategories,
   PAID_REDIRECT_DELAY_SECONDS,
   parseCustomInstructionLines,
+  PRE_CLAIM_POLL_INTERVAL_MS,
   resolveClaimPollOutcome,
+  resolveDisplayOrderId,
+  resolveEnabledPaymentCategories,
   resolveSessionCheckoutOptions,
   resolveStoreCheckoutOptions,
   saveMethodNumberRow,
   syncLegacyNumbersFromAccounts,
   toggleStoreMethodEnabled,
+  validateClaimWaitSecondsInput,
   validateSenderPhone,
+  validateStoreBanglaQr,
+  validateStoreBankDetails,
   validateStoreWalletNumber,
   validateStoreWebsiteUrl,
   validateTrxId,
 } from './checkoutFlow.ts';
-import { mapStore } from './storeMappers.ts';
+import { mapPlatformConfig, mapStore } from './storeMappers.ts';
 import { buildWorkerStoreCheckoutPayload } from '../../worker/payment-worker.js';
 import type { PayStoreDoc, WorkerSessionStatusResponse } from '../types/payment.ts';
 
@@ -626,8 +639,9 @@ describe('checkoutFlow pure logic', () => {
     );
   });
 
-  it('resolves claim result states cleanly: paid, amount_mismatch, trxid_used, 90s not_found, late SMS paid, and expired', () => {
-    assert.equal(CLAIM_WAIT_TIMEOUT_MS, 90_000);
+  it('resolves claim result states with configurable claimWaitSeconds (default 30s, custom 15s), progress, validation, and late SMS paid flip', () => {
+    assert.equal(DEFAULT_CLAIM_WAIT_SECONDS, 30);
+    assert.equal(CLAIM_WAIT_TIMEOUT_MS, 30_000);
     assert.equal(CLAIM_ACTIVE_POLL_INTERVAL_MS, 3_000);
     assert.equal(CLAIM_BACKGROUND_POLL_INTERVAL_MS, 10_000);
     assert.equal(PAID_REDIRECT_DELAY_SECONDS, 2);
@@ -635,13 +649,13 @@ describe('checkoutFlow pure logic', () => {
     const t0 = 1_750_000_000_000;
     const expiresAt = t0 + 15 * 60_000;
 
-    // 1. Random TrxID waiting < 90s stays waiting; at 90s flips to not_found (never spins forever)
+    // 1. Default 30s: random TrxID stays waiting at 29s and flips to not_found at 30s
     assert.equal(
       resolveClaimPollOutcome({
         status: 'waiting',
         claimedAtMs: t0,
         waitAnchorMs: t0,
-        nowMs: t0 + 89_000,
+        nowMs: t0 + 29_000,
         expiresAtMs: expiresAt,
         hasActiveClaim: true,
         isVerifying: true,
@@ -653,7 +667,7 @@ describe('checkoutFlow pure logic', () => {
         status: 'waiting',
         claimedAtMs: t0,
         waitAnchorMs: t0,
-        nowMs: t0 + 90_000,
+        nowMs: t0 + 30_000,
         expiresAtMs: expiresAt,
         hasActiveClaim: true,
         isVerifying: true,
@@ -661,13 +675,42 @@ describe('checkoutFlow pure logic', () => {
       'not_found'
     );
 
-    // 2. Clicking "আবার যাচাই করুন" resets waitAnchorMs so polling resumes for a fresh 90s window
+    // 2. Owner-configured 15s: waits until 14s, flips to not_found at 15s
     assert.equal(
       resolveClaimPollOutcome({
         status: 'waiting',
         claimedAtMs: t0,
-        waitAnchorMs: t0 + 95_000,
-        nowMs: t0 + 120_000,
+        waitAnchorMs: t0,
+        claimWaitSeconds: 15,
+        nowMs: t0 + 14_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'waiting'
+    );
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        claimedAtMs: t0,
+        waitAnchorMs: t0,
+        claimWaitSeconds: 15,
+        nowMs: t0 + 15_000,
+        expiresAtMs: expiresAt,
+        hasActiveClaim: true,
+        isVerifying: true,
+      }),
+      'not_found'
+    );
+
+    // 3. Clicking "আবার যাচাই করুন" resets waitAnchorMs so polling resumes cleanly
+    assert.equal(
+      resolveClaimPollOutcome({
+        status: 'waiting',
+        claimedAtMs: t0,
+        waitAnchorMs: t0 + 35_000,
+        claimWaitSeconds: 30,
+        nowMs: t0 + 50_000,
         expiresAtMs: expiresAt,
         hasActiveClaim: true,
         isVerifying: true,
@@ -675,7 +718,7 @@ describe('checkoutFlow pure logic', () => {
       'waiting'
     );
 
-    // 3. failureReason while status is still 'waiting' immediately stops spinner -> 'failed'
+    // 4. failureReason while status is still 'waiting' immediately stops spinner -> 'failed'
     assert.equal(
       resolveClaimPollOutcome({
         status: 'waiting',
@@ -703,12 +746,13 @@ describe('checkoutFlow pure logic', () => {
       'failed'
     );
 
-    // 4. Late SMS during background polling on not_found flips directly to 'paid'
+    // 5. Late SMS during background polling on not_found flips directly to 'paid'
     assert.equal(
       resolveClaimPollOutcome({
         status: 'paid',
         claimedAtMs: t0,
         waitAnchorMs: t0,
+        claimWaitSeconds: 15,
         nowMs: t0 + 140_000,
         expiresAtMs: expiresAt,
         hasActiveClaim: true,
@@ -717,7 +761,7 @@ describe('checkoutFlow pure logic', () => {
       'paid'
     );
 
-    // 5. Expired status or clock past expiry flips to 'expired'
+    // 6. Expired status or clock past expiry flips to 'expired'
     assert.equal(
       resolveClaimPollOutcome({
         status: 'waiting',
@@ -731,7 +775,28 @@ describe('checkoutFlow pure logic', () => {
       'expired'
     );
 
-    // 6. Exact Bangla copy for amount_mismatch and trxid_used
+    // 7. Normalization, Super Admin validation (10..300), progress helper, and mapPlatformConfig persistence
+    assert.equal(normalizeClaimWaitSeconds(undefined), 30);
+    assert.equal(normalizeClaimWaitSeconds(5), 10);
+    assert.equal(normalizeClaimWaitSeconds(500), 300);
+    assert.equal(normalizeClaimWaitSeconds(15), 15);
+    assert.equal(validateClaimWaitSecondsInput('15').valid, true);
+    assert.equal(validateClaimWaitSecondsInput('১৫').value, 15);
+    assert.equal(validateClaimWaitSecondsInput('9').valid, false);
+    assert.equal(validateClaimWaitSecondsInput('301').valid, false);
+    assert.equal(validateClaimWaitSecondsInput('').valid, false);
+    assert.deepEqual(computeClaimWaitProgress(15_000, 30), {
+      totalSeconds: 30,
+      remainingSeconds: 15,
+      progressPct: 50,
+    });
+    assert.equal(mapPlatformConfig({ workerBaseUrl: 'https://w.example.com' }).claimWaitSeconds, 30);
+    assert.equal(
+      mapPlatformConfig({ workerBaseUrl: 'https://w.example.com', claimWaitSeconds: 15 }).claimWaitSeconds,
+      15
+    );
+
+    // 8. Exact Bangla copy for amount_mismatch and trxid_used
     assert.equal(
       formatClaimAmountMismatchBn(45_000, 50_000),
       'পরিমাণ মেলেনি — পাঠানো হয়েছে ৳৪৫০, দরকার ৳৫০০'
@@ -746,6 +811,125 @@ describe('checkoutFlow pure logic', () => {
     );
   });
 });
+
+describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, and Bank/Bangla QR config', () => {
+  it('defaults store payment categories to Mobile Banking ON and Card/Bank/Bangla QR OFF', () => {
+    assert.deepEqual(normalizeStorePaymentCategories(undefined), {
+      mobileBanking: true,
+      card: false,
+      bank: false,
+      banglaQr: false,
+    });
+    assert.deepEqual(resolveEnabledPaymentCategories(undefined), ['mobile_banking']);
+  });
+
+  it('shows ONLY enabled categories and never adds disabled placeholder tabs', () => {
+    assert.deepEqual(
+      resolveEnabledPaymentCategories({
+        mobileBanking: true,
+        card: true,
+        bank: false,
+        banglaQr: false,
+      }),
+      ['mobile_banking', 'card']
+    );
+    assert.deepEqual(
+      resolveEnabledPaymentCategories({
+        mobileBanking: true,
+        card: false,
+        bank: false,
+        banglaQr: true,
+      }),
+      ['mobile_banking', 'bangla_qr']
+    );
+    assert.deepEqual(
+      resolveEnabledPaymentCategories({
+        mobileBanking: false,
+        card: false,
+        bank: true,
+        banglaQr: false,
+      }),
+      ['bank']
+    );
+  });
+
+  it('never leaks internal sessionId into displayOrderId', () => {
+    assert.equal(resolveDisplayOrderId('SXB-9941', 'ps_abc123'), 'SXB-9941');
+    assert.equal(resolveDisplayOrderId('ps_abc123', 'ps_abc123'), '');
+    assert.equal(resolveDisplayOrderId('', 'ps_abc123'), '');
+    assert.equal(resolveDisplayOrderId(undefined, 'ps_abc123'), '');
+  });
+
+  it('builds compact 3 numbered steps matching method and actionType', () => {
+    const steps = buildCompactThreeStepsBn('bkash', 'send_money', '৳১৪৯');
+    assert.deepEqual(steps, [
+      'bKash অ্যাপে Send Money খুলুন',
+      'নিচের নম্বরে ৳১৪৯ পাঠান',
+      'TrxID বসিয়ে যাচাই করুন',
+    ]);
+    const cashOutSteps = buildCompactThreeStepsBn('nagad', 'cash_out', '৳৫০০');
+    assert.equal(cashOutSteps[0], 'Nagad অ্যাপে Cash Out খুলুন');
+  });
+
+  it('uses 5-second background auto-detect polling before claim submission', () => {
+    assert.equal(PRE_CLAIM_POLL_INTERVAL_MS, 5_000);
+  });
+
+  it('validates and normalizes store bank details and Bangla QR cleanly', () => {
+    assert.equal(validateStoreBankDetails({}).valid, true);
+    assert.equal(validateStoreBankDetails({ bankName: 'DBBL' }).valid, false);
+    const validBank = validateStoreBankDetails({
+      bankName: '  Dutch-Bangla Bank  ',
+      accountName: ' KenaX BD ',
+      accountNumber: ' 1011100012345 ',
+      branch: ' Gulshan ',
+    });
+    assert.equal(validBank.valid, true);
+    assert.deepEqual(validBank.normalized, {
+      bankName: 'Dutch-Bangla Bank',
+      accountName: 'KenaX BD',
+      accountNumber: '1011100012345',
+      branch: 'Gulshan',
+    });
+
+    const validQr = validateStoreBanglaQr({
+      merchantId: ' BQR-5521 ',
+      qrImageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    assert.equal(validQr.valid, true);
+    assert.equal(validQr.normalized.merchantId, 'BQR-5521');
+
+    const badQr = validateStoreBanglaQr({
+      merchantId: 'BQR-1',
+      qrImageDataUrl: 'javascript:alert(1)',
+    });
+    assert.equal(badQr.valid, false);
+    assert.equal(normalizeStoreBanglaQr({ qrImageDataUrl: 'javascript:alert(1)' }).qrImageDataUrl, '');
+
+    const mapped = mapStore('st_cat_1', {
+      accountId: 'acc_1',
+      name: 'ক্যাটাগরি স্টোর',
+      paymentCategories: { mobileBanking: true, card: false, bank: true, banglaQr: true },
+      bankDetails: validBank.normalized,
+      banglaQr: validQr.normalized,
+    });
+    assert.deepEqual(mapped.paymentCategories, {
+      mobileBanking: true,
+      card: false,
+      bank: true,
+      banglaQr: true,
+    });
+    assert.equal(mapped.bankDetails?.accountNumber, '1011100012345');
+    assert.equal(mapped.banglaQr?.merchantId, 'BQR-5521');
+    assert.deepEqual(normalizeStoreBankDetails(null), {
+      bankName: '',
+      accountName: '',
+      accountNumber: '',
+      branch: '',
+    });
+  });
+});
+
 
 
 

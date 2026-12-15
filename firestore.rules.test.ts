@@ -589,3 +589,53 @@ test('firestore.rules locks Admin Portal allowlist strictly and closes all blank
   );
 });
 
+test('firestore.rules validates claimWaitSeconds (int 10..300) on payPlatform/config for Super Admin only', () => {
+  const createValidator = rules.slice(
+    rules.indexOf('function isValidPayPlatform(data)'),
+    rules.indexOf('function isValidPayPlatformUpdate(data, oldData)')
+  );
+  const updateValidator = rules.slice(
+    rules.indexOf('function isValidPayPlatformUpdate(data, oldData)'),
+    rules.indexOf('function isValidPayDirectory(data)')
+  );
+  const platformBlock = rules.slice(
+    rules.indexOf('match /payPlatform/{docId}'),
+    rules.indexOf('match /paySubscriptionPurchases/{purchaseId}')
+  );
+
+  assert.match(
+    createValidator,
+    /data\.claimWaitSeconds is int && data\.claimWaitSeconds >= 10 && data\.claimWaitSeconds <= 300/
+  );
+  assert.match(
+    updateValidator,
+    /data\.claimWaitSeconds is int && data\.claimWaitSeconds >= 10 && data\.claimWaitSeconds <= 300/
+  );
+  assert.ok(
+    !platformBlock.includes("'claimWaitSeconds'"),
+    'Staff allowlists on payPlatform/config must NOT include claimWaitSeconds (Super Admin only)'
+  );
+});
+
+test('firestore.rules validates paymentCategories, bankDetails, and banglaQr on payStores for store owners', () => {
+  assert.match(rules, /function isValidPaymentCategoriesMap\(val\)/);
+  assert.match(rules, /val\.keys\(\)\.hasOnly\(\['mobileBanking', 'card', 'bank', 'banglaQr'\]\)/);
+  assert.match(rules, /function isValidBankDetailsMap\(val\)/);
+  assert.match(rules, /val\.keys\(\)\.hasOnly\(\['bankName', 'accountName', 'accountNumber', 'branch'\]\)/);
+  assert.match(rules, /function isValidBanglaQrMap\(val\)/);
+  assert.match(rules, /val\.keys\(\)\.hasOnly\(\['merchantId', 'qrImageDataUrl'\]\)/);
+  assert.match(rules, /val\.qrImageDataUrl\.size\(\) <= 65000/);
+
+  const storesBlock = rules.slice(
+    rules.indexOf('match /payStores/{storeId}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  const categoryOccurrences = storesBlock.match(/'paymentCategories', 'bankDetails', 'banglaQr'/g) || [];
+  assert.ok(
+    categoryOccurrences.length >= 5,
+    'Owner, co-owner, Super Admin, legacy, and platform store update allowlists must allow paymentCategories, bankDetails, and banglaQr'
+  );
+});
+
+
+

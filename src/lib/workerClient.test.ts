@@ -479,9 +479,27 @@ test('fetchSessionStatus parses claimedTrxId, claimedAt, failureReason, and expe
   const status = await fetchSessionStatus(DEFAULT_PUBLIC_WORKER_BASE_URL, 'ps_claim_status', mockFetch);
   assert.equal(status.claimedTrxId, 'BKA99ZZ11');
   assert.equal(status.claimedAt, claimedAt);
+  assert.equal(status.claimWaitSeconds, 30);
   assert.equal(status.failureReason, 'amount_mismatch');
   assert.equal(status.expectedAmountPaisa, 50_000);
   assert.equal(status.receivedAmountPaisa, 45_000);
+
+  const mockCustomWait = (async () =>
+    new Response(
+      JSON.stringify({
+        status: 'waiting',
+        method: 'bkash',
+        number: '01711000001',
+        claimWaitSeconds: 15,
+        payablePaisa: 50_000,
+        expiresAt: claimedAt + 900_000,
+        storeName: 'ক্লেইম শপ',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  const customStatus = await fetchSessionStatus(DEFAULT_PUBLIC_WORKER_BASE_URL, 'ps_wait_15', mockCustomWait);
+  assert.equal(customStatus.claimWaitSeconds, 15);
 });
 
 test('submitSessionVerification never confirms payment from TrxID alone and surfaces network/HTTP errors instead of spinning forever', async () => {
@@ -533,6 +551,47 @@ test('submitSessionVerification never confirms payment from TrxID alone and surf
   assert.equal(err500.httpStatus, 500);
   assert.ok(err500.networkError && err500.networkError.includes('500'));
 });
+
+test('fetchSessionStatus parses optional paymentCategories, bankDetails, and banglaQr safely', async () => {
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        status: 'waiting',
+        method: 'bkash',
+        number: '01711000001',
+        methods: [{ method: 'bkash', number: '01711000001' }],
+        payablePaisa: 14900,
+        expiresAt: 1_900_000_000_000,
+        storeName: 'Daraz Style Shop',
+        orderId: 'SXB-2026-01',
+        paymentCategories: { mobileBanking: true, card: false, bank: true, banglaQr: true },
+        bankDetails: {
+          bankName: 'City Bank',
+          accountName: 'Daraz Style Shop',
+          accountNumber: '2100099887766',
+          branch: 'Banani',
+        },
+        banglaQr: {
+          merchantId: 'BQR-8811',
+          qrImageDataUrl: 'data:image/png;base64,AAAA',
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  const res = await fetchSessionStatus(DEFAULT_PUBLIC_WORKER_BASE_URL, 'ps_cat_20', mockFetch);
+  assert.equal(res.orderId, 'SXB-2026-01');
+  assert.deepEqual(res.paymentCategories, {
+    mobileBanking: true,
+    card: false,
+    bank: true,
+    banglaQr: true,
+  });
+  assert.equal(res.bankDetails?.bankName, 'City Bank');
+  assert.equal(res.banglaQr?.merchantId, 'BQR-8811');
+  assert.equal(res.banglaQr?.qrImageDataUrl, 'data:image/png;base64,AAAA');
+});
+
 
 
 

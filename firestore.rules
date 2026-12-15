@@ -300,6 +300,7 @@ service cloud.firestore {
           'landing', 'chatWidget',
           'latestAppVersion', 'latestAppVersionCode', 'appApkUrl',
           'appVersionNotes', 'appUpdateMandatory', 'appUpdatePublishedAt', 'appReleaseId',
+          'claimWaitSeconds',
           'updatedAt'
         ])
         && data.workerBaseUrl is string && data.workerBaseUrl.size() <= 256
@@ -321,6 +322,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['appUpdateMandatory']) || data.appUpdateMandatory is bool)
         && (!data.keys().hasAny(['appUpdatePublishedAt']) || data.appUpdatePublishedAt == null || data.appUpdatePublishedAt is timestamp || data.appUpdatePublishedAt is int)
         && (!data.keys().hasAny(['appReleaseId']) || data.appReleaseId == null || (data.appReleaseId is string && data.appReleaseId.size() <= 128))
+        && (!data.keys().hasAny(['claimWaitSeconds']) || (data.claimWaitSeconds is int && data.claimWaitSeconds >= 10 && data.claimWaitSeconds <= 300))
         && data.updatedAt is timestamp;
     }
 
@@ -333,6 +335,7 @@ service cloud.firestore {
           'landing', 'chatWidget',
           'latestAppVersion', 'latestAppVersionCode', 'appApkUrl',
           'appVersionNotes', 'appUpdateMandatory', 'appUpdatePublishedAt', 'appReleaseId',
+          'claimWaitSeconds',
           'updatedAt'
         ])
         && data.updatedAt is timestamp
@@ -354,7 +357,8 @@ service cloud.firestore {
         && (!changed.hasAny(['appVersionNotes']) || data.appVersionNotes == null || (data.appVersionNotes is string && data.appVersionNotes.size() <= 4000))
         && (!changed.hasAny(['appUpdateMandatory']) || data.appUpdateMandatory is bool)
         && (!changed.hasAny(['appUpdatePublishedAt']) || data.appUpdatePublishedAt == null || data.appUpdatePublishedAt is timestamp || data.appUpdatePublishedAt is int)
-        && (!changed.hasAny(['appReleaseId']) || data.appReleaseId == null || (data.appReleaseId is string && data.appReleaseId.size() <= 128));
+        && (!changed.hasAny(['appReleaseId']) || data.appReleaseId == null || (data.appReleaseId is string && data.appReleaseId.size() <= 128))
+        && (!changed.hasAny(['claimWaitSeconds']) || (data.claimWaitSeconds is int && data.claimWaitSeconds >= 10 && data.claimWaitSeconds <= 300));
     }
 
     function isValidPayDirectory(data) {
@@ -548,6 +552,34 @@ service cloud.firestore {
         && (!val.keys().hasAny(['instagram']) || (val.instagram is string && val.instagram.size() <= 300 && (val.instagram == '' || val.instagram.matches('^https://.+'))));
     }
 
+    function isValidPaymentCategoriesMap(val) {
+      return val is map
+        && val.size() <= 4
+        && val.keys().hasOnly(['mobileBanking', 'card', 'bank', 'banglaQr'])
+        && (!val.keys().hasAny(['mobileBanking']) || val.mobileBanking is bool)
+        && (!val.keys().hasAny(['card']) || val.card is bool)
+        && (!val.keys().hasAny(['bank']) || val.bank is bool)
+        && (!val.keys().hasAny(['banglaQr']) || val.banglaQr is bool);
+    }
+
+    function isValidBankDetailsMap(val) {
+      return val is map
+        && val.size() <= 4
+        && val.keys().hasOnly(['bankName', 'accountName', 'accountNumber', 'branch'])
+        && (!val.keys().hasAny(['bankName']) || (val.bankName is string && val.bankName.size() <= 120))
+        && (!val.keys().hasAny(['accountName']) || (val.accountName is string && val.accountName.size() <= 120))
+        && (!val.keys().hasAny(['accountNumber']) || (val.accountNumber is string && val.accountNumber.size() <= 64))
+        && (!val.keys().hasAny(['branch']) || (val.branch is string && val.branch.size() <= 120));
+    }
+
+    function isValidBanglaQrMap(val) {
+      return val is map
+        && val.size() <= 2
+        && val.keys().hasOnly(['merchantId', 'qrImageDataUrl'])
+        && (!val.keys().hasAny(['merchantId']) || (val.merchantId is string && val.merchantId.size() <= 80))
+        && (!val.keys().hasAny(['qrImageDataUrl']) || (val.qrImageDataUrl is string && val.qrImageDataUrl.size() <= 65000 && (val.qrImageDataUrl == '' || val.qrImageDataUrl.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$'))));
+    }
+
     function isValidPayStore(data) {
       return data.keys().hasAll([
           'accountId', 'name', 'type', 'numbers', 'numberEnabled',
@@ -556,7 +588,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
-          'paymentAccounts', 'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+          'paymentAccounts', 'paymentCategories', 'bankDetails', 'banglaQr',
+          'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
           'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
           'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
@@ -579,6 +612,9 @@ service cloud.firestore {
         && isValidNumbersMap(data.numbers)
         && isValidNumberEnabledMap(data.numberEnabled)
         && (!data.keys().hasAny(['paymentAccounts']) || isValidPaymentAccountsMap(data.paymentAccounts))
+        && (!data.keys().hasAny(['paymentCategories']) || data.paymentCategories == null || isValidPaymentCategoriesMap(data.paymentCategories))
+        && (!data.keys().hasAny(['bankDetails']) || data.bankDetails == null || isValidBankDetailsMap(data.bankDetails))
+        && (!data.keys().hasAny(['banglaQr']) || data.banglaQr == null || isValidBanglaQrMap(data.banglaQr))
         && data.uniquePaisa is bool
         && data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120
         && isValidSha256(data.storeKeyHash)
@@ -624,6 +660,9 @@ service cloud.firestore {
         && (!changed.hasAny(['numbers']) || isValidNumbersMap(data.numbers))
         && (!changed.hasAny(['numberEnabled']) || isValidNumberEnabledMap(data.numberEnabled))
         && (!changed.hasAny(['paymentAccounts']) || isValidPaymentAccountsMap(data.paymentAccounts))
+        && (!changed.hasAny(['paymentCategories']) || data.paymentCategories == null || isValidPaymentCategoriesMap(data.paymentCategories))
+        && (!changed.hasAny(['bankDetails']) || data.bankDetails == null || isValidBankDetailsMap(data.bankDetails))
+        && (!changed.hasAny(['banglaQr']) || data.banglaQr == null || isValidBanglaQrMap(data.banglaQr))
         && (!changed.hasAny(['uniquePaisa']) || data.uniquePaisa is bool)
         && (!changed.hasAny(['sessionMinutes']) || (data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120))
         && (!changed.hasAny(['storeKeyHash']) || isValidSha256(data.storeKeyHash))
@@ -1307,6 +1346,7 @@ service cloud.firestore {
             && hasStaffRule('platform_store', 'edit')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'paymentCategories', 'bankDetails', 'banglaQr',
               'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
               'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1320,6 +1360,7 @@ service cloud.firestore {
             && (!incoming().keys().hasAny(['accountId']) || incoming().accountId == existing().accountId || existing().accountId == 'platform')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'type', 'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'paymentCategories', 'bankDetails', 'banglaQr',
               'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
@@ -1347,6 +1388,7 @@ service cloud.firestore {
             && isSuperAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'paymentCategories', 'bankDetails', 'banglaQr',
               'uniquePaisa', 'sessionMinutes',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
@@ -1362,6 +1404,7 @@ service cloud.firestore {
             && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'paymentCategories', 'bankDetails', 'banglaQr',
               'uniquePaisa', 'sessionMinutes',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
@@ -1398,6 +1441,7 @@ service cloud.firestore {
             && (!existing().keys().hasAny(['status']) || existing().status != 'suspended')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
+              'paymentCategories', 'bankDetails', 'banglaQr',
               'uniquePaisa', 'sessionMinutes',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
