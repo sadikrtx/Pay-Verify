@@ -172,10 +172,10 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
     assert.equal(platformAdmin.actionLabelBn, null);
   });
 
-  it('evaluates safe-delete eligibility across all 5 blockers, admin-suspended, platform, and empty stores', () => {
+  it('allows primary owners to delete non-platform stores even with existing data while returning clear warnings and blocking platform/suspended/non-owner stores', () => {
     const store = makeStore({ id: 'store_x' });
 
-    // Empty store -> allowed
+    // Empty store -> allowed without warning
     const emptyOk = evaluateStoreDeleteEligibility({
       store,
       isPrimaryOwner: true,
@@ -184,9 +184,11 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       devices: [],
     });
     assert.equal(emptyOk.allowed, true);
+    assert.equal(emptyOk.hasExistingData, false);
+    assert.equal(emptyOk.warningBn, null);
     assert.equal(emptyOk.reasonBn, null);
 
-    // Store with paid payments -> blocked with exact Bangla count + one-tap inactivate
+    // Store with paid transactions -> STILL allowed, with clear transaction warning
     const paidSessions = Array.from({ length: 12 }, (_, i) => ({
       storeId: 'store_x',
       status: 'paid' as const,
@@ -199,15 +201,13 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       smsList: [],
       devices: [],
     });
-    assert.equal(withPayments.allowed, false);
+    assert.equal(withPayments.allowed, true);
+    assert.equal(withPayments.hasExistingData, true);
     assert.equal(withPayments.counts.paidCount, 12);
-    assert.equal(withPayments.offerInactivate, true);
-    assert.equal(
-      withPayments.reasonBn,
-      'এই স্টোরে ১২টি পেমেন্ট আছে — মুছে ফেলা যাবে না। বদলে নিষ্ক্রিয় করুন।'
-    );
+    assert.ok(withPayments.warningBn?.includes('১২টি transaction'));
+    assert.ok(withPayments.warningBn?.includes('সতর্কতা:'));
 
-    // Store with unpaid sessions ever -> blocked
+    // Store with unpaid sessions ever -> STILL allowed, with clear session warning
     const withSessions = evaluateStoreDeleteEligibility({
       store,
       isPrimaryOwner: true,
@@ -215,11 +215,12 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       smsList: [],
       devices: [],
     });
-    assert.equal(withSessions.allowed, false);
+    assert.equal(withSessions.allowed, true);
+    assert.equal(withSessions.hasExistingData, true);
     assert.equal(withSessions.counts.sessionCount, 1);
-    assert.ok(withSessions.reasonBn?.includes('১টি পেমেন্ট সেশন'));
+    assert.ok(withSessions.warningBn?.includes('১টি পেমেন্ট সেশন'));
 
-    // Store with SMS records -> blocked
+    // Store with SMS records -> STILL allowed, with clear SMS warning
     const withSms = evaluateStoreDeleteEligibility({
       store,
       isPrimaryOwner: true,
@@ -227,11 +228,12 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       smsList: [{ storeId: 'store_x' }, { storeId: 'store_x' }],
       devices: [],
     });
-    assert.equal(withSms.allowed, false);
+    assert.equal(withSms.allowed, true);
+    assert.equal(withSms.hasExistingData, true);
     assert.equal(withSms.counts.smsCount, 2);
-    assert.ok(withSms.reasonBn?.includes('২টি SMS রেকর্ড'));
+    assert.ok(withSms.warningBn?.includes('২টি SMS লগ'));
 
-    // Store with issued API credential -> blocked
+    // Store with issued API credential -> STILL allowed, with API credential warning
     const withCred = evaluateStoreDeleteEligibility({
       store: {
         ...store,
@@ -247,11 +249,12 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       smsList: [],
       devices: [],
     });
-    assert.equal(withCred.allowed, false);
+    assert.equal(withCred.allowed, true);
+    assert.equal(withCred.hasExistingData, true);
     assert.equal(withCred.counts.apiCredentialCount, 1);
-    assert.ok(withCred.reasonBn?.includes('API Credential'));
+    assert.ok(withCred.warningBn?.includes('সংযুক্ত API credential'));
 
-    // Store with connected active app -> blocked
+    // Store with connected app -> STILL allowed, with device warning
     const withApp = evaluateStoreDeleteEligibility({
       store,
       isPrimaryOwner: true,
@@ -259,11 +262,12 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       smsList: [],
       devices: [{ storeId: 'store_x', active: true } as Pick<PayDeviceDoc, 'storeId' | 'active'>],
     });
-    assert.equal(withApp.allowed, false);
+    assert.equal(withApp.allowed, true);
+    assert.equal(withApp.hasExistingData, true);
     assert.equal(withApp.counts.connectedAppCount, 1);
-    assert.ok(withApp.reasonBn?.includes('সংযুক্ত অ্যাপ'));
+    assert.ok(withApp.warningBn?.includes('১টি পেয়ার্ড ডিভাইস'));
 
-    // Inactive store with payments -> blocked without redundant offerInactivate
+    // Inactive store with payments -> STILL allowed
     const inactiveWithPayments = evaluateStoreDeleteEligibility({
       store: { ...store, status: 'inactive' },
       isPrimaryOwner: true,
@@ -271,10 +275,20 @@ describe('Prompt 65 — Store Lifecycle Role Split, Safe Delete & Worker Enforce
       smsList: [],
       devices: [],
     });
-    assert.equal(inactiveWithPayments.allowed, false);
-    assert.equal(inactiveWithPayments.offerInactivate, false);
+    assert.equal(inactiveWithPayments.allowed, true);
+    assert.equal(inactiveWithPayments.hasExistingData, true);
 
-    // Admin-suspended empty store -> blocked with admin-suspended message, no offerInactivate
+    // Non-primary owner -> blocked
+    const nonOwner = evaluateStoreDeleteEligibility({
+      store,
+      isPrimaryOwner: false,
+      sessions: [],
+      smsList: [],
+      devices: [],
+    });
+    assert.equal(nonOwner.allowed, false);
+
+    // Admin-suspended store -> blocked
     const adminSuspended = evaluateStoreDeleteEligibility({
       store: { ...store, status: 'suspended', suspended: true },
       isPrimaryOwner: true,

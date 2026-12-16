@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
   Globe,
   MoreHorizontal,
@@ -22,6 +23,13 @@ import {
   getMerchantStoreRoleLabel,
 } from '../lib/merchantTruth';
 import { canCreateStoreUnderPlan, formatLimitBn } from '../lib/planEngine';
+import {
+  buildStoreFullBackupJson,
+  buildStoreSessionsCsv,
+  buildStoreSmsCsv,
+  buildStoreTransactionsCsv,
+  triggerTextFileDownload,
+} from '../lib/storeBackup';
 import {
   resolveMerchantStoreMenuControl,
   type StoreDeleteEligibilityResult,
@@ -47,6 +55,8 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
     selectedStoreId,
     setSelectedStoreId,
     accountSessions,
+    smsList,
+    devices,
     createStore,
     setStoreActiveStatus,
     checkStoreDeleteEligibility,
@@ -70,7 +80,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
     kind: 'copy' | 'share';
   } | null>(null);
 
-  // Prompt 65: Three-dot store lifecycle menu & modals
+  // Store lifecycle menu & modals
   const [openMenuStoreId, setOpenMenuStoreId] = useState<string | null>(null);
   const [lifecycleBusyId, setLifecycleBusyId] = useState<string | null>(null);
   const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
@@ -80,8 +90,13 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
     store: PayStoreDoc;
     eligibility: StoreDeleteEligibilityResult;
   } | null>(null);
-  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<PayStoreDoc | null>(null);
+  const [deleteConfirmState, setDeleteConfirmState] = useState<{
+    store: PayStoreDoc;
+    eligibility: StoreDeleteEligibilityResult;
+  } | null>(null);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deleteUnderstandChecked, setDeleteUnderstandChecked] = useState(false);
+  const [downloadedBackupKinds, setDownloadedBackupKinds] = useState<Record<string, boolean>>({});
   const [deletingStore, setDeletingStore] = useState(false);
 
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -228,7 +243,9 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
         return;
       }
       setDeleteConfirmInput('');
-      setDeleteConfirmTarget(store);
+      setDeleteUnderstandChecked(false);
+      setDownloadedBackupKinds({});
+      setDeleteConfirmState({ store, eligibility });
     } catch (err) {
       setLifecycleError(
         formatFirestoreErrorMessageBn(err, 'স্টোর যাচাই করা যায়নি।')
@@ -238,19 +255,52 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
     }
   };
 
+  const handleDownloadStoreBackup = (
+    kind: 'transactions' | 'sessions' | 'full_json' | 'sms',
+    store: PayStoreDoc
+  ) => {
+    const storeSessions = accountSessions.filter((s) => s.storeId === store.id);
+    const storeSms = smsList.filter((m) => m.storeId === store.id);
+    const storeDevices = devices.filter((d) => d.storeId === store.id);
+
+    if (kind === 'transactions') {
+      const { csv, filename } = buildStoreTransactionsCsv(store, storeSessions);
+      triggerTextFileDownload(filename, csv, 'text/csv;charset=utf-8;');
+    } else if (kind === 'sessions') {
+      const { csv, filename } = buildStoreSessionsCsv(store, storeSessions);
+      triggerTextFileDownload(filename, csv, 'text/csv;charset=utf-8;');
+    } else if (kind === 'full_json') {
+      const { json, filename } = buildStoreFullBackupJson({
+        store,
+        sessions: storeSessions,
+        smsList: storeSms,
+        devices: storeDevices,
+      });
+      triggerTextFileDownload(filename, json, 'application/json;charset=utf-8;');
+    } else if (kind === 'sms') {
+      const { csv, filename } = buildStoreSmsCsv(store, storeSms);
+      triggerTextFileDownload(filename, csv, 'text/csv;charset=utf-8;');
+    }
+    setDownloadedBackupKinds((prev) => ({ ...prev, [kind]: true }));
+  };
+
   const handleConfirmDeleteStore = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deleteConfirmTarget) return;
-    if (deleteConfirmInput.trim() !== deleteConfirmTarget.name.trim()) return;
+    if (!deleteConfirmState) return;
+    const target = deleteConfirmState.store;
+    const isNameMatched = deleteConfirmInput.trim() === target.name.trim();
+    if (!isNameMatched && !deleteUnderstandChecked) return;
     setLifecycleError(null);
     setLifecycleNotice(null);
     setDeletingStore(true);
     try {
-      const deletedName = deleteConfirmTarget.name;
-      await deleteStore(deleteConfirmTarget.id);
-      setDeleteConfirmTarget(null);
+      const deletedName = target.name;
+      await deleteStore(target.id);
+      setDeleteConfirmState(null);
       setDeleteConfirmInput('');
-      setLifecycleNotice(`"${deletedName}" মুছে ফেলা হয়েছে।`);
+      setDeleteUnderstandChecked(false);
+      setDownloadedBackupKinds({});
+      setLifecycleNotice(`"${deletedName}" ও সংশ্লিষ্ট সব রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে।`);
     } catch (err) {
       setLifecycleError(formatFirestoreErrorMessageBn(err, 'স্টোর মুছে ফেলা যায়নি।'));
     } finally {
@@ -328,7 +378,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
             const cardMetrics = computeStoreCardMetrics(sessionsForStore, nowMs);
             const perms = getStorePermissions(store, account);
             const merchantRoleLabel = getMerchantStoreRoleLabel(perms.roleLabelBn);
-            const isPrimaryOwner = Boolean(account && store.accountId === account.id);
+            const isPrimaryOwner = perms.canDeleteStore;
             const menuCtrl = resolveMerchantStoreMenuControl(store, isPrimaryOwner);
             const isSelected = store.id === selectedStoreId;
             const isPaused = pausedStoreIds.has(store.id);
@@ -748,88 +798,209 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
         </div>
       )}
 
-      {/* Prompt 65: Two-Step Type-the-Name Delete Confirmation Dialog */}
-      {deleteConfirmTarget && (
-        <div
-          className="pv-modal-backdrop"
-          data-testid="store-delete-confirm-modal"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="pv-modal-sheet sm:max-w-sm p-5 sm:p-6 space-y-4">
-            <div className="sm:hidden flex justify-center -mt-1">
-              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#0F172A]">স্টোর মুছে ফেলুন</h2>
-              <button
-                type="button"
-                aria-label="বন্ধ করুন"
-                onClick={() => {
-                  setDeleteConfirmTarget(null);
-                  setDeleteConfirmInput('');
-                }}
-                className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div
-              data-testid="store-delete-confirm-target-name"
-              className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-[#0F172A]"
-            >
-              {deleteConfirmTarget.name}
-            </div>
-
-            <form onSubmit={handleConfirmDeleteStore} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="store-delete-confirm-input"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  স্টোরের নাম লিখুন
-                </label>
-                <input
-                  id="store-delete-confirm-input"
-                  type="text"
-                  autoComplete="off"
-                  data-testid="store-delete-confirm-input"
-                  value={deleteConfirmInput}
-                  onChange={(e) => setDeleteConfirmInput(e.target.value)}
-                  placeholder={deleteConfirmTarget.name}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
+      {/* Force-Delete Confirmation Dialog with Data Warning + Optional Backups */}
+      {deleteConfirmState && (() => {
+        const { store: targetStore, eligibility } = deleteConfirmState;
+        const { counts } = eligibility;
+        const isNameMatched = deleteConfirmInput.trim() === targetStore.name.trim();
+        const canConfirmDelete = !deletingStore && (isNameMatched || deleteUnderstandChecked);
+        const closeDeleteModal = () => {
+          if (deletingStore) return;
+          setDeleteConfirmState(null);
+          setDeleteConfirmInput('');
+          setDeleteUnderstandChecked(false);
+          setDownloadedBackupKinds({});
+        };
+        return (
+          <div
+            className="pv-modal-backdrop"
+            data-testid="store-delete-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="pv-modal-sheet sm:max-w-lg p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="sm:hidden flex justify-center -mt-1">
+                <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
               </div>
-
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#0F172A]">স্টোর স্থায়ীভাবে মুছে ফেলুন</h2>
                 <button
                   type="button"
-                  data-testid="store-delete-confirm-cancel-btn"
-                  onClick={() => {
-                    setDeleteConfirmTarget(null);
-                    setDeleteConfirmInput('');
-                  }}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  aria-label="বন্ধ করুন"
+                  disabled={deletingStore}
+                  onClick={closeDeleteModal}
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 disabled:opacity-50"
                 >
-                  বাতিল
-                </button>
-                <button
-                  type="submit"
-                  data-testid="store-delete-confirm-submit-btn"
-                  disabled={
-                    deletingStore ||
-                    deleteConfirmInput.trim() !== deleteConfirmTarget.name.trim()
-                  }
-                  className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-40"
-                >
-                  {deletingStore ? 'মুছে ফেলা হচ্ছে...' : 'মুছে ফেলুন'}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              <div
+                data-testid="store-delete-confirm-target-name"
+                className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-[#0F172A] flex items-center justify-between gap-2"
+              >
+                <span className="truncate">{targetStore.name}</span>
+                <span className="font-mono text-[11px] font-medium text-slate-500 shrink-0">
+                  {targetStore.id}
+                </span>
+              </div>
+
+              {eligibility.hasExistingData && eligibility.warningBn && (
+                <div
+                  data-testid="store-delete-warning-box"
+                  className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1.5"
+                >
+                  <div className="flex items-start gap-2 font-semibold">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{eligibility.warningBn}</span>
+                  </div>
+                  <div className="pl-6 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-rose-800">
+                    <span>পেমেন্ট সেশন: {counts.sessionCount.toLocaleString('bn-BD')}টি</span>
+                    <span>পরিশোধিত: {counts.paidCount.toLocaleString('bn-BD')}টি</span>
+                    {counts.smsCount > 0 && (
+                      <span>SMS রেকর্ড: {counts.smsCount.toLocaleString('bn-BD')}টি</span>
+                    )}
+                    {counts.connectedAppCount > 0 && (
+                      <span>সংযুক্ত ডিভাইস: {counts.connectedAppCount.toLocaleString('bn-BD')}টি</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Optional Backup Downloads (NEVER required to delete) */}
+              <div
+                data-testid="store-delete-backup-box"
+                className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5"
+              >
+                <div className="text-xs font-bold text-slate-800">
+                  ঐচ্ছিক ব্যাকআপ ডাউনলোড
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  মুছে ফেলার আগে চাইলে এই স্টোরের তথ্য ডাউনলোড করে রাখতে পারেন। ব্যাকআপ না নিয়েও স্টোর মুছে ফেলা যাবে।
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="backup-transactions-csv-btn"
+                    onClick={() => handleDownloadStoreBackup('transactions', targetStore)}
+                    className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors"
+                  >
+                    <span className="truncate">
+                      ট্রানজ্যাকশন CSV ({counts.paidCount.toLocaleString('bn-BD')})
+                    </span>
+                    {downloadedBackupKinds.transactions ? (
+                      <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="backup-sessions-csv-btn"
+                    onClick={() => handleDownloadStoreBackup('sessions', targetStore)}
+                    className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors"
+                  >
+                    <span className="truncate">
+                      পেমেন্ট সেশন CSV ({counts.sessionCount.toLocaleString('bn-BD')})
+                    </span>
+                    {downloadedBackupKinds.sessions ? (
+                      <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="backup-full-json-btn"
+                    onClick={() => handleDownloadStoreBackup('full_json', targetStore)}
+                    className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors"
+                  >
+                    <span className="truncate">সম্পূর্ণ ব্যাকআপ JSON</span>
+                    {downloadedBackupKinds.full_json ? (
+                      <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    )}
+                  </button>
+                  {counts.smsCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="backup-sms-csv-btn"
+                      onClick={() => handleDownloadStoreBackup('sms', targetStore)}
+                      className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors"
+                    >
+                      <span className="truncate">
+                        SMS লগ CSV ({counts.smsCount.toLocaleString('bn-BD')})
+                      </span>
+                      {downloadedBackupKinds.sms ? (
+                        <Check className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={handleConfirmDeleteStore} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="store-delete-confirm-input"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    নিশ্চিত করতে স্টোরের নাম লিখুন (অথবা নিচের চেকবক্সে টিক দিন)
+                  </label>
+                  <input
+                    id="store-delete-confirm-input"
+                    type="text"
+                    autoComplete="off"
+                    disabled={deletingStore}
+                    data-testid="store-delete-confirm-input"
+                    value={deleteConfirmInput}
+                    onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                    placeholder={targetStore.name}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="store-delete-understand-checkbox"
+                    disabled={deletingStore}
+                    checked={deleteUnderstandChecked}
+                    onChange={(e) => setDeleteUnderstandChecked(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
+                  />
+                  <span className="text-xs font-semibold text-slate-800">
+                    আমি বুঝেছি, সব data মুছে যাবে
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={deletingStore}
+                    data-testid="store-delete-confirm-cancel-btn"
+                    onClick={closeDeleteModal}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    বাতিল
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="store-delete-confirm-submit-btn"
+                    disabled={!canConfirmDelete}
+                    className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-40"
+                  >
+                    {deletingStore ? 'মুছে ফেলা হচ্ছে...' : 'স্থায়ীভাবে মুছে ফেলুন'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* + New Store Modal */}
       {showCreate && (

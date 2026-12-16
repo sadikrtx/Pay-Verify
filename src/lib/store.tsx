@@ -128,6 +128,7 @@ import { buildStoreOwnershipRepairPatch } from './storeOwnershipAudit';
 import {
   cacheWorkerConfigLocally,
   createStoreApiCredentialViaWorker,
+  createStoreViaWorker,
   createTestWorkerSession,
   createWorkerSession,
   fetchStoreApiCredentialStatus,
@@ -205,6 +206,7 @@ import {
   ADMIN_ACCESS_DENIED_BN,
   clearAdminSignInMethod,
   evaluateAdminAllowlist,
+  hasVerifiedGoogleProviderForEmail,
   isSuperAdminEmailVerified,
   isVerifiedSuperAdminSession,
   readAdminSignInMethod,
@@ -341,6 +343,21 @@ function isFirestorePermissionError(err: unknown): boolean {
   if (code === 'permission-denied' || code === 'firestore/permission-denied') return true;
   const msg = err instanceof Error ? err.message : String(err);
   return /permission[-_\s]?denied|missing or insufficient permissions/i.test(msg);
+}
+
+function isFirestoreUnauthenticatedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = typeof (err as { code?: unknown }).code === 'string' ? (err as { code: string }).code : '';
+  if (
+    code === 'unauthenticated' ||
+    code === 'firestore/unauthenticated' ||
+    code === 'auth/user-token-expired' ||
+    code === 'auth/invalid-user-token'
+  ) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /unauthenticated|user[-_\s]?token[-_\s]?expired|invalid[-_\s]?user[-_\s]?token/i.test(msg);
 }
 
 export interface AuthSecurityMetadata {
@@ -642,7 +659,7 @@ interface PayVerifyContextValue {
     planId?: string;
     billingCycle?: 'monthly' | 'yearly';
     addonId?: string;
-    method: WalletMethod;
+    method?: WalletMethod | null;
     couponCode?: string;
   }) => Promise<{ sessionId: string; paymentPath: string }>;
   // Super Admin & Granular Staff actions (all log payActivity with actorName + actorRoleName)
@@ -3088,16 +3105,32 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubs.push(uPlatform, uAccount, uAddons, uChangelog);
 
       if (!isAdminSession) {
-        const ownedBuckets: Record<'accountId' | 'ownerUid' | 'ownerEmail', PayStoreDoc[]> = {
+        const ownedBuckets: Record<
+          'accountId' | 'ownerUid' | 'ownerId' | 'merchantId' | 'ownerEmail',
+          PayStoreDoc[]
+        > = {
           accountId: [],
           ownerUid: [],
+          ownerId: [],
+          merchantId: [],
           ownerEmail: [],
         };
         const selfRepairedStoreIds = new Set<string>();
+        const hasTrustedEmail = Boolean(
+          emailLower &&
+            (fbUser.emailVerified ||
+              hasVerifiedGoogleProviderForEmail(emailLower, fbUser.providerData))
+        );
 
         const publishMergedOwnedStores = () => {
           const byId = new Map<string, PayStoreDoc>();
-          for (const bucket of [ownedBuckets.accountId, ownedBuckets.ownerUid, ownedBuckets.ownerEmail]) {
+          for (const bucket of [
+            ownedBuckets.accountId,
+            ownedBuckets.ownerUid,
+            ownedBuckets.ownerId,
+            ownedBuckets.merchantId,
+            ownedBuckets.ownerEmail,
+          ]) {
             for (const s of bucket) {
               byId.set(s.id, s);
             }
@@ -3109,22 +3142,31 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setOwnedStoresLoaded(true);
 
           // Automatically self-repair missing or mismatched ownerUid / ownerEmail / accountId on own stores
-          // (authorized strictly by Firestore rule Branch 6b for the caller's own UID & verified lowercase email).
+          // (authorized strictly by Firestore rule Branch 6b for the caller's own UID & verified/Google lowercase email).
           for (const s of merged) {
             if (selfRepairedStoreIds.has(s.id)) continue;
             const needsAccountIdRepair = (s.rawAccountId || s.accountId || '').trim() !== uid;
             const needsOwnerUidRepair = (s.ownerUid || '').trim() !== uid;
+            const needsLegacyNormalization = Boolean(
+              ((s.legacyOwnerId || '').trim() === uid || (s.legacyMerchantId || '').trim() === uid) &&
+                (needsAccountIdRepair || needsOwnerUidRepair)
+            );
             const needsOwnerEmailRepair = Boolean(
-              fbUser.emailVerified &&
+              hasTrustedEmail &&
                 emailLower &&
                 (s.rawOwnerEmail ?? s.ownerEmail ?? '').trim() !== emailLower
             );
-            if (needsAccountIdRepair || needsOwnerUidRepair || needsOwnerEmailRepair) {
+            if (
+              needsAccountIdRepair ||
+              needsOwnerUidRepair ||
+              needsLegacyNormalization ||
+              needsOwnerEmailRepair
+            ) {
               selfRepairedStoreIds.add(s.id);
               void updateDoc(doc(activeDb, 'payStores', s.id), {
                 accountId: uid,
                 ownerUid: uid,
-                ...(fbUser.emailVerified && emailLower ? { ownerEmail: emailLower } : {}),
+                ...(hasTrustedEmail && emailLower ? { ownerEmail: emailLower } : {}),
                 updatedAt: serverTimestamp(),
               }).catch(() => {
                 // Non-fatal; Super Admin audit/repair tool and Worker fallback remain available
@@ -3157,7 +3199,31 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
         unsubs.push(uOwnedByOwnerUid);
 
-        if (fbUser.emailVerified && emailLower) {
+        const uOwnedByOwnerId = onSnapshot(
+          query(collection(activeDb, 'payStores'), where('ownerId', '==', uid)),
+          (snap) => {
+            ownedBuckets.ownerId = snap.docs.map((d) => mapStore(d.id, d.data()));
+            publishMergedOwnedStores();
+          },
+          () => {
+            // Legacy ownerId discovery listener; ignore if older rules reject
+          }
+        );
+        unsubs.push(uOwnedByOwnerId);
+
+        const uOwnedByMerchantId = onSnapshot(
+          query(collection(activeDb, 'payStores'), where('merchantId', '==', uid)),
+          (snap) => {
+            ownedBuckets.merchantId = snap.docs.map((d) => mapStore(d.id, d.data()));
+            publishMergedOwnedStores();
+          },
+          () => {
+            // Legacy merchantId discovery listener; ignore if older rules reject
+          }
+        );
+        unsubs.push(uOwnedByMerchantId);
+
+        if (hasTrustedEmail && emailLower) {
           const uOwnedByOwnerEmail = onSnapshot(
             query(collection(activeDb, 'payStores'), where('ownerEmail', '==', emailLower)),
             (snap) => {
@@ -3165,7 +3231,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               publishMergedOwnedStores();
             },
             () => {
-              // Secondary verified-email ownership discovery listener; ignore if older rules reject
+              // Secondary verified/Google-email ownership discovery listener; ignore if older rules reject
             }
           );
           unsubs.push(uOwnedByOwnerEmail);
@@ -5483,6 +5549,129 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [account, isAutoTest]);
 
   // ─── Store Mutations ──────────────────────────────────────────────────
+  const logStoreMutationDiagnostic = useCallback(
+    (params: {
+      stage: string;
+      operation: string;
+      storeId: string;
+      target?: PayStoreDoc | null;
+      error?: unknown;
+      workerStatus?: number;
+      workerCode?: string;
+    }) => {
+      const currentFbUser = fbUser;
+      const authEmailLower = normalizeAuthEmail(currentFbUser?.email || activeUser?.email || '');
+      const hasTrustedEmail = Boolean(
+        authEmailLower &&
+          (currentFbUser?.emailVerified ||
+            hasVerifiedGoogleProviderForEmail(authEmailLower, currentFbUser?.providerData))
+      );
+      const target = params.target ?? null;
+      const firestoreCode =
+        params.error &&
+        typeof params.error === 'object' &&
+        'code' in params.error &&
+        typeof (params.error as { code?: unknown }).code === 'string'
+          ? String((params.error as { code: string }).code)
+          : null;
+      const firestoreMessage =
+        params.error instanceof Error
+          ? params.error.message.slice(0, 180)
+          : params.error
+            ? String(params.error).slice(0, 180)
+            : null;
+      console.error('[PayVerify store mutation diagnostic]', {
+        stage: params.stage,
+        operation: params.operation,
+        storeId: params.storeId,
+        portal: routePortalRef.current,
+        authUid: currentFbUser?.uid || activeUser?.uid || null,
+        accountId: account?.id || null,
+        emailVerified: currentFbUser?.emailVerified ?? null,
+        hasTrustedEmail,
+        providerIds: (currentFbUser?.providerData || [])
+          .map((p) => p?.providerId)
+          .filter(Boolean),
+        storeOwnerSummary: target
+          ? {
+              rawAccountId: target.rawAccountId || null,
+              accountId: target.accountId || null,
+              ownerUid: target.ownerUid || null,
+              legacyOwnerId: target.legacyOwnerId || null,
+              legacyMerchantId: target.legacyMerchantId || null,
+              storeType: target.rawType || target.type || null,
+              hasOwnerEmailMatch: Boolean(
+                target.ownerEmail &&
+                  authEmailLower &&
+                  target.ownerEmail.trim().toLowerCase() === authEmailLower
+              ),
+              isSuspended: Boolean(target.suspended || target.status === 'suspended'),
+            }
+          : null,
+        firestoreCode,
+        firestoreMessage,
+        workerStatus: params.workerStatus ?? null,
+        workerCode: params.workerCode ?? null,
+      });
+    },
+    [fbUser, activeUser?.uid, activeUser?.email, account?.id]
+  );
+
+  const attemptStoreOwnerSelfRepair = useCallback(
+    async (storeId: string, target?: PayStoreDoc | null): Promise<boolean> => {
+      if (!fbUser || !storeId) return false;
+      try {
+        await fbUser.getIdToken(true);
+      } catch {
+        // Continue — token refresh may fail offline
+      }
+      if (
+        storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+        target?.type === 'platform' ||
+        target?.rawType === 'platform'
+      ) {
+        return false;
+      }
+      const uid = fbUser.uid;
+      if (target?.memberRoles && target.memberRoles[uid] === 'co-owner') {
+        return false;
+      }
+      const authEmailLower = normalizeAuthEmail(fbUser.email || activeUser?.email || '');
+      const hasTrustedEmail = Boolean(
+        authEmailLower &&
+          (fbUser.emailVerified ||
+            hasVerifiedGoogleProviderForEmail(authEmailLower, fbUser.providerData))
+      );
+      try {
+        await updateDoc(doc(getDb(), 'payStores', storeId), {
+          accountId: uid,
+          ownerUid: uid,
+          ...(hasTrustedEmail ? { ownerEmail: authEmailLower } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        const applyRepair = (s: PayStoreDoc): PayStoreDoc =>
+          s.id === storeId
+            ? {
+                ...s,
+                accountId: uid,
+                rawAccountId: uid,
+                ownerUid: uid,
+                ...(hasTrustedEmail
+                  ? { ownerEmail: authEmailLower, rawOwnerEmail: authEmailLower }
+                  : {}),
+              }
+            : s;
+        setOwnedStores((prev) => prev.map(applyRepair));
+        setSharedStores((prev) => prev.map(applyRepair));
+        setAllStores((prev) => prev.map(applyRepair));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [fbUser, activeUser?.email, getDb]
+  );
+
   const createStore = useCallback(
     async (
       input: string | { name: string; logoDataUrl?: string; websiteUrl?: string }
@@ -5514,15 +5703,20 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const storeType: StoreType = 'customer';
       const nowMs = Date.now();
 
-      const ownerEmailLower = (account.email || activeUser.email || '').trim().toLowerCase();
+      // Always align accountId / ownerUid / ownerEmail with the authenticated Firebase token UID & email
+      // so Firestore create rules (request.auth.uid / request.auth.token.email) match cleanly.
+      const canonicalUid = (fbUser?.uid || account.id || activeUser.uid).trim();
+      const ownerEmailLower = normalizeAuthEmail(
+        fbUser?.email || activeUser.email || account.email
+      );
       const emptyAccounts = buildEmptyPaymentAccounts();
       const emptyEnabled = buildEmptyEnabledMap();
       const newStore: PayStoreDoc = {
         id,
-        accountId: account.id,
-        ownerUid: account.id,
+        accountId: canonicalUid,
+        ownerUid: canonicalUid,
         ownerEmail: ownerEmailLower,
-        rawAccountId: account.id,
+        rawAccountId: canonicalUid,
         rawType: storeType,
         name,
         type: storeType,
@@ -5563,48 +5757,123 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { store: newStore, rawStoreKey: rawKey };
       }
 
+      const firestoreCreatePayload = {
+        accountId: canonicalUid,
+        ownerUid: canonicalUid,
+        ownerEmail: ownerEmailLower,
+        name,
+        type: storeType,
+        status: 'active',
+        suspended: false,
+        numbers: newStore.numbers,
+        numberEnabled: newStore.numberEnabled,
+        paymentAccounts: emptyAccounts,
+        uniquePaisa: false,
+        sessionMinutes: 15,
+        storeKeyHash: keyHash,
+        storeKeyLegacy: false,
+        storeKeyCreatedAt: serverTimestamp(),
+        webhookUrl: '',
+        webhookSecretSet: false,
+        lastWebhook: null,
+        connectedWebsiteName: '',
+        lastWebhookSuccessAt: null,
+        webhookFailureCount: 0,
+        logoUrl: '',
+        logoDataUrl,
+        websiteUrl,
+        accentColor: DEFAULT_STORE_ACCENT,
+        memberRoles: {},
+        memberEmails: {},
+        memberUids: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
       try {
-        await setDoc(doc(getDb(), 'payStores', id), {
-          accountId: account.id,
-          ownerUid: account.id,
-          ownerEmail: ownerEmailLower,
-          name,
-          type: storeType,
-          status: 'active',
-          suspended: false,
-          numbers: newStore.numbers,
-          numberEnabled: newStore.numberEnabled,
-          paymentAccounts: emptyAccounts,
-          uniquePaisa: false,
-          sessionMinutes: 15,
-          storeKeyHash: keyHash,
-          storeKeyLegacy: false,
-          storeKeyCreatedAt: serverTimestamp(),
-          webhookUrl: '',
-          webhookSecretSet: false,
-          lastWebhook: null,
-          connectedWebsiteName: '',
-          lastWebhookSuccessAt: null,
-          webhookFailureCount: 0,
-          logoUrl: '',
-          logoDataUrl,
-          websiteUrl,
-          accentColor: DEFAULT_STORE_ACCENT,
-          memberRoles: {},
-          memberEmails: {},
-          memberUids: [],
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(doc(getDb(), 'payStores', id), firestoreCreatePayload);
         const nextStores = [...accessibleStoresRef.current, newStore];
         setSelectedStoreId(id, { storesOverride: nextStores });
       } catch (err) {
-        reportFirestoreError(err, OperationType.CREATE, `payStores/${id}`);
+        logStoreMutationDiagnostic({
+          stage: 'create_store_initial',
+          operation: 'create',
+          storeId: id,
+          target: null,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if ((isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) && fbUser) {
+          await fbUser.getIdToken(true).catch(() => null);
+          try {
+            await setDoc(doc(getDb(), 'payStores', id), firestoreCreatePayload);
+            const nextStores = [...accessibleStoresRef.current, newStore];
+            setSelectedStoreId(id, { storesOverride: nextStores });
+            return { store: newStore, rawStoreKey: rawKey };
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'create_store_after_token_refresh',
+              operation: 'create',
+              storeId: id,
+              target: null,
+              error: retryErr,
+            });
+          }
+
+          const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+          if (isFirestorePermissionError(finalErr) && workerBase) {
+            const workerRes = await createStoreViaWorker(
+              workerBase,
+              (force) => fbUser.getIdToken(Boolean(force)),
+              {
+                id,
+                name,
+                storeKeyHash: keyHash,
+                logoDataUrl,
+                websiteUrl,
+                accentColor: DEFAULT_STORE_ACCENT,
+              }
+            );
+            if (workerRes.supported && workerRes.ok) {
+              const nextStores = [...accessibleStoresRef.current, newStore];
+              setOwnedStores((prev) => [...prev, newStore]);
+              setSelectedStoreId(id, { storesOverride: nextStores });
+              return { store: newStore, rawStoreKey: rawKey };
+            }
+            if (workerRes.supported && !workerRes.ok) {
+              logStoreMutationDiagnostic({
+                stage: 'worker_fallback',
+                operation: 'create',
+                storeId: id,
+                target: null,
+                error: finalErr,
+                workerStatus: workerRes.status,
+                workerCode: workerRes.code,
+              });
+              throw new Error(workerRes.error || 'নতুন স্টোর তৈরি করা যায়নি, আবার চেষ্টা করুন।');
+            }
+          }
+        }
+        reportFirestoreError(finalErr, OperationType.CREATE, `payStores/${id}`);
       }
 
       return { store: newStore, rawStoreKey: rawKey };
     },
-    [activeUser, account, effectivePlan, ownedStores.length, isAutoTest, setSelectedStoreId]
+    [
+      activeUser,
+      account,
+      fbUser,
+      effectivePlan,
+      ownedStores.length,
+      platformConfig.workerBaseUrl,
+      isAutoTest,
+      setSelectedStoreId,
+      getDb,
+      logStoreMutationDiagnostic,
+      reportFirestoreError,
+    ]
   );
 
   const saveStorePaymentMethods = useCallback(
@@ -5653,25 +5922,56 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
+      const buildUpdatePatch = () => ({
+        paymentAccounts: cleanedAccounts,
+        numbers: syncedNumbers,
+        numberEnabled: nextEnabled,
+        ...(storeId === PLATFORM_SUBSCRIPTION_STORE_ID && isPlatformSubStoreAdmin
+          ? {
+              uniquePaisa: Boolean(target.uniquePaisa),
+              sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(target.sessionMinutes) || 15))),
+              webhookUrl: target.webhookUrl || '',
+              webhookSecretSet: Boolean(target.webhookSecretSet),
+            }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+
       try {
         // Strictly owner-editable payment method fields only — never mix admin-only fields (accountId/type/status/suspended)
-        await updateDoc(doc(getDb(), 'payStores', storeId), {
-          paymentAccounts: cleanedAccounts,
-          numbers: syncedNumbers,
-          numberEnabled: nextEnabled,
-          ...(storeId === PLATFORM_SUBSCRIPTION_STORE_ID && isPlatformSubStoreAdmin
-            ? {
-                uniquePaisa: Boolean(target.uniquePaisa),
-                sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(target.sessionMinutes) || 15))),
-                webhookUrl: target.webhookUrl || '',
-                webhookSecretSet: Boolean(target.webhookSecretSet),
-              }
-            : {}),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(getDb(), 'payStores', storeId), buildUpdatePatch());
       } catch (err) {
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'payment-methods',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), buildUpdatePatch());
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'payment-methods',
+              storeId,
+              target,
+              error: retryErr,
+            });
+          }
+        }
+
         const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
-        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+        if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
@@ -5689,10 +5989,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return;
           }
           if (workerRes.supported && !workerRes.ok) {
+            logStoreMutationDiagnostic({
+              stage: 'worker_fallback',
+              operation: 'payment-methods',
+              storeId,
+              target,
+              error: finalErr,
+              workerStatus: workerRes.status,
+              workerCode: workerRes.code,
+            });
             throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
           }
         }
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -5705,6 +6014,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       accessibleStores,
       allStores,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -5796,17 +6108,88 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'payment-categories',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), {
+              ...patch,
+              updatedAt: serverTimestamp(),
+            });
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'payment-categories',
+              storeId,
+              target,
+              error: retryErr,
+            });
+          }
+        }
+
+        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+        if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
+          const workerRes = await saveStoreViaWorker(
+            workerBase,
+            storeId,
+            'settings',
+            (force) => fbUser.getIdToken(Boolean(force)),
+            {
+              ...(input.paymentCategories !== undefined
+                ? { paymentCategories: nextCategories }
+                : {}),
+              ...(input.bankDetails !== undefined ? { bankDetails: nextBankDetails } : {}),
+              ...(input.banglaQr !== undefined ? { banglaQr: nextBanglaQr } : {}),
+            }
+          );
+          if (workerRes.supported && workerRes.ok) {
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          }
+          if (workerRes.supported && !workerRes.ok) {
+            logStoreMutationDiagnostic({
+              stage: 'worker_fallback',
+              operation: 'payment-categories',
+              storeId,
+              target,
+              error: finalErr,
+              workerStatus: workerRes.status,
+              workerCode: workerRes.code,
+            });
+            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+          }
+        }
+        reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
       activeUser,
       account,
+      fbUser,
       canAdmin,
       platformConfig.subscriptionStoreId,
+      platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -5831,22 +6214,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     ) => {
       if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account?.isSuperAdmin);
       const isPlatformSubStoreAdmin = Boolean(
-        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
           (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
             platformConfig.subscriptionStoreId === storeId)
       );
-      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
+      if (!isPrivilegedAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
       }
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
-        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
-      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+      if (!target || (!isPrivilegedAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
       }
-      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
@@ -6026,7 +6411,39 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
-        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'settings',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), {
+              ...patch,
+              updatedAt: serverTimestamp(),
+            });
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'settings',
+              storeId,
+              target,
+              error: retryErr,
+            });
+          }
+        }
+
+        if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
@@ -6041,10 +6458,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return;
           }
           if (workerRes.supported && !workerRes.ok) {
+            logStoreMutationDiagnostic({
+              stage: 'worker_fallback',
+              operation: 'settings',
+              storeId,
+              target,
+              error: finalErr,
+              workerStatus: workerRes.status,
+              workerCode: workerRes.code,
+            });
             throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
           }
         }
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -6058,6 +6484,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       allStores,
       pausedStoreIds,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -6075,20 +6504,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     ) => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account.isSuperAdmin);
       const isPlatformSubStoreAdmin = Boolean(
-        account.isSuperAdmin && platformConfig.subscriptionStoreId === storeId
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
+          (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
+            platformConfig.subscriptionStoreId === storeId)
       );
-      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
+      if (!isPrivilegedAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
       }
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
-        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = getStorePermissions(target || null, account);
-      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+      if (!target || (!isPrivilegedAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের পেমেন্ট পেজ সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।');
       }
-      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
@@ -6193,48 +6626,96 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
+      const updateFields = {
+        name,
+        nameEn,
+        logoUrl,
+        logoDataUrl,
+        numberEnabled: nextEnabled,
+        numbers: syncedNumbers,
+        paymentAccounts: cleanedAccounts,
+      };
+
       try {
         await updateDoc(doc(getDb(), 'payStores', storeId), {
-          name,
-          nameEn,
-          logoUrl,
-          logoDataUrl,
-          numberEnabled: nextEnabled,
-          numbers: syncedNumbers,
-          paymentAccounts: cleanedAccounts,
+          ...updateFields,
           updatedAt: serverTimestamp(),
         });
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
-        const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
-        if (isFirestorePermissionError(err) && workerBase && fbUser) {
-          const workerRes = await saveStoreViaWorker(
-            workerBase,
-            storeId,
-            'settings',
-            (force) => fbUser.getIdToken(Boolean(force)),
-            {
-              name,
-              nameEn,
-              logoUrl,
-              logoDataUrl,
-              numberEnabled: nextEnabled,
-              paymentAccounts: cleanedAccounts,
-            }
-          );
-          if (workerRes.supported && workerRes.ok) {
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'payment-page',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        let savedOnRetry = false;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), {
+              ...updateFields,
+              updatedAt: serverTimestamp(),
+            });
             setOwnedStores((prev) => prev.map(applyLocal));
             setSharedStores((prev) => prev.map(applyLocal));
             setAllStores((prev) => prev.map(applyLocal));
-          } else if (workerRes.supported && !workerRes.ok) {
-            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
-          } else {
-            reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+            savedOnRetry = true;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'payment-page',
+              storeId,
+              target,
+              error: retryErr,
+            });
           }
-        } else {
-          reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        }
+
+        if (!savedOnRetry) {
+          const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
+          if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
+            const workerRes = await saveStoreViaWorker(
+              workerBase,
+              storeId,
+              'settings',
+              (force) => fbUser.getIdToken(Boolean(force)),
+              {
+                name,
+                nameEn,
+                logoUrl,
+                logoDataUrl,
+                numberEnabled: nextEnabled,
+                paymentAccounts: cleanedAccounts,
+              }
+            );
+            if (workerRes.supported && workerRes.ok) {
+              setOwnedStores((prev) => prev.map(applyLocal));
+              setSharedStores((prev) => prev.map(applyLocal));
+              setAllStores((prev) => prev.map(applyLocal));
+            } else if (workerRes.supported && !workerRes.ok) {
+              logStoreMutationDiagnostic({
+                stage: 'worker_fallback',
+                operation: 'payment-page',
+                storeId,
+                target,
+                error: finalErr,
+                workerStatus: workerRes.status,
+                workerCode: workerRes.code,
+              });
+              throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+            } else {
+              reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
+            }
+          } else {
+            reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
+          }
         }
       }
 
@@ -6261,12 +6742,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUser,
       account,
       fbUser,
+      canAdmin,
       platformConfig.subscriptionStoreId,
       platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -6285,22 +6770,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     ) => {
       if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account?.isSuperAdmin);
       const isPlatformSubStoreAdmin = Boolean(
-        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
           (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
             platformConfig.subscriptionStoreId === storeId)
       );
-      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
+      if (!isPrivilegedAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('এই স্টোরটি প্ল্যান লিমিটের বাইরে থাকায় পজ করা আছে — পরিবর্তন করা যাবে না।');
       }
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
-        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
-      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+      if (!target || (!isPrivilegedAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরের Webhook পরিবর্তন করার অনুমতি আপনার নেই।');
       }
-      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
@@ -6445,7 +6932,39 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'webhook',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), {
+              ...patch,
+              updatedAt: serverTimestamp(),
+            });
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'webhook',
+              storeId,
+              target,
+              error: retryErr,
+            });
+          }
+        }
+
+        if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
@@ -6460,10 +6979,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return;
           }
           if (workerRes.supported && !workerRes.ok) {
+            logStoreMutationDiagnostic({
+              stage: 'worker_fallback',
+              operation: 'webhook',
+              storeId,
+              target,
+              error: finalErr,
+              workerStatus: workerRes.status,
+              workerCode: workerRes.code,
+            });
             throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
           }
         }
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -6477,6 +7005,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       allStores,
       pausedStoreIds,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -6642,22 +7173,24 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const rotateStoreKey = useCallback(
     async (storeId: string): Promise<string> => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account.isSuperAdmin);
       const isPlatformSubStoreAdmin = Boolean(
-        account.isSuperAdmin &&
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
           (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
             platformConfig.subscriptionStoreId === storeId)
       );
-      if (!isPlatformSubStoreAdmin && pausedStoreIds.has(storeId)) {
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
+      if (!isPrivilegedAdmin && pausedStoreIds.has(storeId)) {
         throw new Error('পজ করা স্টোরের কী পরিবর্তন করা যাবে না।');
       }
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
-        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = getStorePermissions(target || null, account);
-      if (!target || (!isPlatformSubStoreAdmin && !perms.canRotateStoreKey)) {
+      if (!target || (!isPrivilegedAdmin && !perms.canRotateStoreKey)) {
         throw new Error('শুধুমাত্র স্টোরের মূল মালিক স্টোর কী পরিবর্তন (রোটেট) করতে পারেন।');
       }
-      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
 
@@ -6683,8 +7216,41 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'rotate-key',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), {
+              storeKeyHash: keyHash,
+              storeKeyLegacy: false,
+              storeKeyCreatedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return rawKey;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'rotate-key',
+              storeId,
+              target,
+              error: retryErr,
+            });
+          }
+        }
+
         const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
-        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+        if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
@@ -6698,10 +7264,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return rawKey;
           }
           if (workerRes.supported && !workerRes.ok) {
+            logStoreMutationDiagnostic({
+              stage: 'worker_fallback',
+              operation: 'rotate-key',
+              storeId,
+              target,
+              error: finalErr,
+              workerStatus: workerRes.status,
+              workerCode: workerRes.code,
+            });
             throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
           }
         }
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
       }
       return rawKey;
     },
@@ -6709,12 +7284,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUser,
       account,
       fbUser,
+      canAdmin,
       platformConfig.subscriptionStoreId,
       platformConfig.workerBaseUrl,
       accessibleStores,
       allStores,
       pausedStoreIds,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -6990,19 +7569,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const markStoreLiveManually = useCallback(
     async (storeId: string) => {
       if (!activeUser) throw new Error('সাইন ইন করুন।');
+      const isSuperAdminAccount = Boolean(account?.isSuperAdmin);
       const isPlatformSubStoreAdmin = Boolean(
-        (account?.isSuperAdmin || canAdmin('platform_store', 'edit')) &&
+        (isSuperAdminAccount || canAdmin('platform_store', 'edit')) &&
           (storeId === PLATFORM_SUBSCRIPTION_STORE_ID ||
             platformConfig.subscriptionStoreId === storeId)
       );
+      const isPrivilegedAdmin = isSuperAdminAccount || isPlatformSubStoreAdmin;
       const target =
         accessibleStores.find((s) => s.id === storeId) ||
-        (isPlatformSubStoreAdmin ? allStores.find((s) => s.id === storeId) : undefined);
+        (isPrivilegedAdmin ? allStores.find((s) => s.id === storeId) : undefined);
       const perms = account ? getStorePermissions(target || null, account) : { canEditSettings: false };
-      if (!target || (!isPlatformSubStoreAdmin && !perms.canEditSettings)) {
+      if (!target || (!isPrivilegedAdmin && !perms.canEditSettings)) {
         throw new Error('এই স্টোরটি লাইভ হিসেবে চিহ্নিত করার অনুমতি আপনার নেই।');
       }
-      if (!isPlatformSubStoreAdmin && isStoreSuspended(target)) {
+      if (!isPrivilegedAdmin && isStoreSuspended(target)) {
         throw new Error(STORE_ADMIN_SUSPENDED_MERCHANT_NOTE_BN);
       }
       if (target.liveConfirmedManually === true) {
@@ -7026,8 +7607,40 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));
       } catch (err) {
+        logStoreMutationDiagnostic({
+          stage: 'firestore_initial',
+          operation: 'live-confirm',
+          storeId,
+          target,
+          error: err,
+        });
+
+        let finalErr: unknown = err;
+        if (isFirestorePermissionError(err) || isFirestoreUnauthenticatedError(err)) {
+          await attemptStoreOwnerSelfRepair(storeId, target);
+          try {
+            await updateDoc(doc(getDb(), 'payStores', storeId), {
+              liveConfirmedManually: true,
+              updatedAt: serverTimestamp(),
+            });
+            setOwnedStores((prev) => prev.map(applyLocal));
+            setSharedStores((prev) => prev.map(applyLocal));
+            setAllStores((prev) => prev.map(applyLocal));
+            return;
+          } catch (retryErr) {
+            finalErr = retryErr;
+            logStoreMutationDiagnostic({
+              stage: 'firestore_after_repair',
+              operation: 'live-confirm',
+              storeId,
+              target,
+              error: retryErr,
+            });
+          }
+        }
+
         const workerBase = (platformConfig.workerBaseUrl || resolvePublicWorkerBaseUrl()).trim();
-        if (isFirestorePermissionError(err) && workerBase && fbUser) {
+        if (isFirestorePermissionError(finalErr) && workerBase && fbUser) {
           const workerRes = await saveStoreViaWorker(
             workerBase,
             storeId,
@@ -7042,12 +7655,21 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return;
           }
           if (workerRes.supported && !workerRes.ok) {
+            logStoreMutationDiagnostic({
+              stage: 'worker_fallback',
+              operation: 'live-confirm',
+              storeId,
+              target,
+              error: finalErr,
+              workerStatus: workerRes.status,
+              workerCode: workerRes.code,
+            });
             throw new Error(
               workerRes.error || 'স্টোরটি লাইভ হিসেবে সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।'
             );
           }
         }
-        reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
+        reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
     [
@@ -7060,6 +7682,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       accessibleStores,
       allStores,
       isAutoTest,
+      getDb,
+      logStoreMutationDiagnostic,
+      attemptStoreOwnerSelfRepair,
       reportFirestoreError,
     ]
   );
@@ -7263,7 +7888,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!target) {
         throw new Error('স্টোরটি খুঁজে পাওয়া যায়নি।');
       }
-      const isPrimaryOwner = target.accountId === account.id;
+      const isPrimaryOwner =
+        target.accountId === account.id || getStorePermissions(target, account).canDeleteStore;
       let workerApiCredentialExists = Boolean(target.apiCredential && target.apiCredential.key);
       if (!workerApiCredentialExists) {
         const cached = getCachedStoreApiCredentialStatus(storeId);
@@ -7307,8 +7933,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const deleteStore = useCallback(
     async (storeId: string) => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
-      const target = ownedStores.find((s) => s.id === storeId);
-      if (!target || target.accountId !== account.id) {
+      const target =
+        ownedStores.find((s) => s.id === storeId) ||
+        accessibleStoresRef.current.find((s) => s.id === storeId);
+      const isPrimaryOwner = Boolean(
+        target && (target.accountId === account.id || getStorePermissions(target, account).canDeleteStore)
+      );
+      if (!target || !isPrimaryOwner) {
         throw new Error('স্টোর মুছে ফেলার অনুমতি শুধুমাত্র মূল মালিকের।');
       }
       if (isPlatformOwnedStore(target)) {
@@ -7355,18 +7986,61 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       };
 
-      if (isAutoTest) {
+      const clearStoreLocalState = () => {
         setOwnedStores(remainingOwned);
+        setSharedStores((prev) => prev.filter((s) => s.id !== storeId));
         setAllStores((prev) => prev.filter((s) => s.id !== storeId));
-        setAccountActivities((prev) => [auditEntry, ...prev]);
+        setOwnedSessions((prev) => prev.filter((s) => s.storeId !== storeId));
+        setSharedSessions((prev) => prev.filter((s) => s.storeId !== storeId));
+        setSmsList((prev) => prev.filter((m) => m.storeId !== storeId));
+        setDevices((prev) => prev.filter((d) => d.storeId !== storeId));
+        setAccountActivities((prev) => [auditEntry, ...prev.filter((a) => a.id !== auditEntry.id)]);
         handlePostDeleteSelection();
+      };
+
+      if (isAutoTest) {
+        clearStoreLocalState();
         return;
       }
 
       try {
-        const batch = writeBatch(getDb());
-        batch.delete(doc(getDb(), 'payStores', storeId));
-        batch.set(doc(getDb(), 'payActivity', actId), {
+        const db = getDb();
+        const sessionIdsToDelete = Array.from(
+          new Set(
+            [...accountSessions, ...sharedSessions]
+              .filter((s) => s.storeId === storeId)
+              .map((s) => s.id)
+          )
+        );
+        const smsIdsToDelete = Array.from(
+          new Set(smsList.filter((m) => m.storeId === storeId).map((m) => m.id))
+        );
+        const deviceIdsToDelete = Array.from(
+          new Set(devices.filter((d) => d.storeId === storeId).map((d) => d.id))
+        );
+
+        const childRefs = [
+          ...sessionIdsToDelete.map((id) => doc(db, 'paySessions', id)),
+          ...smsIdsToDelete.map((id) => doc(db, 'paySms', id)),
+          ...deviceIdsToDelete.map((id) => doc(db, 'payDevices', id)),
+        ];
+
+        // Delete all child docs in <=400-op batches BEFORE deleting payStores/{storeId}
+        // so security rules referencing exists(payStores/{storeId}) pass during child deletes
+        // and the final batch creates payActivity + deletes payStores/{storeId} atomically.
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < childRefs.length; i += CHUNK_SIZE) {
+          const chunk = childRefs.slice(i, i + CHUNK_SIZE);
+          const childBatch = writeBatch(db);
+          for (const ref of chunk) {
+            childBatch.delete(ref);
+          }
+          await childBatch.commit();
+        }
+
+        const finalBatch = writeBatch(db);
+        finalBatch.delete(doc(db, 'payStores', storeId));
+        finalBatch.set(doc(db, 'payActivity', actId), {
           actorAccountId: account.id,
           actorEmail: account.email || '',
           actorName: account.displayName || null,
@@ -7379,11 +8053,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           note: auditEntry.note,
           createdAt: serverTimestamp(),
         });
-        await batch.commit();
-        setOwnedStores(remainingOwned);
-        setAllStores((prev) => prev.filter((s) => s.id !== storeId));
-        setAccountActivities((prev) => [auditEntry, ...prev.filter((a) => a.id !== auditEntry.id)]);
-        handlePostDeleteSelection();
+        await finalBatch.commit();
+        clearStoreLocalState();
       } catch (err) {
         reportFirestoreError(err, OperationType.DELETE, `payStores/${storeId}`);
       }
@@ -7392,11 +8063,16 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUser,
       account,
       ownedStores,
+      accountSessions,
+      sharedSessions,
+      smsList,
+      devices,
       checkStoreDeleteEligibility,
       selectedStoreId,
       selectAllStoresOverview,
       setSelectedStoreId,
       isAutoTest,
+      reportFirestoreError,
     ]
   );
 
@@ -8076,7 +8752,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       planId?: string;
       billingCycle?: 'monthly' | 'yearly';
       addonId?: string;
-      method: WalletMethod;
+      method?: WalletMethod | null;
       couponCode?: string;
     }): Promise<{ sessionId: string; paymentPath: string }> => {
       if (!account) throw new Error('সাইন ইন করুন।');
@@ -8103,11 +8779,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           'প্ল্যাটফর্মের Cloudflare Worker URL এখনো সেট করা হয়নি। চূড়ান্ত মূল্য ও কুপন যাচাই Worker-এর মাধ্যমে সম্পন্ন হয়।'
         );
       }
-      if (!platformConfig.subscriptionStoreId) {
-        throw new Error(
-          'সুপার অ্যাডমিন এখনো সাবস্ক্রিপশন পেমেন্ট স্টোর নির্ধারণ করেননি।'
-        );
-      }
+      // Strictly isolate Admin platform subscription checkout to PLATFORM_SUBSCRIPTION_STORE_ID
+      const platformSubStoreId = PLATFORM_SUBSCRIPTION_STORE_ID;
 
       // Send checkout request to Worker so final price & coupon discount are strictly server-authoritative
       const idToken = !isAutoTest && fbUser ? await fbUser.getIdToken() : '';
@@ -8119,12 +8792,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         },
         body: JSON.stringify({
           accountId: account.id,
-          subscriptionStoreId: platformConfig.subscriptionStoreId,
+          subscriptionStoreId: platformSubStoreId,
           itemType: input.itemType,
           planId: input.planId || null,
           billingCycle: input.billingCycle || 'monthly',
           addonId: input.addonId || null,
-          method: input.method,
+          ...(input.method ? { method: input.method } : {}),
           couponCode: input.couponCode ? input.couponCode.trim().toUpperCase() : null,
         }),
       });
@@ -8140,10 +8813,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         );
       }
 
-      const paymentPath = `/pay/${encodeURIComponent(data.sessionId)}?worker=${encodeURIComponent(workerBase)}`;
+      const paymentPath = `/pay/${encodeURIComponent(data.sessionId)}`;
       return { sessionId: data.sessionId, paymentPath };
     },
-    [account, plans, addons, platformConfig, isAutoTest, fbUser]
+    [account, plans, addons, platformConfig.workerBaseUrl, isAutoTest, fbUser]
   );
 
   // ─── Super Admin & Staff Mutations (Every action writes payActivity) ────

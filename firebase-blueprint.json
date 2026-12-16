@@ -197,6 +197,8 @@
       "properties": {
         "accountId": { "type": "string", "maxLength": 128 },
         "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "merchantId": { "type": "string", "maxLength": 128 },
         "ownerEmail": { "type": "string", "maxLength": 160 },
         "name": { "type": "string", "maxLength": 80 },
         "nameEn": { "type": "string", "maxLength": 80 },
@@ -242,7 +244,8 @@
             "bankName": { "type": "string", "maxLength": 120 },
             "accountName": { "type": "string", "maxLength": 120 },
             "accountNumber": { "type": "string", "maxLength": 64 },
-            "branch": { "type": "string", "maxLength": 120 }
+            "branch": { "type": "string", "maxLength": 120 },
+            "routingNumber": { "type": "string", "maxLength": 40 }
           }
         },
         "banglaQr": {

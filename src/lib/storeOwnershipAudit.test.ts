@@ -4,6 +4,8 @@ import {
   auditStoreOwnership,
   buildStoreOwnershipRepairPatch,
 } from './storeOwnershipAudit';
+import { mapStore } from './storeMappers';
+import { getStorePermissions } from './platformLogic';
 import {
   PLATFORM_STORE_ACCOUNT_ID,
   PLATFORM_SUBSCRIPTION_STORE_ID,
@@ -145,4 +147,43 @@ test('auditStoreOwnership flags non-lowercase rawOwnerEmail casing for backfill 
   assert.equal(summary.backfillCount, 1);
   assert.equal(summary.items[0].codes.includes('missing_owner_metadata'), true);
   assert.equal(summary.items[0].suggestedOwnerEmail, 'merchant.owner@gmail.com');
+});
+
+test('mapStore, getStorePermissions, and auditStoreOwnership resolve legacy ownerId and merchantId fields safely', () => {
+  const merchantAcc = makeAccount({
+    id: 'uid_merchant_legacy',
+    email: 'legacy.shop@gmail.com',
+    isSuperAdmin: false,
+  });
+  const otherAcc = makeAccount({
+    id: 'uid_stranger',
+    email: 'stranger@gmail.com',
+    isSuperAdmin: false,
+  });
+
+  const mappedOwnerId = mapStore('store_legacy_owner_id', {
+    ownerId: 'uid_merchant_legacy',
+    name: 'SendX BD',
+    type: 'customer',
+  });
+  const mappedMerchantId = mapStore('store_legacy_merchant_id', {
+    merchantId: 'uid_merchant_legacy',
+    name: 'XADIK AI',
+    type: 'customer',
+  });
+
+  assert.equal(mappedOwnerId.legacyOwnerId, 'uid_merchant_legacy');
+  assert.equal(mappedOwnerId.accountId, 'uid_merchant_legacy');
+  assert.equal(getStorePermissions(mappedOwnerId, merchantAcc).canEditSettings, true);
+  assert.equal(getStorePermissions(mappedOwnerId, otherAcc).canEditSettings, false);
+
+  assert.equal(mappedMerchantId.legacyMerchantId, 'uid_merchant_legacy');
+  assert.equal(mappedMerchantId.accountId, 'uid_merchant_legacy');
+  assert.equal(getStorePermissions(mappedMerchantId, merchantAcc).canEditSettings, true);
+  assert.equal(getStorePermissions(mappedMerchantId, otherAcc).canEditSettings, false);
+
+  const audit = auditStoreOwnership([mappedOwnerId, mappedMerchantId], [merchantAcc]);
+  assert.equal(audit.criticalCount, 2);
+  assert.equal(audit.items[0].suggestedAccountId, 'uid_merchant_legacy');
+  assert.equal(audit.items[1].suggestedAccountId, 'uid_merchant_legacy');
 });

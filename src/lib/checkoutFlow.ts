@@ -1629,6 +1629,7 @@ export const DEFAULT_STORE_BANK_DETAILS: StoreBankDetails = {
   accountName: '',
   accountNumber: '',
   branch: '',
+  routingNumber: '',
 };
 
 export const DEFAULT_STORE_BANGLA_QR: StoreBanglaQrConfig = {
@@ -1659,6 +1660,7 @@ export function normalizeStoreBankDetails(raw: unknown): StoreBankDetails {
     accountName: typeof obj.accountName === 'string' ? obj.accountName.trim().slice(0, 120) : '',
     accountNumber: typeof obj.accountNumber === 'string' ? obj.accountNumber.trim().slice(0, 64) : '',
     branch: typeof obj.branch === 'string' ? obj.branch.trim().slice(0, 120) : '',
+    routingNumber: typeof obj.routingNumber === 'string' ? obj.routingNumber.trim().slice(0, 40) : '',
   };
 }
 
@@ -1672,7 +1674,8 @@ export function validateStoreBankDetails(raw: Partial<StoreBankDetails> | null |
     normalized.bankName ||
       normalized.accountName ||
       normalized.accountNumber ||
-      normalized.branch
+      normalized.branch ||
+      normalized.routingNumber
   );
   if (!anyFilled) {
     return { valid: true, normalized, errorBn: null };

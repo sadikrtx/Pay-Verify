@@ -8,12 +8,13 @@ import {
 import { mapStore } from './storeMappers';
 import { getStorePermissions } from './platformLogic';
 import { formatFirestoreErrorMessageBn, DEFAULT_PERMISSION_DENIED_BN } from './firestoreErrorFormat';
-import { saveStoreViaWorker } from './workerClient';
+import { createStoreViaWorker, saveStoreViaWorker } from './workerClient';
 import type { PayAccountDoc, PayStoreDoc, PaymentAccountsMap, WalletEnabledMap } from '../types/payment';
 // Import pure server-side Worker authorization & payload validation helpers directly
 import {
   verifyWorkerStoreOwner,
   validateWorkerPaymentMethodsPayload,
+  validateWorkerStoreCreatePayload,
   validateWorkerStoreSettingsPayload,
   validateWorkerStoreWebhookPayload,
   validateWorkerStoreKeyRotationPayload,
@@ -486,3 +487,80 @@ test('Server-side Worker authorization handles Super Admin updates on any store,
   assert.ok(!formatted.includes('Missing or insufficient permissions'));
   assert.ok(!formatted.includes('{'));
 });
+
+test('Worker ownership accepts Google signInProvider and legacy ownerId/merchantId while denying non-owners, and createStoreViaWorker validates payloads', async () => {
+  const googleClaims = {
+    uid: 'uid_google_new',
+    email: 'owner.google@gmail.com',
+    emailVerified: false,
+    signInProvider: 'google.com',
+  };
+
+  // Legacy ownerId store + legacy ownerEmail match with Google signInProvider
+  const legacyOwnerIdRes = verifyWorkerStoreOwner({
+    store: {
+      accountId: '',
+      ownerId: 'uid_google_new',
+      name: 'SendX BD',
+    },
+    authClaims: { uid: 'uid_google_new', email: 'owner.google@gmail.com', emailVerified: false },
+  });
+  assert.equal(legacyOwnerIdRes.ok, true);
+  assert.equal(legacyOwnerIdRes.role, 'primary-owner');
+
+  const googleEmailMatchRes = verifyWorkerStoreOwner({
+    store: {
+      accountId: 'uid_old_session',
+      ownerEmail: 'Owner.Google@gmail.com',
+      name: 'XADIK AI',
+    },
+    authClaims: googleClaims,
+  });
+  assert.equal(googleEmailMatchRes.ok, true);
+  assert.equal(googleEmailMatchRes.role, 'primary-owner');
+
+  // Non-owner remains strictly denied even with Google sign-in
+  const strangerRes = verifyWorkerStoreOwner({
+    store: {
+      accountId: 'uid_other_merchant',
+      ownerUid: 'uid_other_merchant',
+      ownerEmail: 'other@gmail.com',
+      name: 'Other Store',
+    },
+    authClaims: googleClaims,
+  });
+  assert.equal(strangerRes.ok, false);
+  assert.equal(strangerRes.httpStatus, 403);
+
+  // Store creation Worker validation & client helper
+  const createPayload = {
+    id: 'store_new_test_1',
+    name: 'New Test Store',
+    storeKeyHash: 'b'.repeat(64),
+    websiteUrl: 'https://shop.example.com',
+    accentColor: '#0F766E',
+  };
+  const validatedCreate = validateWorkerStoreCreatePayload(createPayload, googleClaims);
+  assert.equal(validatedCreate.ok, true);
+  assert.equal(validatedCreate.docFields?.accountId, 'uid_google_new');
+  assert.equal(validatedCreate.docFields?.ownerUid, 'uid_google_new');
+  assert.equal(validatedCreate.docFields?.type, 'customer');
+
+  const createRes = await createStoreViaWorker(
+    'https://pay-verify.sadikulislam45974.workers.dev',
+    'token_google',
+    createPayload,
+    (async (input: RequestInfo | URL, init?: RequestInit) => {
+      assert.ok(String(input).endsWith('/store/create'));
+      const parsed = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      assert.equal(parsed.id, 'store_new_test_1');
+      return new Response(JSON.stringify({ ok: true, storeId: 'store_new_test_1', updatedAtMs: Date.now() }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch
+  );
+  assert.equal(createRes.supported, true);
+  assert.equal(createRes.ok, true);
+});
+

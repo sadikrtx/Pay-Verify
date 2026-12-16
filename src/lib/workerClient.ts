@@ -1659,6 +1659,77 @@ export async function saveStoreViaWorker(
   }
 }
 
+export async function createStoreViaWorker(
+  workerBaseUrl: string,
+  tokenOrProvider: AuthTokenProvider,
+  payload: {
+    id: string;
+    name: string;
+    storeKeyHash: string;
+    logoDataUrl?: string;
+    websiteUrl?: string;
+    accentColor?: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<WorkerStoreSaveResult> {
+  const base = normalizeWorkerBaseUrl(workerBaseUrl);
+  if (!base || !payload.id) {
+    return { supported: false, ok: false };
+  }
+
+  try {
+    const res = await fetchWithAuthRetry(
+      `${base}/store/create`,
+      (token) => ({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      }),
+      tokenOrProvider,
+      fetchImpl
+    );
+
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { supported: false, ok: false, status: res.status };
+    }
+
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || body.ok === false) {
+      const code = typeof body.code === 'string' ? body.code : undefined;
+      if (code === 'service_account_unconfigured') {
+        return { supported: false, ok: false, status: res.status, code };
+      }
+      return {
+        supported: true,
+        ok: false,
+        status: res.status,
+        code,
+        error: extractWorkerErrorMessage(body, res.status),
+      };
+    }
+
+    return {
+      supported: true,
+      ok: true,
+      status: res.status,
+      updatedAtMs:
+        typeof body.updatedAtMs === 'number' && Number.isFinite(body.updatedAtMs)
+          ? body.updatedAtMs
+          : Date.now(),
+    };
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'Worker unreachable',
+    };
+  }
+}
+
 export interface PublicAppVersionWorkerResponse {
   configured: boolean;
   latestAppVersion: string;

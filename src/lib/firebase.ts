@@ -107,6 +107,8 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string | null;
+  online?: boolean;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -139,8 +141,14 @@ export function handleFirestoreError(
   authInstance?: Auth
 ): never {
   const activeAuth = authInstance ?? resolveDefaultAuthForError();
+  const errorCode =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? String((error as { code: string }).code)
+      : null;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    code: errorCode,
+    online: typeof navigator !== 'undefined' ? navigator.onLine : true,
     authInfo: {
       userId: activeAuth.currentUser?.uid,
       email: activeAuth.currentUser?.email,

@@ -72,6 +72,8 @@ export function auditStoreOwnership(
     const rawAccountId = (store.rawAccountId ?? store.accountId ?? '').trim();
     const rawType = (store.rawType ?? store.type ?? '').trim();
     const currentOwnerUid = (store.ownerUid || '').trim();
+    const legacyOwnerId = (store.legacyOwnerId || '').trim();
+    const legacyMerchantId = (store.legacyMerchantId || '').trim();
     const currentOwnerEmail = (store.ownerEmail || '').trim().toLowerCase();
 
     const codes: StoreOwnershipIssueCode[] = [];
@@ -79,6 +81,10 @@ export function auditStoreOwnership(
 
     const accountByCurrentId = rawAccountId ? accountById.get(rawAccountId) || null : null;
     const accountByOwnerUid = currentOwnerUid ? accountById.get(currentOwnerUid) || null : null;
+    const accountByLegacyOwnerId = legacyOwnerId ? accountById.get(legacyOwnerId) || null : null;
+    const accountByLegacyMerchantId = legacyMerchantId
+      ? accountById.get(legacyMerchantId) || null
+      : null;
     const accountByOwnerEmail = currentOwnerEmail
       ? accountByEmail.get(currentOwnerEmail) || null
       : null;
@@ -94,7 +100,13 @@ export function auditStoreOwnership(
       issueLabelsBn.push('accountId কোনো বৈধ অ্যাকাউন্টের সাথে মিলছে না');
     }
 
-    const resolvedOwner = accountByCurrentId || accountByOwnerUid || accountByOwnerEmail || null;
+    const resolvedOwner =
+      accountByCurrentId ||
+      accountByOwnerUid ||
+      accountByLegacyOwnerId ||
+      accountByLegacyMerchantId ||
+      accountByOwnerEmail ||
+      null;
 
     if (currentOwnerUid && rawAccountId && currentOwnerUid !== rawAccountId) {
       codes.push('owner_uid_mismatch');

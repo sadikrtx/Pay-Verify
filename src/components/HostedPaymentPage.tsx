@@ -1277,7 +1277,10 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const isSelectionPhase = effectiveStep === 'choose' || effectiveStep === 'method';
   const showCategoryTabs = enabledCategories.length > 1;
   const hasBankConfigured = Boolean(
-    storeBankDetails.bankName || storeBankDetails.accountNumber || storeBankDetails.accountName
+    storeBankDetails.bankName ||
+      storeBankDetails.accountNumber ||
+      storeBankDetails.accountName ||
+      storeBankDetails.routingNumber
   );
   const hasQrConfigured = Boolean(storeBanglaQr.qrImageDataUrl || storeBanglaQr.merchantId);
 
@@ -1829,12 +1832,22 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           </div>
                         )}
                         {storeBankDetails.branch && (
-                          <div className="sm:col-span-2 rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
+                          <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
                             <dt className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
                               শাখা
                             </dt>
                             <dd className="mt-0.5 text-sm font-bold break-words">
                               {storeBankDetails.branch}
+                            </dd>
+                          </div>
+                        )}
+                        {storeBankDetails.routingNumber && (
+                          <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
+                            <dt className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                              রাউটিং নম্বর
+                            </dt>
+                            <dd className="mt-0.5 text-sm font-bold font-mono select-all break-all">
+                              {storeBankDetails.routingNumber}
                             </dd>
                           </div>
                         )}

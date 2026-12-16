@@ -47,9 +47,13 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/payAccounts/$(targetAccountId)).data.email.lower() == request.auth.token.email.lower();
     }
 
+    function hasVerifiedOrGoogleTokenEmail() {
+      return hasVerifiedTokenEmail() || isGoogleSignedInTokenEmail();
+    }
+
     // Verified same-email ownership check for merchant stores — works even when the owner is ALSO a Super Admin.
     function isSameVerifiedEmailOwner(targetAccountId) {
-      return hasVerifiedTokenEmail()
+      return hasVerifiedOrGoogleTokenEmail()
         && isValidId(targetAccountId)
         && targetAccountId != request.auth.uid
         && exists(/databases/$(database)/documents/payAccounts/$(targetAccountId))
@@ -138,7 +142,9 @@ service cloud.firestore {
     function isStorePrimaryOwner(s) {
       return (s.keys().hasAny(['accountId']) && s.accountId == request.auth.uid)
         || (s.keys().hasAny(['ownerUid']) && s.ownerUid == request.auth.uid)
-        || (hasVerifiedTokenEmail()
+        || (s.keys().hasAny(['ownerId']) && s.ownerId == request.auth.uid)
+        || (s.keys().hasAny(['merchantId']) && s.merchantId == request.auth.uid)
+        || (hasVerifiedOrGoogleTokenEmail()
           && s.keys().hasAny(['ownerEmail'])
           && s.ownerEmail is string
           && s.ownerEmail.lower() == request.auth.token.email.lower())
@@ -576,12 +582,13 @@ service cloud.firestore {
 
     function isValidBankDetailsMap(val) {
       return val is map
-        && val.size() <= 4
-        && val.keys().hasOnly(['bankName', 'accountName', 'accountNumber', 'branch'])
+        && val.size() <= 5
+        && val.keys().hasOnly(['bankName', 'accountName', 'accountNumber', 'branch', 'routingNumber'])
         && (!val.keys().hasAny(['bankName']) || (val.bankName is string && val.bankName.size() <= 120))
         && (!val.keys().hasAny(['accountName']) || (val.accountName is string && val.accountName.size() <= 120))
         && (!val.keys().hasAny(['accountNumber']) || (val.accountNumber is string && val.accountNumber.size() <= 64))
-        && (!val.keys().hasAny(['branch']) || (val.branch is string && val.branch.size() <= 120));
+        && (!val.keys().hasAny(['branch']) || (val.branch is string && val.branch.size() <= 120))
+        && (!val.keys().hasAny(['routingNumber']) || (val.routingNumber is string && val.routingNumber.size() <= 40));
     }
 
     function isValidBanglaQrMap(val) {
@@ -599,7 +606,7 @@ service cloud.firestore {
           'webhookUrl', 'webhookSecretSet', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
+          'accountId', 'ownerUid', 'ownerId', 'merchantId', 'ownerEmail', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
           'paymentAccounts', 'paymentCategories', 'bankDetails', 'banglaQr',
           'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
@@ -617,6 +624,8 @@ service cloud.firestore {
             ))
         && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
         && (!data.keys().hasAny(['ownerUid']) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!data.keys().hasAny(['ownerId']) || data.ownerId == null || (data.ownerId is string && data.ownerId.size() <= 128))
+        && (!data.keys().hasAny(['merchantId']) || data.merchantId == null || (data.merchantId is string && data.merchantId.size() <= 128))
         && (!data.keys().hasAny(['ownerEmail']) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && (!data.keys().hasAny(['nameEn']) || (data.nameEn is string && data.nameEn.size() <= 80))
@@ -665,6 +674,8 @@ service cloud.firestore {
       let changed = data.diff(oldData).affectedKeys();
       return (!changed.hasAny(['accountId']) || (data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128))
         && (!changed.hasAny(['ownerUid']) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!changed.hasAny(['ownerId']) || data.ownerId == null || (data.ownerId is string && data.ownerId.size() <= 128))
+        && (!changed.hasAny(['merchantId']) || data.merchantId == null || (data.merchantId is string && data.merchantId.size() <= 128))
         && (!changed.hasAny(['ownerEmail']) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 160))
         && (!changed.hasAny(['name']) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 80))
         && (!changed.hasAny(['nameEn']) || data.nameEn == null || (data.nameEn is string && data.nameEn.size() <= 80))
@@ -1312,7 +1323,9 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         resource.data.accountId == request.auth.uid ||
         (resource.data.keys().hasAny(['ownerUid']) && resource.data.ownerUid == request.auth.uid) ||
-        (hasVerifiedTokenEmail() && resource.data.keys().hasAny(['ownerEmail']) && resource.data.ownerEmail == request.auth.token.email.lower()) ||
+        (resource.data.keys().hasAny(['ownerId']) && resource.data.ownerId == request.auth.uid) ||
+        (resource.data.keys().hasAny(['merchantId']) && resource.data.merchantId == request.auth.uid) ||
+        (hasVerifiedOrGoogleTokenEmail() && resource.data.keys().hasAny(['ownerEmail']) && resource.data.ownerEmail == request.auth.token.email.lower()) ||
         (resource.data.keys().hasAny(['memberUids']) && resource.data.memberUids is list && request.auth.uid in resource.data.memberUids) ||
         isSuperAdmin() ||
         hasStaffRule('merchants', 'view') ||
@@ -1329,7 +1342,7 @@ service cloud.firestore {
         && (
           (incoming().accountId == request.auth.uid
             && (!incoming().keys().hasAny(['ownerUid']) || incoming().ownerUid == request.auth.uid)
-            && (!incoming().keys().hasAny(['ownerEmail']) || !hasVerifiedTokenEmail() || incoming().ownerEmail == null || incoming().ownerEmail == '' || incoming().ownerEmail.lower() == request.auth.token.email.lower())
+            && (!incoming().keys().hasAny(['ownerEmail']) || !hasVerifiedOrGoogleTokenEmail() || incoming().ownerEmail == null || incoming().ownerEmail == '' || incoming().ownerEmail.lower() == request.auth.token.email.lower())
             && (incoming().type == 'customer' || (isSuperAdmin() && incoming().type == 'own'))) ||
           (isSuperAdmin()
             && storeId == 'store_platform_subscription'
@@ -1424,7 +1437,7 @@ service cloud.firestore {
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
               'liveConfirmedManually', 'updatedAt'
             ])) ||
-          // 6b) Primary store owner self-repair of own owner metadata (fills missing/mismatched ownerUid/ownerEmail/accountId strictly to caller's own UID + verified email)
+          // 6b) Primary store owner self-repair of own owner metadata (fills missing/mismatched ownerUid/ownerEmail/accountId strictly to caller's own UID + verified/Google email)
           (storeId != 'store_platform_subscription'
             && (!existing().keys().hasAny(['type']) || existing().type != 'platform')
             && isStorePrimaryOwner(existing())
@@ -1433,7 +1446,7 @@ service cloud.firestore {
             && (!incoming().keys().hasAny(['ownerEmail'])
               || incoming().ownerEmail == null
               || incoming().ownerEmail == ''
-              || (hasVerifiedTokenEmail() && incoming().ownerEmail == request.auth.token.email.lower()))
+              || (hasVerifiedOrGoogleTokenEmail() && incoming().ownerEmail == request.auth.token.email.lower()))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'accountId', 'ownerUid', 'ownerEmail', 'updatedAt'
             ])) ||
@@ -1554,7 +1567,19 @@ service cloud.firestore {
             && incoming().accountId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountId']))
         );
-      allow delete: if isValidId(sessionId) && (isSuperAdmin() || hasStaffRule('payments', 'delete'));
+      allow delete: if isValidId(sessionId) && (
+        isSuperAdmin() ||
+        hasStaffRule('payments', 'delete') ||
+        (isSignedIn()
+          && (!existing().keys().hasAny(['storeId']) || existing().storeId != 'store_platform_subscription')
+          && (
+            (existing().keys().hasAny(['accountId']) && (existing().accountId == request.auth.uid || isSameVerifiedEmailOwner(existing().accountId))) ||
+            (existing().keys().hasAny(['storeId']) && isValidId(existing().storeId)
+              && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
+              && isStorePrimaryOwner(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data)
+              && (!get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.keys().hasAny(['type']) || get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.type != 'platform'))
+          ))
+      );
     }
 
     function isPlatformOwnedSmsData(d) {
@@ -1637,7 +1662,15 @@ service cloud.firestore {
             && incoming().accountId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountId']))
         );
-      allow delete: if false;
+      allow delete: if isValidId(smsId) && isSignedIn()
+        && !isPlatformOwnedSmsData(existing())
+        && (
+          (existing().keys().hasAny(['accountId']) && (existing().accountId == request.auth.uid || isSameVerifiedEmailOwner(existing().accountId))) ||
+          (existing().keys().hasAny(['storeId']) && isValidId(existing().storeId)
+            && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
+            && isStorePrimaryOwner(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data)
+            && (!get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.keys().hasAny(['type']) || get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.type != 'platform'))
+        );
     }
 
     match /usedTrxIds/{trxId} {
@@ -1697,8 +1730,14 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountId']))
         );
       allow delete: if isValidId(deviceId) && isSignedIn()
-        && existing().keys().hasAny(['accountId'])
-        && existing().accountId == request.auth.uid;
+        && (!existing().keys().hasAny(['storeId']) || existing().storeId != 'store_platform_subscription')
+        && (
+          (existing().keys().hasAny(['accountId']) && (existing().accountId == request.auth.uid || isSameVerifiedEmailOwner(existing().accountId))) ||
+          (existing().keys().hasAny(['storeId']) && isValidId(existing().storeId)
+            && exists(/databases/$(database)/documents/payStores/$(existing().storeId))
+            && isStorePrimaryOwner(get(/databases/$(database)/documents/payStores/$(existing().storeId)).data)
+            && (!get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.keys().hasAny(['type']) || get(/databases/$(database)/documents/payStores/$(existing().storeId)).data.type != 'platform'))
+        );
     }
 
     match /payActivity/{entryId} {

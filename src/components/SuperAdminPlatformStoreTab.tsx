@@ -1,23 +1,36 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
   Copy,
+  Pencil,
   Save,
   ShieldCheck,
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
-import { resolveStoreCheckoutOptions, toBanglaDigits } from '../lib/checkoutFlow';
+import {
+  normalizeStoreBanglaQr,
+  normalizeStoreBankDetails,
+  normalizeStorePaymentCategories,
+  resolveStoreCheckoutOptions,
+  toBanglaDigits,
+} from '../lib/checkoutFlow';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { formatBanglaDateTime } from '../lib/money';
 import { buildPlatformSubscriptionStoreSeed } from '../lib/storeMappers';
 import { DEFAULT_STORE_ACCENT, PLATFORM_SUBSCRIPTION_STORE_ID } from '../types/payment';
-import { PaymentMethodsManager } from './PaymentMethodsManager';
+import { StorePaymentCategorySettings } from './StorePaymentCategorySettings';
 import { PlatformStoreActivitySection } from './PlatformStoreActivitySection';
 
 export const SuperAdminPlatformStoreTab: React.FC = () => {
-  const { canAdmin, allStores, saveStorePaymentMethods, saveStoreSettings } = usePayVerify();
+  const {
+    canAdmin,
+    allStores,
+    saveStorePaymentMethods,
+    saveStorePaymentCategories,
+    saveStoreSettings,
+  } = usePayVerify();
 
   const canViewPlatformStore = canAdmin('platform_store', 'view');
   const canEditPlatformStore = canAdmin('platform_store', 'edit');
@@ -26,7 +39,8 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
   const [copiedStoreId, setCopiedStoreId] = useState(false);
 
-  // Editable store settings state for the platform-owned store
+  // Editable store settings state for the platform-owned store (locked by default)
+  const [editingGeneral, setEditingGeneral] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const [uniquePaisa, setUniquePaisa] = useState(true);
   const [sessionMinutes, setSessionMinutes] = useState(15);
@@ -34,6 +48,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
   const [accentColor, setAccentColor] = useState(DEFAULT_STORE_ACCENT);
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [generalSavedAt, setGeneralSavedAt] = useState<number | null>(null);
+  const lastStoreIdRef = useRef<string | null>(null);
 
   const fallbackPlatformStore = useMemo(() => buildPlatformSubscriptionStoreSeed(), []);
   const subStore = useMemo(
@@ -45,12 +60,32 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
   );
 
   useEffect(() => {
-    setNameInput(subStore.name);
-    setUniquePaisa(subStore.uniquePaisa);
-    setSessionMinutes(subStore.sessionMinutes);
-    setLogoUrl(subStore.logoUrl || '');
-    setAccentColor(subStore.accentColor || DEFAULT_STORE_ACCENT);
-  }, [subStore]);
+    const storeChanged = lastStoreIdRef.current !== subStore.id;
+    lastStoreIdRef.current = subStore.id;
+    if (storeChanged) {
+      setEditingGeneral(false);
+    }
+    if (storeChanged || !editingGeneral) {
+      setNameInput(subStore.name);
+      setUniquePaisa(subStore.uniquePaisa);
+      setSessionMinutes(subStore.sessionMinutes);
+      setLogoUrl(subStore.logoUrl || '');
+      setAccentColor(subStore.accentColor || DEFAULT_STORE_ACCENT);
+    }
+  }, [subStore, editingGeneral]);
+
+  const savedCategories = useMemo(
+    () => normalizeStorePaymentCategories(subStore.paymentCategories),
+    [subStore.paymentCategories]
+  );
+  const savedBank = useMemo(
+    () => normalizeStoreBankDetails(subStore.bankDetails),
+    [subStore.bankDetails]
+  );
+  const savedQr = useMemo(
+    () => normalizeStoreBanglaQr(subStore.banglaQr),
+    [subStore.banglaQr]
+  );
 
   const activeCheckoutOptions = useMemo(() => {
     return resolveStoreCheckoutOptions({
@@ -64,6 +99,25 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
     () => activeCheckoutOptions.reduce((sum, opt) => sum + (opt.accountCount || 0), 0),
     [activeCheckoutOptions]
   );
+
+  const activeCategoryLabels = useMemo(() => {
+    const labels: string[] = [];
+    if (savedCategories.mobileBanking && activeNumbersCount > 0) {
+      labels.push(`মোবাইল ব্যাংকিং (${toBanglaDigits(String(activeNumbersCount))}টি)`);
+    }
+    if (
+      savedCategories.bank &&
+      Boolean(savedBank.bankName || savedBank.accountName || savedBank.accountNumber || savedBank.routingNumber)
+    ) {
+      labels.push('ব্যাংক');
+    }
+    if (savedCategories.banglaQr && Boolean(savedQr.qrImageDataUrl || savedQr.merchantId)) {
+      labels.push('বাংলা QR');
+    }
+    return labels;
+  }, [savedCategories, activeNumbersCount, savedBank, savedQr]);
+
+  const isCheckoutReady = activeCategoryLabels.length > 0;
 
   if (!canViewPlatformStore) {
     return (
@@ -81,6 +135,16 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
     }
   };
 
+  const handleCancelGeneral = () => {
+    setNameInput(subStore.name);
+    setUniquePaisa(subStore.uniquePaisa);
+    setSessionMinutes(subStore.sessionMinutes);
+    setLogoUrl(subStore.logoUrl || '');
+    setAccentColor(subStore.accentColor || DEFAULT_STORE_ACCENT);
+    setError(null);
+    setEditingGeneral(false);
+  };
+
   const handleSaveGeneral = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEditPlatformStore) return;
@@ -96,7 +160,8 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
         accentColor,
       });
       setGeneralSavedAt(Date.now());
-      setSuccess('প্ল্যাটফর্ম স্টোরের সাধারণ সেটিংস সংরক্ষণ করা হয়েছে।');
+      setEditingGeneral(false);
+      setSuccess('প্ল্যাটফর্ম সাবস্ক্রিপশন স্টোরের সাধারণ সেটিংস সংরক্ষণ করা হয়েছে।');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি।');
     } finally {
@@ -106,14 +171,14 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="super-admin-platform-store-tab">
-      {/* Top Overview Card (Clean, Single Card, Status Pills — Permanent Platform-Owned Store) */}
+      {/* Top Overview Card (Clean, Single Card, Status Pills — Permanent Admin-Only Platform Store) */}
       <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-xs font-semibold text-[#0F766E]">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                প্ল্যাটফর্ম মালিকানাধীন
+                শুধুমাত্র অ্যাডমিন · প্ল্যাটফর্ম সাবস্ক্রিপশন
               </span>
               <span
                 data-testid="platform-store-status-pill"
@@ -124,21 +189,21 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
               <span
                 data-testid="platform-store-readiness-pill"
                 className={`px-2.5 py-1 rounded-full border text-xs font-bold ${
-                  activeNumbersCount > 0
+                  isCheckoutReady
                     ? 'bg-teal-50 border-teal-200 text-teal-800'
                     : 'bg-rose-50 border-rose-200 text-rose-800'
                 }`}
               >
-                {activeNumbersCount > 0
-                  ? `চেকআউটে নম্বর চালু (${toBanglaDigits(String(activeNumbersCount))}টি)`
-                  : 'কোনো পেমেন্ট নম্বর চালু নেই'}
+                {isCheckoutReady
+                  ? `চেকআউট প্রস্তুত (${activeCategoryLabels.join(' · ')})`
+                  : 'কোনো পেমেন্ট মাধ্যম চালু নেই'}
               </span>
             </div>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-              প্ল্যাটফর্ম স্টোর (সাবস্ক্রিপশন)
+              প্ল্যাটফর্ম সাবস্ক্রিপশন পেমেন্ট (শুধুমাত্র অ্যাডমিন)
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-              প্ল্যান বিক্রির টাকা যে স্টোরে জমা হবে, তার পেমেন্ট নম্বর ও সাধারণ সেটিংস এখান থেকেই সরাসরি পরিচালনা করুন।
+              প্ল্যান ও অ্যাড-অন বিক্রির টাকা যে প্ল্যাটফর্ম অ্যাকাউন্টে জমা হবে, তার পেমেন্ট মাধ্যম ও সেটিংস শুধু এখান থেকে নিয়ন্ত্রণ হয়। এটি মার্চেন্টদের ব্যক্তিগত স্টোর থেকে সম্পূর্ণ আলাদা।
             </p>
           </div>
         </div>
@@ -146,7 +211,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
         {/* Store Identity & Copyable Store ID Bar */}
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <div className="text-xs font-semibold text-slate-500">সক্রিয় স্টোর ও Store ID</div>
+            <div className="text-xs font-semibold text-slate-500">সক্রিয় প্ল্যাটফর্ম স্টোর ও Store ID</div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold text-slate-900">{subStore.name}</span>
               <span className="text-slate-300">·</span>
@@ -205,67 +270,87 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
       )}
 
       <div className="space-y-6">
-          {/* প্রধান অংশ: লেনদেন ও SMS (প্ল্যাটফর্ম স্টোরের একমাত্র সেশন, মেলেনি SMS ও SMS লগ তালিকা) */}
-          <PlatformStoreActivitySection />
+        {/* প্রধান অংশ: লেনদেন ও SMS (প্ল্যাটফর্ম স্টোরের একমাত্র সেশন, মেলেনি SMS ও SMS লগ তালিকা) */}
+        <PlatformStoreActivitySection />
 
-          {/* ১. পেমেন্ট নম্বরসমূহ (বিকাশ / নগদ / রকেট / উপায়) */}
-          <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                    ১
-                  </span>
-                  <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                    রিসিভিং পেমেন্ট নম্বর ও মাধ্যম
-                  </h2>
-                </div>
-                <p className="text-sm text-slate-600">
-                  এখানে যে নম্বর যোগ ও চালু করবেন, গ্রাহক প্ল্যান কেনার সময় সেই নম্বরেই টাকা পাঠাবেন।
-                </p>
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-full border text-xs font-bold shrink-0 ${
-                  activeNumbersCount > 0
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}
-              >
-                {activeNumbersCount > 0
-                  ? `${toBanglaDigits(String(activeNumbersCount))}টি নম্বর সক্রিয়`
-                  : 'নম্বর যোগ করা নেই'}
-              </span>
-            </div>
-
-            <PaymentMethodsManager
-              store={subStore}
-              canEdit={canEditPlatformStore}
-              onSaveMethods={async (accounts, enabled) => {
-                setError(null);
-                await saveStorePaymentMethods(subStore.id, accounts, enabled);
-                setSuccess('প্ল্যাটফর্ম স্টোরের পেমেন্ট নম্বর সফলভাবে আপডেট হয়েছে।');
-              }}
-            />
-          </section>
-
-          {/* ২. সাধারণ সেটিংস */}
-          <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* ১. রিসিভিং পেমেন্ট নম্বর ও মাধ্যম (মোবাইল ব্যাংকিং, কার্ড, ব্যাংক, বাংলা QR) */}
+        <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  ২
+                  ১
                 </span>
                 <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                  সাধারণ সেটিংস
+                  রিসিভিং পেমেন্ট নম্বর ও মাধ্যম
                 </h2>
               </div>
+              <p className="text-sm text-slate-600">
+                মোবাইল ব্যাংকিং (বিকাশ/নগদ/রকেট/উপায়), ব্যাংক ও বাংলা QR চালু বা কনফিগার করুন — গ্রাহক প্ল্যান কেনার সময় এখান থেকেই মাধ্যম দেখবেন।
+              </p>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-full border text-xs font-bold shrink-0 ${
+                isCheckoutReady
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {isCheckoutReady ? activeCategoryLabels.join(' · ') : 'মাধ্যম যোগ করা নেই'}
+            </span>
+          </div>
+
+          <StorePaymentCategorySettings
+            store={subStore}
+            canEdit={canEditPlatformStore}
+            onSaveMethods={async (accounts, enabled) => {
+              setError(null);
+              await saveStorePaymentMethods(subStore.id, accounts, enabled);
+              setSuccess('প্ল্যাটফর্ম সাবস্ক্রিপশন পেমেন্ট নম্বর সফলভাবে আপডেট হয়েছে।');
+            }}
+            onSavePaymentCategories={async (input) => {
+              setError(null);
+              await saveStorePaymentCategories(subStore.id, input);
+              setSuccess('প্ল্যাটফর্ম সাবস্ক্রিপশন পেমেন্ট মাধ্যম সফলভাবে আপডেট হয়েছে।');
+            }}
+          />
+        </section>
+
+        {/* ২. সাধারণ সেটিংস */}
+        <section className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                ২
+              </span>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                সাধারণ সেটিংস
+              </h2>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
               {generalSavedAt && (
                 <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
                   সর্বশেষ সেভ: {formatBanglaDateTime(generalSavedAt)}
                 </span>
               )}
+              {canEditPlatformStore && !editingGeneral && (
+                <button
+                  type="button"
+                  data-testid="edit-platform-store-general-btn"
+                  onClick={() => {
+                    setError(null);
+                    setEditingGeneral(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  সম্পাদনা
+                </button>
+              )}
             </div>
+          </div>
 
+          {editingGeneral ? (
             <form onSubmit={handleSaveGeneral} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -273,13 +358,14 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                     htmlFor="platform-store-name-input"
                     className="block text-xs font-bold text-slate-700 mb-1.5"
                   >
-                    স্টোরের নাম
+                    প্ল্যাটফর্ম পেমেন্ট টাইটেল
                   </label>
                   <input
                     id="platform-store-name-input"
                     type="text"
                     required
                     maxLength={80}
+                    disabled={savingGeneral}
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
                     className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
@@ -298,6 +384,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                     min={5}
                     max={120}
                     required
+                    disabled={savingGeneral}
                     value={sessionMinutes}
                     onChange={(e) => setSessionMinutes(Number(e.target.value) || 15)}
                     className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
@@ -317,6 +404,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                 <button
                   type="button"
                   role="switch"
+                  disabled={savingGeneral}
                   aria-checked={uniquePaisa}
                   aria-label="ইউনিক পয়সা চালু বা বন্ধ করুন"
                   onClick={() => setUniquePaisa((v) => !v)}
@@ -333,7 +421,16 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
               </div>
 
               {canEditPlatformStore && (
-                <div className="flex justify-end pt-2">
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    disabled={savingGeneral}
+                    onClick={handleCancelGeneral}
+                    data-testid="cancel-platform-store-general-btn"
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 transition-colors"
+                  >
+                    বাতিল
+                  </button>
                   <button
                     type="submit"
                     disabled={savingGeneral}
@@ -346,7 +443,32 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
                 </div>
               )}
             </form>
-          </section>
+          ) : (
+            <dl
+              data-testid="platform-store-general-locked-view"
+              className="grid grid-cols-1 sm:grid-cols-3 gap-3.5"
+            >
+              <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3 min-w-0">
+                <dt className="text-xs font-semibold text-slate-600">প্ল্যাটফর্ম পেমেন্ট টাইটেল</dt>
+                <dd className="mt-1 text-sm font-semibold text-slate-900 break-words">
+                  {subStore.name}
+                </dd>
+              </div>
+              <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3 min-w-0">
+                <dt className="text-xs font-semibold text-slate-600">পেমেন্ট সেশনের মেয়াদ</dt>
+                <dd className="mt-1 text-sm font-semibold text-slate-900 tabular-nums">
+                  {toBanglaDigits(String(subStore.sessionMinutes))} মিনিট
+                </dd>
+              </div>
+              <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3 min-w-0">
+                <dt className="text-xs font-semibold text-slate-600">ইউনিক পয়সা (uniquePaisa)</dt>
+                <dd className="mt-1 text-sm font-semibold text-slate-900">
+                  {subStore.uniquePaisa ? 'চালু' : 'বন্ধ'}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </section>
       </div>
     </div>
   );

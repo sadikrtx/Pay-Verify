@@ -242,16 +242,19 @@ export interface StoreDeleteBlockingCounts {
 export interface StoreDeleteEligibilityResult {
   allowed: boolean;
   reasonBn: string | null;
+  warningBn: string | null;
+  hasExistingData: boolean;
   offerInactivate: boolean;
   counts: StoreDeleteBlockingCounts;
 }
 
 /**
- * Safe-delete gate (Prompt 65 Part 2):
- * A store may be deleted ONLY by its primary owner when:
- *  - Not the platform store
+ * Force-delete eligibility gate:
+ * A merchant store may be deleted by its primary owner as long as it is:
+ *  - Not the platform store (`store_platform_subscription`)
  *  - Not admin-suspended
- *  - 0 payment sessions ever, 0 payments, 0 SMS records, 0 issued API credentials, 0 connected apps
+ * Existing transactions, sessions, SMS logs, API credentials, or paired devices NEVER block deletion;
+ * instead, they produce a clear Bangla data-loss warning (`warningBn`) and optional backup counts.
  */
 export function evaluateStoreDeleteEligibility(input: {
   store: Pick<PayStoreDoc, 'id' | 'accountId' | 'type' | 'suspended' | 'status' | 'apiCredential'>;
@@ -276,9 +279,7 @@ export function evaluateStoreDeleteEligibility(input: {
   const smsCount = smsList.filter((m) => m.storeId === store.id).length;
   const apiCredentialCount =
     Boolean(store.apiCredential && store.apiCredential.key) || workerApiCredentialExists ? 1 : 0;
-  const connectedAppCount = devices.filter(
-    (d) => d.storeId === store.id && d.active !== false
-  ).length;
+  const connectedAppCount = devices.filter((d) => d.storeId === store.id).length;
 
   const counts: StoreDeleteBlockingCounts = {
     paidCount,
@@ -292,6 +293,8 @@ export function evaluateStoreDeleteEligibility(input: {
     return {
       allowed: false,
       reasonBn: 'প্ল্যাটফর্ম স্টোর মুছে ফেলা যাবে না।',
+      warningBn: null,
+      hasExistingData: false,
       offerInactivate: false,
       counts,
     };
@@ -302,6 +305,8 @@ export function evaluateStoreDeleteEligibility(input: {
     return {
       allowed: false,
       reasonBn: 'Super Admin এই স্টোরটি স্থগিত করেছেন — মুছে ফেলা যাবে না।',
+      warningBn: null,
+      hasExistingData: false,
       offerInactivate: false,
       counts,
     };
@@ -311,62 +316,46 @@ export function evaluateStoreDeleteEligibility(input: {
     return {
       allowed: false,
       reasonBn: 'শুধুমাত্র স্টোরের মূল মালিক এই স্টোরটি মুছে ফেলতে পারবেন।',
+      warningBn: null,
+      hasExistingData: false,
       offerInactivate: false,
       counts,
     };
   }
 
-  const canOfferInactivate = status === 'active';
-  const suffix = canOfferInactivate ? ' বদলে নিষ্ক্রিয় করুন।' : '';
+  const hasExistingData =
+    paidCount > 0 ||
+    sessionCount > 0 ||
+    smsCount > 0 ||
+    apiCredentialCount > 0 ||
+    connectedAppCount > 0;
 
+  const parts: string[] = [];
   if (paidCount > 0) {
-    return {
-      allowed: false,
-      reasonBn: `এই স্টোরে ${paidCount.toLocaleString('bn-BD')}টি পেমেন্ট আছে — মুছে ফেলা যাবে না।${suffix}`,
-      offerInactivate: canOfferInactivate,
-      counts,
-    };
+    parts.push(`${paidCount.toLocaleString('bn-BD')}টি transaction আছে`);
   }
-
-  if (sessionCount > 0) {
-    return {
-      allowed: false,
-      reasonBn: `এই স্টোরে ${sessionCount.toLocaleString('bn-BD')}টি পেমেন্ট সেশন আছে — মুছে ফেলা যাবে না।${suffix}`,
-      offerInactivate: canOfferInactivate,
-      counts,
-    };
+  if (sessionCount > paidCount && sessionCount > 0) {
+    parts.push(`মোট ${sessionCount.toLocaleString('bn-BD')}টি পেমেন্ট সেশন`);
   }
-
   if (smsCount > 0) {
-    return {
-      allowed: false,
-      reasonBn: `এই স্টোরে ${smsCount.toLocaleString('bn-BD')}টি SMS রেকর্ড আছে — মুছে ফেলা যাবে না।${suffix}`,
-      offerInactivate: canOfferInactivate,
-      counts,
-    };
+    parts.push(`${smsCount.toLocaleString('bn-BD')}টি SMS লগ`);
   }
-
   if (apiCredentialCount > 0) {
-    return {
-      allowed: false,
-      reasonBn: `এই স্টোরে ১টি ইস্যু করা API Credential আছে — মুছে ফেলা যাবে না।${suffix}`,
-      offerInactivate: canOfferInactivate,
-      counts,
-    };
+    parts.push('সংযুক্ত API credential');
+  }
+  if (connectedAppCount > 0) {
+    parts.push(`${connectedAppCount.toLocaleString('bn-BD')}টি পেয়ার্ড ডিভাইস`);
   }
 
-  if (connectedAppCount > 0) {
-    return {
-      allowed: false,
-      reasonBn: `এই স্টোরে ${connectedAppCount.toLocaleString('bn-BD')}টি সংযুক্ত অ্যাপ আছে — মুছে ফেলা যাবে না।${suffix}`,
-      offerInactivate: canOfferInactivate,
-      counts,
-    };
-  }
+  const warningBn = hasExistingData
+    ? `সতর্কতা: এই store-এ ${parts.join(', ')} — স্টোরটি মুছে ফেললে এর সব তথ্য (সেশন, লেনদেন, SMS লগ ও সেটিংস) স্থায়ীভাবে মুছে যাবে।`
+    : null;
 
   return {
     allowed: true,
     reasonBn: null,
+    warningBn,
+    hasExistingData,
     offerInactivate: false,
     counts,
   };

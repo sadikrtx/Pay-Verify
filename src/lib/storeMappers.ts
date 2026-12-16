@@ -411,6 +411,8 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
   const rawAccountId = typeof d.accountId === 'string' ? d.accountId.trim() : '';
   const rawType = typeof d.type === 'string' ? d.type.trim() : '';
   const rawOwnerUid = typeof d.ownerUid === 'string' ? d.ownerUid.trim() : '';
+  const rawLegacyOwnerId = typeof d.ownerId === 'string' ? d.ownerId.trim() : '';
+  const rawLegacyMerchantId = typeof d.merchantId === 'string' ? d.merchantId.trim() : '';
   const rawOwnerEmailTrimmed = typeof d.ownerEmail === 'string' ? d.ownerEmail.trim() : '';
   const rawOwnerEmail = rawOwnerEmailTrimmed.toLowerCase();
 
@@ -419,10 +421,16 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     d.type === 'platform' ||
     rawAccountId === PLATFORM_STORE_ACCOUNT_ID;
 
+  const resolvedNonPlatformAccountId =
+    rawAccountId || rawOwnerUid || rawLegacyOwnerId || rawLegacyMerchantId;
+  const resolvedOwnerUid = rawOwnerUid || rawLegacyOwnerId || rawLegacyMerchantId || null;
+
   return {
     id,
-    accountId: isPlatformStore ? PLATFORM_STORE_ACCOUNT_ID : rawAccountId,
-    ownerUid: rawOwnerUid || null,
+    accountId: isPlatformStore ? PLATFORM_STORE_ACCOUNT_ID : resolvedNonPlatformAccountId,
+    ownerUid: resolvedOwnerUid,
+    legacyOwnerId: rawLegacyOwnerId || null,
+    legacyMerchantId: rawLegacyMerchantId || null,
     ownerEmail: rawOwnerEmail || null,
     rawOwnerEmail: rawOwnerEmailTrimmed,
     rawAccountId,

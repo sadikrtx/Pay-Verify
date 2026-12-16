@@ -243,7 +243,11 @@ export const StorePaymentCategorySettings: React.FC<StorePaymentCategorySettings
   const ActiveIcon = CATEGORY_ICONS[activeCategory];
 
   const hasSavedBank = Boolean(
-    savedBank.bankName || savedBank.accountName || savedBank.accountNumber || savedBank.branch
+    savedBank.bankName ||
+      savedBank.accountName ||
+      savedBank.accountNumber ||
+      savedBank.branch ||
+      savedBank.routingNumber
   );
   const hasSavedQr = Boolean(savedQr.qrImageDataUrl || savedQr.merchantId);
 
@@ -534,6 +538,28 @@ export const StorePaymentCategorySettings: React.FC<StorePaymentCategorySettings
                     className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
                   />
                 </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="store-bank-routing-number"
+                    className="block text-sm font-semibold text-slate-800 mb-1.5"
+                  >
+                    রাউটিং নম্বর (ঐচ্ছিক)
+                  </label>
+                  <input
+                    id="store-bank-routing-number"
+                    data-testid="input-bank-routing-number"
+                    type="text"
+                    maxLength={40}
+                    disabled={bankSaving}
+                    value={bankDraft.routingNumber}
+                    onChange={(e) =>
+                      setBankDraft((prev) => ({ ...prev, routingNumber: e.target.value }))
+                    }
+                    placeholder="যেমন: 090261726"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+                  />
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
@@ -584,6 +610,12 @@ export const StorePaymentCategorySettings: React.FC<StorePaymentCategorySettings
                 <dt className="text-xs font-semibold text-slate-600">শাখা</dt>
                 <dd className="mt-1 text-sm font-semibold text-slate-900 break-words">
                   {savedBank.branch || <span className="text-slate-400 font-normal">সেট করা হয়নি</span>}
+                </dd>
+              </div>
+              <div className="sm:col-span-2 rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3 min-w-0">
+                <dt className="text-xs font-semibold text-slate-600">রাউটিং নম্বর</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold text-slate-900 break-all">
+                  {savedBank.routingNumber || <span className="text-slate-400 font-sans font-normal">সেট করা হয়নি</span>}
                 </dd>
               </div>
             </dl>

@@ -85,6 +85,7 @@ export interface StoreBankDetails {
   accountName: string;
   accountNumber: string;
   branch: string;
+  routingNumber: string;
 }
 
 export interface StoreBanglaQrConfig {
@@ -347,6 +348,8 @@ export interface PayStoreDoc {
   id: string;
   accountId: string; // Primary owner UID (exactly one primary owner)
   ownerUid?: string | null;
+  legacyOwnerId?: string | null;
+  legacyMerchantId?: string | null;
   ownerEmail?: string | null;
   rawOwnerEmail?: string;
   rawAccountId?: string;

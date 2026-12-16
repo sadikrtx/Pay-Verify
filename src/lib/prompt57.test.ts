@@ -30,11 +30,11 @@ test('Prompt 57 Part A: Platform Store page removes Webhook, Store API Key, and 
   assert.equal(src.toLowerCase().includes('coming soon'), false);
 
   // Must keep ONLY the 4 sections in exact order:
-  // 1) Overview / Store ID card, 2) PlatformStoreActivitySection, 3) PaymentMethodsManager, 4) সাধারণ সেটিংস
+  // 1) Overview / Store ID card, 2) PlatformStoreActivitySection, 3) StorePaymentCategorySettings, 4) সাধারণ সেটিংস
   const headerIdx = src.indexOf('platform-store-id-text');
   const activityIdx = src.indexOf('<PlatformStoreActivitySection');
   const numbersIdx = src.indexOf('রিসিভিং পেমেন্ট নম্বর ও মাধ্যম');
-  const paymentMgrIdx = src.indexOf('<PaymentMethodsManager');
+  const paymentMgrIdx = src.indexOf('<StorePaymentCategorySettings');
   const generalIdx = src.indexOf('২. সাধারণ সেটিংস');
   const saveGeneralIdx = src.indexOf('save-platform-store-general-btn');
 

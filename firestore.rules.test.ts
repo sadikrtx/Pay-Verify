@@ -617,11 +617,11 @@ test('firestore.rules validates claimWaitSeconds (int 10..300) on payPlatform/co
   );
 });
 
-test('firestore.rules validates paymentCategories, bankDetails, and banglaQr on payStores for store owners', () => {
+test('firestore.rules validates paymentCategories, bankDetails (with routingNumber), and banglaQr on payStores for store owners', () => {
   assert.match(rules, /function isValidPaymentCategoriesMap\(val\)/);
   assert.match(rules, /val\.keys\(\)\.hasOnly\(\['mobileBanking', 'card', 'bank', 'banglaQr'\]\)/);
   assert.match(rules, /function isValidBankDetailsMap\(val\)/);
-  assert.match(rules, /val\.keys\(\)\.hasOnly\(\['bankName', 'accountName', 'accountNumber', 'branch'\]\)/);
+  assert.match(rules, /val\.keys\(\)\.hasOnly\(\['bankName', 'accountName', 'accountNumber', 'branch', 'routingNumber'\]\)/);
   assert.match(rules, /function isValidBanglaQrMap\(val\)/);
   assert.match(rules, /val\.keys\(\)\.hasOnly\(\['merchantId', 'qrImageDataUrl'\]\)/);
   assert.match(rules, /val\.qrImageDataUrl\.size\(\) <= 65000/);
@@ -635,6 +635,29 @@ test('firestore.rules validates paymentCategories, bankDetails, and banglaQr on 
     categoryOccurrences.length >= 5,
     'Owner, co-owner, Super Admin, legacy, and platform store update allowlists must allow paymentCategories, bankDetails, and banglaQr'
   );
+});
+
+test('firestore.rules allows primary store owners to cascade-delete non-platform store sessions, SMS, and devices while blocking platform store deletes', () => {
+  const sessionsBlock = rules.slice(
+    rules.indexOf('match /paySessions/{sessionId}'),
+    rules.indexOf('function isPlatformOwnedSmsData(d)')
+  );
+  assert.match(sessionsBlock, /existing\(\)\.storeId != 'store_platform_subscription'/);
+  assert.match(sessionsBlock, /isStorePrimaryOwner\(get\(/);
+
+  const smsBlock = rules.slice(
+    rules.indexOf('match /paySms/{smsId}'),
+    rules.indexOf('match /usedTrxIds/{trxId}')
+  );
+  assert.match(smsBlock, /allow delete: if isValidId\(smsId\) && isSignedIn\(\)/);
+  assert.match(smsBlock, /!isPlatformOwnedSmsData\(existing\(\)\)/);
+
+  const devicesBlock = rules.slice(
+    rules.indexOf('match /payDevices/{deviceId}'),
+    rules.indexOf('match /payActivity/{entryId}')
+  );
+  assert.match(devicesBlock, /allow delete: if isValidId\(deviceId\) && isSignedIn\(\)/);
+  assert.match(devicesBlock, /existing\(\)\.storeId != 'store_platform_subscription'/);
 });
 
 test('firestore.rules isSuperAdmin() accepts verified token email or Google sign-in provider strictly for designated emails without widening other rules', () => {
@@ -668,5 +691,22 @@ test('firestore.rules isSuperAdmin() accepts verified token email or Google sign
   assert.ok(!verifiedEmailFn.includes('isGoogleSignedInTokenEmail'));
 });
 
+test('firestore.rules recognizes legacy ownerId/merchantId and Google-verified ownerEmail on payStores without weakening cross-merchant isolation', () => {
+  const primaryOwnerFn = rules.slice(
+    rules.indexOf('function isStorePrimaryOwner(s)'),
+    rules.indexOf('function isStoreMember(s)')
+  );
+  assert.match(primaryOwnerFn, /s\.ownerId == request\.auth\.uid/);
+  assert.match(primaryOwnerFn, /s\.merchantId == request\.auth\.uid/);
+  assert.match(primaryOwnerFn, /hasVerifiedOrGoogleTokenEmail\(\)/);
 
+  const storesBlock = rules.slice(
+    rules.indexOf('match /payStores/{storeId}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  assert.match(storesBlock, /resource\.data\.ownerId == request\.auth\.uid/);
+  assert.match(storesBlock, /resource\.data\.merchantId == request\.auth\.uid/);
+  assert.match(storesBlock, /hasVerifiedOrGoogleTokenEmail\(\) && resource\.data\.keys\(\)\.hasAny\(\['ownerEmail'\]\)/);
+  assert.match(storesBlock, /isStorePrimaryOwner\(existing\(\)\)/);
+});
 

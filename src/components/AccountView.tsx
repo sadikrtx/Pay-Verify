@@ -32,13 +32,7 @@ import {
   previewCouponDiscount,
   type CouponPreviewResult,
 } from '../lib/planEngine';
-import {
-  WALLET_META,
-  WALLET_METHODS,
-  type PaySessionDoc,
-  type WalletMethod,
-} from '../types/payment';
-import { PaymentLogo } from './PaymentLogo';
+import type { PaySessionDoc } from '../types/payment';
 import { PayVerifyBrandMark } from './PayVerifyBrandMark';
 import { AccountAuthSecurityCard } from './AccountAuthSecurityCard';
 import { UserSessionsSecurityCard } from './UserSessionsSecurityCard';
@@ -101,7 +95,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
   const [selectedAddonId, setSelectedAddonId] = useState('');
-  const [payMethod, setPayMethod] = useState<WalletMethod>('bkash');
   const [couponInput, setCouponInput] = useState('');
   const [couponChecking, setCouponChecking] = useState(false);
   const [couponPreview, setCouponPreview] = useState<CouponPreviewResult | null>(null);
@@ -222,7 +215,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
         planId: checkoutMode === 'plan' ? chosenPlan?.id : undefined,
         billingCycle: checkoutMode === 'plan' ? billingCycle : undefined,
         addonId: checkoutMode === 'addon' ? chosenAddon?.id : undefined,
-        method: payMethod,
         couponCode: couponInput.trim() || undefined,
       });
       setCheckoutResult(res);
@@ -783,33 +775,9 @@ export const AccountView: React.FC<AccountViewProps> = ({
                   </div>
                 )}
 
-                {/* Wallet Selection */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    পেমেন্ট মাধ্যম
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {WALLET_METHODS.map((m) => {
-                      const meta = WALLET_META[m];
-                      const active = payMethod === m;
-                      return (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setPayMethod(m)}
-                          className="py-2 px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2.5 transition-all"
-                          style={{
-                            borderColor: active ? meta.color : '#E2E8F0',
-                            backgroundColor: active ? meta.softBg : '#FFFFFF',
-                            color: active ? meta.color : '#334155',
-                          }}
-                        >
-                          <PaymentLogo method={m} size="sm" />
-                          <span>{meta.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* Active Platform Payment Channels Notice */}
+                <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200/80 text-xs text-teal-900">
+                  পরবর্তী পেমেন্ট পেজে অ্যাডমিন প্যানেল থেকে সক্রিয় সব পেমেন্ট মাধ্যম (মোবাইল ব্যাংকিং, ব্যাংক ও বাংলা QR) দেখতে পাবেন।
                 </div>
 
                 {/* Coupon Code (client preview only; final price computed server-side) */}

@@ -623,7 +623,57 @@ export function buildWorkerStoreCheckoutPayload(store) {
     }
   }
 
-  return { enabledMethods, methodNumbers };
+  const rawCats =
+    store && store.paymentCategories && typeof store.paymentCategories === 'object'
+      ? store.paymentCategories
+      : {};
+  const paymentCategories = {
+    mobileBanking:
+      typeof rawCats.mobileBanking === 'boolean' ? rawCats.mobileBanking : true,
+    card: typeof rawCats.card === 'boolean' ? rawCats.card : false,
+    bank: typeof rawCats.bank === 'boolean' ? rawCats.bank : false,
+    banglaQr: typeof rawCats.banglaQr === 'boolean' ? rawCats.banglaQr : false,
+  };
+
+  const rawBank =
+    store && store.bankDetails && typeof store.bankDetails === 'object'
+      ? store.bankDetails
+      : {};
+  const bankDetails = {
+    bankName: typeof rawBank.bankName === 'string' ? rawBank.bankName.trim().slice(0, 120) : '',
+    accountName:
+      typeof rawBank.accountName === 'string' ? rawBank.accountName.trim().slice(0, 120) : '',
+    accountNumber:
+      typeof rawBank.accountNumber === 'string' ? rawBank.accountNumber.trim().slice(0, 64) : '',
+    branch: typeof rawBank.branch === 'string' ? rawBank.branch.trim().slice(0, 120) : '',
+    routingNumber:
+      typeof rawBank.routingNumber === 'string' ? rawBank.routingNumber.trim().slice(0, 40) : '',
+  };
+
+  const rawQr =
+    store && store.banglaQr && typeof store.banglaQr === 'object'
+      ? store.banglaQr
+      : {};
+  const cleanQrDataUrl =
+    typeof rawQr.qrImageDataUrl === 'string' ? rawQr.qrImageDataUrl.trim() : '';
+  const banglaQr = {
+    merchantId:
+      typeof rawQr.merchantId === 'string' ? rawQr.merchantId.trim().slice(0, 80) : '',
+    qrImageDataUrl:
+      cleanQrDataUrl &&
+      cleanQrDataUrl.length <= 65000 &&
+      /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(cleanQrDataUrl)
+        ? cleanQrDataUrl
+        : '',
+  };
+
+  return {
+    enabledMethods,
+    methodNumbers,
+    paymentCategories,
+    bankDetails,
+    banglaQr,
+  };
 }
 
 /**
@@ -807,12 +857,18 @@ export async function verifyFirebaseIdToken(idToken, projectId, fetchImpl = fetc
     return { ok: false, error: 'টোকেন যাচাই করা যায়নি।' };
   }
 
+  const signInProvider =
+    payload?.firebase && typeof payload.firebase.sign_in_provider === 'string'
+      ? String(payload.firebase.sign_in_provider).trim()
+      : '';
+
   return {
     ok: true,
     claims: {
       uid: String(payload.sub).trim(),
       email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '',
       emailVerified: payload.email_verified === true,
+      signInProvider,
     },
   };
 }
@@ -850,7 +906,9 @@ export function verifyWorkerStoreOwner({
   const uid = String(authClaims.uid).trim();
   const emailLower =
     typeof authClaims.email === 'string' ? authClaims.email.trim().toLowerCase() : '';
-  const emailVerified = authClaims.emailVerified === true;
+  const signInProvider =
+    typeof authClaims.signInProvider === 'string' ? authClaims.signInProvider.trim() : '';
+  const emailVerified = authClaims.emailVerified === true || signInProvider === 'google.com';
 
   const isSuperAdmin = Boolean(
     (emailVerified && emailLower && WORKER_SUPER_ADMIN_EMAILS.includes(emailLower)) ||
@@ -872,6 +930,9 @@ export function verifyWorkerStoreOwner({
 
   const storeAccountId = typeof store.accountId === 'string' ? store.accountId.trim() : '';
   const storeOwnerUid = typeof store.ownerUid === 'string' ? store.ownerUid.trim() : '';
+  const storeLegacyOwnerId = typeof store.ownerId === 'string' ? store.ownerId.trim() : '';
+  const storeLegacyMerchantId =
+    typeof store.merchantId === 'string' ? store.merchantId.trim() : '';
   const storeOwnerEmail =
     typeof store.ownerEmail === 'string' ? store.ownerEmail.trim().toLowerCase() : '';
   const ownerAccountEmail =
@@ -882,6 +943,8 @@ export function verifyWorkerStoreOwner({
   const isPrimaryOwner =
     (Boolean(storeAccountId) && storeAccountId === uid) ||
     (Boolean(storeOwnerUid) && storeOwnerUid === uid) ||
+    (Boolean(storeLegacyOwnerId) && storeLegacyOwnerId === uid) ||
+    (Boolean(storeLegacyMerchantId) && storeLegacyMerchantId === uid) ||
     (emailVerified && Boolean(emailLower) && Boolean(storeOwnerEmail) && storeOwnerEmail === emailLower) ||
     (emailVerified && Boolean(emailLower) && Boolean(ownerAccountEmail) && ownerAccountEmail === emailLower);
 
@@ -1110,6 +1173,83 @@ export function validateWorkerStoreSettingsPayload(body) {
     if (!pm.ok) return pm;
     Object.assign(patch, pm.patch);
   }
+  if (body.paymentCategories !== undefined) {
+    if (
+      !body.paymentCategories ||
+      typeof body.paymentCategories !== 'object' ||
+      Array.isArray(body.paymentCategories)
+    ) {
+      return { ok: false, httpStatus: 400, error: 'পেমেন্ট ক্যাটাগরি তথ্য সঠিক নয়।' };
+    }
+    const rawCats = body.paymentCategories;
+    patch.paymentCategories = {
+      mobileBanking:
+        typeof rawCats.mobileBanking === 'boolean' ? rawCats.mobileBanking : true,
+      card: typeof rawCats.card === 'boolean' ? rawCats.card : false,
+      bank: typeof rawCats.bank === 'boolean' ? rawCats.bank : false,
+      banglaQr: typeof rawCats.banglaQr === 'boolean' ? rawCats.banglaQr : false,
+    };
+  }
+  if (body.bankDetails !== undefined) {
+    if (
+      !body.bankDetails ||
+      typeof body.bankDetails !== 'object' ||
+      Array.isArray(body.bankDetails)
+    ) {
+      return { ok: false, httpStatus: 400, error: 'ব্যাংকের তথ্য সঠিক নয়।' };
+    }
+    const rawBank = body.bankDetails;
+    const normalizedBank = {
+      bankName: typeof rawBank.bankName === 'string' ? rawBank.bankName.trim().slice(0, 120) : '',
+      accountName:
+        typeof rawBank.accountName === 'string' ? rawBank.accountName.trim().slice(0, 120) : '',
+      accountNumber:
+        typeof rawBank.accountNumber === 'string' ? rawBank.accountNumber.trim().slice(0, 64) : '',
+      branch: typeof rawBank.branch === 'string' ? rawBank.branch.trim().slice(0, 120) : '',
+      routingNumber:
+        typeof rawBank.routingNumber === 'string' ? rawBank.routingNumber.trim().slice(0, 40) : '',
+    };
+    const anyBankFilled = Boolean(
+      normalizedBank.bankName ||
+        normalizedBank.accountName ||
+        normalizedBank.accountNumber ||
+        normalizedBank.branch ||
+        normalizedBank.routingNumber
+    );
+    if (
+      anyBankFilled &&
+      (!normalizedBank.bankName || !normalizedBank.accountName || !normalizedBank.accountNumber)
+    ) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: 'ব্যাংক ট্রান্সফার সেট করতে ব্যাংকের নাম, অ্যাকাউন্টের নাম এবং অ্যাকাউন্ট নম্বর দিন।',
+      };
+    }
+    patch.bankDetails = normalizedBank;
+  }
+  if (body.banglaQr !== undefined) {
+    if (!body.banglaQr || typeof body.banglaQr !== 'object' || Array.isArray(body.banglaQr)) {
+      return { ok: false, httpStatus: 400, error: 'বাংলা QR তথ্য সঠিক নয়।' };
+    }
+    const rawQr = body.banglaQr;
+    const merchantId =
+      typeof rawQr.merchantId === 'string' ? rawQr.merchantId.trim().slice(0, 80) : '';
+    const qrImageDataUrl =
+      typeof rawQr.qrImageDataUrl === 'string' ? rawQr.qrImageDataUrl.trim() : '';
+    if (
+      qrImageDataUrl &&
+      (qrImageDataUrl.length > 65000 ||
+        !/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(qrImageDataUrl))
+    ) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: 'আপলোড করা বাংলা QR ফাইলটি সঠিক নয় বা আকার অনেক বড়।',
+      };
+    }
+    patch.banglaQr = { merchantId, qrImageDataUrl };
+  }
   if (typeof body.webhookSecretHash === 'string' && body.webhookSecretHash) {
     if (!/^[a-f0-9]{64}$/.test(body.webhookSecretHash)) {
       return { ok: false, httpStatus: 400, error: 'Webhook সিক্রেট ফরম্যাট সঠিক নয়।' };
@@ -1188,6 +1328,84 @@ export function validateWorkerStoreKeyRotationPayload(body) {
     patch: {
       storeKeyHash: hash,
       storeKeyLegacy: false,
+    },
+  };
+}
+
+/**
+ * Validates and builds strictly owner-owned new store document for POST /store/create.
+ */
+export function validateWorkerStoreCreatePayload(body, authClaims) {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, httpStatus: 400, error: 'অবৈধ অনুরোধ।' };
+  }
+  if (!authClaims || !authClaims.uid) {
+    return { ok: false, httpStatus: 401, error: 'অনুগ্রহ করে পুনরায় সাইন ইন করুন।' };
+  }
+  const storeId = typeof body.id === 'string' ? body.id.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(storeId)) {
+    return { ok: false, httpStatus: 400, error: 'স্টোর আইডি সঠিক নয়।' };
+  }
+  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+  if (!name) {
+    return { ok: false, httpStatus: 400, error: 'স্টোরের নাম লিখুন।' };
+  }
+  const storeKeyHash = typeof body.storeKeyHash === 'string' ? body.storeKeyHash.trim() : '';
+  if (!/^[a-f0-9]{64}$/.test(storeKeyHash)) {
+    return { ok: false, httpStatus: 400, error: 'স্টোর কী হ্যাশ সঠিক নয়।' };
+  }
+  const logoDataUrl = typeof body.logoDataUrl === 'string' ? body.logoDataUrl.trim() : '';
+  if (
+    logoDataUrl &&
+    (logoDataUrl.length > 65000 ||
+      !/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(logoDataUrl))
+  ) {
+    return { ok: false, httpStatus: 400, error: 'আপলোড করা লোগো ফাইলটি সঠিক নয় বা আকার অনেক বড়।' };
+  }
+  const websiteUrl = typeof body.websiteUrl === 'string' ? body.websiteUrl.trim().slice(0, 512) : '';
+  if (websiteUrl && !/^https:\/\/.+/.test(websiteUrl)) {
+    return { ok: false, httpStatus: 400, error: 'ওয়েবসাইট URL অবশ্যই https:// দিয়ে শুরু হতে হবে।' };
+  }
+  const accentColor =
+    typeof body.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accentColor.trim())
+      ? body.accentColor.trim()
+      : '#0F766E';
+
+  const uid = String(authClaims.uid).trim();
+  const ownerEmail =
+    typeof authClaims.email === 'string' ? authClaims.email.trim().toLowerCase() : '';
+
+  return {
+    ok: true,
+    storeId,
+    docFields: {
+      accountId: uid,
+      ownerUid: uid,
+      ownerEmail,
+      name,
+      type: 'customer',
+      status: 'active',
+      suspended: false,
+      numbers: { bkash: '', nagad: '', rocket: '', upay: '' },
+      numberEnabled: { bkash: false, nagad: false, rocket: false, upay: false },
+      paymentAccounts: { bkash: [], nagad: [], rocket: [], upay: [] },
+      uniquePaisa: false,
+      sessionMinutes: 15,
+      storeKeyHash,
+      storeKeyLegacy: false,
+      webhookUrl: '',
+      webhookSecretSet: false,
+      lastWebhook: null,
+      connectedWebsiteName: '',
+      lastWebhookSuccessAt: null,
+      webhookFailureCount: 0,
+      logoUrl: '',
+      logoDataUrl,
+      websiteUrl,
+      accentColor,
+      memberRoles: {},
+      memberEmails: {},
+      memberUids: [],
     },
   };
 }
@@ -1480,6 +1698,55 @@ async function firestoreServicePatchStoreDoc(
   return true;
 }
 
+async function firestoreServiceCreateStoreDoc(
+  env,
+  accessToken,
+  storeId,
+  docFields,
+  fetchImpl = fetch
+) {
+  const projectId = String(env?.FIREBASE_PROJECT_ID || 'pay-verify-bd').trim();
+  const databaseId = String(env?.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DATABASE_ID).trim();
+  const docName = `projects/${projectId}/databases/${databaseId}/documents/payStores/${storeId}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+
+  const fields = {};
+  for (const [k, v] of Object.entries(docFields)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreValue(v);
+    }
+  }
+
+  const updateTransforms = ['createdAt', 'updatedAt', 'storeKeyCreatedAt'].map((fieldPath) => ({
+    fieldPath,
+    setToServerValue: 'REQUEST_TIME',
+  }));
+
+  const res = await fetchImpl(commitUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields,
+          },
+          updateTransforms,
+          currentDocument: { exists: false },
+        },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Firestore create commit failed (HTTP ${res.status})`);
+  }
+  return true;
+}
+
 function resolveWorkerCorsOrigin(request, env) {
   const configured = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN.trim() : '';
   const reqOrigin = request.headers.get('Origin') || '';
@@ -1681,15 +1948,78 @@ export default {
       );
     }
 
+    // Authenticated Merchant Store Creation Endpoint (Service Account backed):
+    // - POST /store/create
+    if (request.method === 'POST' && url.pathname === '/store/create') {
+      const authHeader = request.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return json({ ok: false, code: 'unauthenticated', error: 'অনুগ্রহ করে পুনরায় সাইন ইন করুন।' }, 401);
+      }
+
+      const idToken = authHeader.slice(7).trim();
+      const tokenResult = await verifyFirebaseIdToken(
+        idToken,
+        env?.FIREBASE_PROJECT_ID || 'pay-verify-bd'
+      );
+      if (!tokenResult.ok) {
+        return json({ ok: false, code: 'invalid_token', error: tokenResult.error }, 401);
+      }
+
+      const body = await request.json().catch(() => ({}));
+      const validated = validateWorkerStoreCreatePayload(body, tokenResult.claims);
+      if (!validated.ok) {
+        return json(
+          { ok: false, code: 'validation_error', error: validated.error },
+          validated.httpStatus || 400
+        );
+      }
+
+      const accessToken = await getGoogleServiceAccountAccessToken(env).catch(() => null);
+      if (!accessToken) {
+        return json(
+          {
+            ok: false,
+            code: 'service_account_unconfigured',
+            error: 'Worker সার্ভিস অ্যাকাউন্ট এখনো কনফিগার করা হয়নি।',
+          },
+          501
+        );
+      }
+
+      try {
+        await firestoreServiceCreateStoreDoc(
+          env,
+          accessToken,
+          validated.storeId,
+          validated.docFields
+        );
+        return json({
+          ok: true,
+          storeId: validated.storeId,
+          updatedAtMs: Date.now(),
+        });
+      } catch {
+        return json(
+          {
+            ok: false,
+            code: 'create_failed',
+            error: 'নতুন স্টোর তৈরি করা যায়নি, আবার চেষ্টা করুন।',
+          },
+          500
+        );
+      }
+    }
+
     // Authenticated Merchant Store Save Endpoints (Service Account backed):
     // - POST /store/:storeId/payment-methods
     // - POST /store/:storeId/settings
     // - POST /store/:storeId/webhook
     // - POST /store/:storeId/rotate-key
-    // Verifies Firebase ID token cryptographically, checks real store ownership (uid, verified email,
+    // - POST /store/:storeId/live-confirm
+    // Verifies Firebase ID token cryptographically, checks real store ownership (uid, verified/Google email,
     // or Super Admin) on the server, rejects protected fields, and saves via Firestore Service Account.
     const merchantSaveMatch = url.pathname.match(
-      /^\/store\/([a-zA-Z0-9_-]{1,128})\/(payment-methods|settings|webhook|rotate-key)$/
+      /^\/store\/([a-zA-Z0-9_-]{1,128})\/(payment-methods|settings|webhook|rotate-key|live-confirm)$/
     );
     if (request.method === 'POST' && merchantSaveMatch) {
       const storeId = merchantSaveMatch[1];
@@ -1716,7 +2046,11 @@ export default {
             ? validateWorkerStoreSettingsPayload(body)
             : action === 'webhook'
               ? validateWorkerStoreWebhookPayload(body)
-              : validateWorkerStoreKeyRotationPayload(body);
+              : action === 'live-confirm'
+                ? hasProtectedField(body)
+                  ? { ok: false, httpStatus: 400, error: 'সুরক্ষিত স্টোর ফিল্ড এই অনুরোধে পরিবর্তন করা যাবে না।' }
+                  : { ok: true, patch: { liveConfirmedManually: true } }
+                : validateWorkerStoreKeyRotationPayload(body);
 
       if (!validated.ok) {
         return json(
@@ -1745,13 +2079,18 @@ export default {
           'payAccounts',
           tokenResult.claims.uid
         );
-        const ownerAccountDoc =
+        const storeLookupOwnerId =
           storeDoc &&
-          typeof storeDoc.accountId === 'string' &&
-          storeDoc.accountId &&
-          storeDoc.accountId !== tokenResult.claims.uid &&
-          storeDoc.accountId !== 'platform'
-            ? await firestoreServiceGetDoc(env, accessToken, 'payAccounts', storeDoc.accountId)
+          ((typeof storeDoc.accountId === 'string' && storeDoc.accountId.trim()) ||
+            (typeof storeDoc.ownerUid === 'string' && storeDoc.ownerUid.trim()) ||
+            (typeof storeDoc.ownerId === 'string' && storeDoc.ownerId.trim()) ||
+            (typeof storeDoc.merchantId === 'string' && storeDoc.merchantId.trim()) ||
+            '');
+        const ownerAccountDoc =
+          storeLookupOwnerId &&
+          storeLookupOwnerId !== tokenResult.claims.uid &&
+          storeLookupOwnerId !== 'platform'
+            ? await firestoreServiceGetDoc(env, accessToken, 'payAccounts', storeLookupOwnerId)
             : null;
 
         const ownership = verifyWorkerStoreOwner({

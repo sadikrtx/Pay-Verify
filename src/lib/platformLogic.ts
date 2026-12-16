@@ -185,7 +185,10 @@ export interface StorePermissions {
  * - super admin: platform-level control (convert/reassign/members/view), but NEVER edits another account's sessions/SMS
  */
 export function getStorePermissions(
-  store: Pick<PayStoreDoc, 'accountId' | 'ownerUid' | 'ownerEmail' | 'memberRoles'> | null,
+  store: Pick<
+    PayStoreDoc,
+    'accountId' | 'ownerUid' | 'legacyOwnerId' | 'legacyMerchantId' | 'ownerEmail' | 'memberRoles'
+  > | null,
   account: Pick<PayAccountDoc, 'id' | 'isSuperAdmin'> & { email?: string | null } | null
 ): StorePermissions {
   const denyAll: StorePermissions = {
@@ -209,10 +212,16 @@ export function getStorePermissions(
     typeof account.email === 'string' ? account.email.trim().toLowerCase() : '';
   const storeOwnerEmailLower =
     typeof store.ownerEmail === 'string' ? store.ownerEmail.trim().toLowerCase() : '';
+  const legacyOwnerId =
+    typeof store.legacyOwnerId === 'string' ? store.legacyOwnerId.trim() : '';
+  const legacyMerchantId =
+    typeof store.legacyMerchantId === 'string' ? store.legacyMerchantId.trim() : '';
 
   const isPrimaryOwner =
     store.accountId === account.id ||
     (Boolean(store.ownerUid) && store.ownerUid === account.id) ||
+    (Boolean(legacyOwnerId) && legacyOwnerId === account.id) ||
+    (Boolean(legacyMerchantId) && legacyMerchantId === account.id) ||
     (Boolean(accountEmailLower) &&
       Boolean(storeOwnerEmailLower) &&
       storeOwnerEmailLower === accountEmailLower);

@@ -2,6 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  buildWorkerStoreCheckoutPayload,
+  validateWorkerStoreSettingsPayload,
+} from '../../worker/payment-worker.js';
+import {
   buildActionHeadlineBn,
   buildActionStepsBn,
   buildCompactThreeStepsBn,
@@ -66,7 +70,6 @@ import {
 } from './checkoutFlow.ts';
 import { buildPaymentSlipData } from './paymentSlip.ts';
 import { mapPlatformConfig, mapSession, mapStore } from './storeMappers.ts';
-import { buildWorkerStoreCheckoutPayload } from '../../worker/payment-worker.js';
 import type { PayStoreDoc, WorkerSessionStatusResponse } from '../types/payment.ts';
 
 describe('checkoutFlow pure logic', () => {
@@ -890,7 +893,7 @@ describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, 
     assert.equal(PRE_CLAIM_POLL_INTERVAL_MS, 5_000);
   });
 
-  it('validates and normalizes store bank details and Bangla QR cleanly', () => {
+  it('validates and normalizes store bank details (with routingNumber) and Bangla QR cleanly', () => {
     assert.equal(validateStoreBankDetails({}).valid, true);
     assert.equal(validateStoreBankDetails({ bankName: 'DBBL' }).valid, false);
     const validBank = validateStoreBankDetails({
@@ -898,6 +901,7 @@ describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, 
       accountName: ' KenaX BD ',
       accountNumber: ' 1011100012345 ',
       branch: ' Gulshan ',
+      routingNumber: ' 090261726 ',
     });
     assert.equal(validBank.valid, true);
     assert.deepEqual(validBank.normalized, {
@@ -905,6 +909,7 @@ describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, 
       accountName: 'KenaX BD',
       accountNumber: '1011100012345',
       branch: 'Gulshan',
+      routingNumber: '090261726',
     });
 
     const validQr = validateStoreBanglaQr({
@@ -935,12 +940,14 @@ describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, 
       banglaQr: true,
     });
     assert.equal(mapped.bankDetails?.accountNumber, '1011100012345');
+    assert.equal(mapped.bankDetails?.routingNumber, '090261726');
     assert.equal(mapped.banglaQr?.merchantId, 'BQR-5521');
     assert.deepEqual(normalizeStoreBankDetails(null), {
       bankName: '',
       accountName: '',
       accountNumber: '',
       branch: '',
+      routingNumber: '',
     });
   });
 });
@@ -1347,9 +1354,43 @@ describe('Prompt 18: Payment Success Experience, Slip Generation & Human display
     assert.equal(legacySlip.fileName, 'payment-slip-OLD-ORD-55.png');
     assert.equal(legacySlip.maskedSender, '');
   });
+
+  it('Worker buildWorkerStoreCheckoutPayload & validateWorkerStoreSettingsPayload preserve paymentCategories, bankDetails (with routingNumber), and banglaQr', () => {
+    const validated = validateWorkerStoreSettingsPayload({
+      paymentCategories: { mobileBanking: true, card: false, bank: true, banglaQr: true },
+      bankDetails: {
+        bankName: ' BRAC Bank ',
+        accountName: ' PayVerify Platform ',
+        accountNumber: ' 200100200300 ',
+        branch: ' Gulshan ',
+        routingNumber: ' 060261729 ',
+      },
+      banglaQr: {
+        merchantId: ' BQR-ADMIN-1 ',
+        qrImageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok || !validated.patch || !('bankDetails' in validated.patch)) {
+      assert.fail('Expected validated store settings patch with bankDetails');
+    }
+    assert.equal(validated.patch.bankDetails?.routingNumber, '060261729');
+
+    const payload = buildWorkerStoreCheckoutPayload({
+      numberEnabled: { bkash: true, nagad: false, rocket: false, upay: false },
+      paymentAccounts: {
+        bkash: [{ number: '01887713212', type: 'personal', active: true }],
+      },
+      ...validated.patch,
+    });
+    assert.deepEqual(payload.enabledMethods, ['bkash']);
+    assert.deepEqual(payload.paymentCategories, {
+      mobileBanking: true,
+      card: false,
+      bank: true,
+      banglaQr: true,
+    });
+    assert.equal(payload.bankDetails.routingNumber, '060261729');
+    assert.equal(payload.banglaQr.merchantId, 'BQR-ADMIN-1');
+  });
 });
-
-
-
-
-
