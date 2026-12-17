@@ -2,7 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  buildWorkerSessionStatusResponse,
   buildWorkerStoreCheckoutPayload,
+  default as paymentWorker,
+  evaluateWorkerSessionCancel,
+  sanitizeWorkerRedirectUrl,
   validateWorkerStoreSettingsPayload,
 } from '../../worker/payment-worker.js';
 import {
@@ -15,7 +19,9 @@ import {
   buildMerchantReturnUrl,
   buildPaymentSlipFileName,
   buildTrxIdHintBn,
+  buildWalletPaymentQrPayload,
   BUTTON_WAITING_LABEL_BN,
+  CANCELLED_REDIRECT_DELAY_SECONDS,
   CLAIM_ACTIVE_POLL_INTERVAL_MS,
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
   CLAIM_WAIT_TIMEOUT_MS,
@@ -70,6 +76,7 @@ import {
   validateStoreWebsiteUrl,
   validateTrxId,
 } from './checkoutFlow.ts';
+import { cancelSessionPublic, createWorkerSession, fetchSessionStatus } from './workerClient.ts';
 import { buildPaymentSlipData } from './paymentSlip.ts';
 import { mapPlatformConfig, mapSession, mapStore } from './storeMappers.ts';
 import type { PayStoreDoc, WorkerSessionStatusResponse } from '../types/payment.ts';
@@ -1437,3 +1444,366 @@ describe('Prompt 18: Payment Success Experience, Slip Generation & Human display
     assert.equal(payload.banglaQr.merchantId, 'BQR-ADMIN-1');
   });
 });
+
+describe('Cancel status, successUrl/failUrl persistence, and method QR acceptance', () => {
+  it('Worker POST /session/create persists successUrl & failUrl, POST /session/:id/cancel sets cancelled idempotently, and GET /session/:id/status returns both', async () => {
+    const rawKey = 'pv_live_xadikaikey_999';
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawKey));
+    const storeKeyHash = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const storeDocFields = {
+      name: { stringValue: 'XADIK AI' },
+      nameEn: { stringValue: 'XADIK AI' },
+      accountId: { stringValue: 'acc_xadik' },
+      ownerUid: { stringValue: 'acc_xadik' },
+      status: { stringValue: 'active' },
+      suspended: { booleanValue: false },
+      storeKeyHash: { stringValue: storeKeyHash },
+      sessionMinutes: { integerValue: '15' },
+      nextOrderSeq: { integerValue: '1042' },
+      numberEnabled: {
+        mapValue: {
+          fields: {
+            bkash: { booleanValue: true },
+            nagad: { booleanValue: true },
+            rocket: { booleanValue: false },
+            upay: { booleanValue: false },
+          },
+        },
+      },
+      paymentAccounts: {
+        mapValue: {
+          fields: {
+            bkash: {
+              arrayValue: {
+                values: [
+                  {
+                    mapValue: {
+                      fields: {
+                        number: { stringValue: '01711223344' },
+                        type: { stringValue: 'personal' },
+                        actionType: { stringValue: 'send_money' },
+                        active: { booleanValue: true },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            nagad: {
+              arrayValue: {
+                values: [
+                  {
+                    mapValue: {
+                      fields: {
+                        number: { stringValue: '01811223344' },
+                        type: { stringValue: 'agent' },
+                        actionType: { stringValue: 'cash_out' },
+                        active: { booleanValue: true },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const sessionStore = new Map<string, { name: string; fields: Record<string, unknown> }>();
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const targetUrl = String(input);
+      if (targetUrl.endsWith('/documents:runQuery')) {
+        return new Response(
+          JSON.stringify([
+            {
+              document: {
+                name: 'projects/pay-verify-bd/databases/db/documents/payStores/store_xadik',
+                fields: storeDocFields,
+              },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (targetUrl.endsWith('/documents:commit')) {
+        const parsed = JSON.parse(String(init?.body || '{}'));
+        const writes = Array.isArray(parsed.writes) ? parsed.writes : [];
+        for (const write of writes) {
+          const docName = String(write?.update?.name || '');
+          const parts = docName.split('/');
+          const docId = parts.pop() || '';
+          const collection = parts.pop() || '';
+          const incomingFields = write?.update?.fields || {};
+          if (collection === 'paySessions') {
+            const existing = sessionStore.get(docId);
+            const mergedFields = {
+              ...(existing?.fields || {}),
+              ...incomingFields,
+            };
+            sessionStore.set(docId, { name: docName, fields: mergedFields });
+          } else if (collection === 'payStores' && incomingFields.nextOrderSeq) {
+            storeDocFields.nextOrderSeq = incomingFields.nextOrderSeq;
+          }
+        }
+        return new Response(JSON.stringify({ writeResults: [{}] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (targetUrl.includes('/documents/payStores/store_xadik')) {
+        return new Response(
+          JSON.stringify({
+            name: 'projects/pay-verify-bd/databases/db/documents/payStores/store_xadik',
+            fields: storeDocFields,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const sessionGetMatch = targetUrl.match(/\/documents\/paySessions\/([^/?]+)/);
+      if (sessionGetMatch) {
+        const doc = sessionStore.get(decodeURIComponent(sessionGetMatch[1]));
+        if (!doc) {
+          return new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 });
+        }
+        return new Response(JSON.stringify(doc), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not mocked', { status: 500 });
+    };
+
+    const workerEnv = {
+      __serviceAccountToken: 'test-service-token',
+      __fetchImpl: mockFetch,
+    };
+
+    // 1. Reject unsafe javascript: URLs cleanly with HTTP 400
+    const badCreateRes = await paymentWorker.fetch(
+      new Request('https://worker.example/session/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-store-key': rawKey,
+        },
+        body: JSON.stringify({
+          orderId: 'ORD-XSS',
+          amountPaisa: 50000,
+          successUrl: 'javascript:alert(1)',
+        }),
+      }),
+      workerEnv
+    );
+    assert.equal(badCreateRes.status, 400);
+
+    // 2. Create session with valid successUrl and failUrl
+    const createRes = await paymentWorker.fetch(
+      new Request('https://worker.example/session/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-store-key': rawKey,
+        },
+        body: JSON.stringify({
+          orderId: 'XDK-7001',
+          amountPaisa: 50000,
+          successUrl: 'https://xadik.example/checkout/success?plan=pro',
+          failUrl: 'https://xadik.example/checkout/cancel?plan=pro',
+        }),
+      }),
+      workerEnv
+    );
+    assert.equal(createRes.status, 200);
+    const created = (await createRes.json()) as Record<string, unknown>;
+    const sessionId = String(created.sessionId || '');
+    assert.ok(sessionId.startsWith('ps_'));
+    assert.equal(created.displayOrderId, 'XA-1042');
+    assert.equal(created.successUrl, 'https://xadik.example/checkout/success?plan=pro');
+    assert.equal(created.failUrl, 'https://xadik.example/checkout/cancel?plan=pro');
+
+    // 3. GET /session/:id/status returns waiting + persisted successUrl & failUrl with no-store
+    const statusBeforeCancelRes = await paymentWorker.fetch(
+      new Request(`https://worker.example/session/${sessionId}/status`),
+      workerEnv
+    );
+    assert.equal(statusBeforeCancelRes.status, 200);
+    assert.equal(statusBeforeCancelRes.headers.get('Cache-Control'), 'no-store, max-age=0');
+    const statusBefore = (await statusBeforeCancelRes.json()) as Record<string, unknown>;
+    assert.equal(statusBefore.status, 'waiting');
+    assert.equal(statusBefore.successUrl, 'https://xadik.example/checkout/success?plan=pro');
+    assert.equal(statusBefore.failUrl, 'https://xadik.example/checkout/cancel?plan=pro');
+
+    // 4. POST /session/:id/cancel transitions waiting -> cancelled and persists it
+    const cancelRes = await paymentWorker.fetch(
+      new Request(`https://worker.example/session/${sessionId}/cancel`, { method: 'POST' }),
+      workerEnv
+    );
+    assert.equal(cancelRes.status, 200);
+    const cancelBody = (await cancelRes.json()) as Record<string, unknown>;
+    assert.equal(cancelBody.ok, true);
+    assert.equal(cancelBody.status, 'cancelled');
+    assert.equal(cancelBody.changed, true);
+    assert.equal(cancelBody.failUrl, 'https://xadik.example/checkout/cancel?plan=pro');
+
+    // 5. Repeat POST /session/:id/cancel is idempotent (200, changed: false)
+    const repeatCancelRes = await paymentWorker.fetch(
+      new Request(`https://worker.example/session/${sessionId}/cancel`, { method: 'POST' }),
+      workerEnv
+    );
+    assert.equal(repeatCancelRes.status, 200);
+    const repeatBody = (await repeatCancelRes.json()) as Record<string, unknown>;
+    assert.equal(repeatBody.ok, true);
+    assert.equal(repeatBody.status, 'cancelled');
+    assert.equal(repeatBody.changed, false);
+
+    // 6. GET /session/:id/status now returns cancelled + still includes successUrl & failUrl
+    const statusAfterCancelRes = await paymentWorker.fetch(
+      new Request(`https://worker.example/session/${sessionId}/status`),
+      workerEnv
+    );
+    assert.equal(statusAfterCancelRes.status, 200);
+    const statusAfter = (await statusAfterCancelRes.json()) as Record<string, unknown>;
+    assert.equal(statusAfter.status, 'cancelled');
+    assert.equal(statusAfter.successUrl, 'https://xadik.example/checkout/success?plan=pro');
+    assert.equal(statusAfter.failUrl, 'https://xadik.example/checkout/cancel?plan=pro');
+  });
+
+  it('Worker evaluateWorkerSessionCancel & sanitizeWorkerRedirectUrl enforce state machine and URL hygiene', () => {
+    assert.equal(sanitizeWorkerRedirectUrl('https://shop.example/done'), 'https://shop.example/done');
+    assert.equal(sanitizeWorkerRedirectUrl('javascript:alert(1)'), null);
+    assert.equal(sanitizeWorkerRedirectUrl('https://user:pass@shop.example/done'), null);
+
+    const paidCheck = evaluateWorkerSessionCancel({ status: 'paid', failUrl: 'https://shop.example/fail' });
+    assert.equal(paidCheck.ok, false);
+    assert.equal(paidCheck.httpStatus, 409);
+
+    const expiredStatus = buildWorkerSessionStatusResponse({
+      sessionId: 'ps_cancelled_past',
+      session: {
+        status: 'cancelled',
+        expiresAt: 1_000,
+        successUrl: 'https://shop.example/ok',
+        failUrl: 'https://shop.example/cancel',
+      },
+      store: { name: 'Demo Store' },
+      nowMs: 9_999_999,
+    });
+    assert.equal(expiredStatus.status, 'cancelled', 'Cancelled status must not flip to expired');
+    assert.equal(expiredStatus.successUrl, 'https://shop.example/ok');
+    assert.equal(expiredStatus.failUrl, 'https://shop.example/cancel');
+  });
+
+  it('workerClient cancelSessionPublic, createWorkerSession & fetchSessionStatus preserve cancelled status and return URLs', async () => {
+    const cancelMockFetch: typeof fetch = async (input, init) => {
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.keepalive, true);
+      assert.ok(String(input).endsWith('/session/ps_cancel_1/cancel'));
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'cancelled',
+          failUrl: 'https://xadik.example/cancelled',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const cancelRes = await cancelSessionPublic(
+      'https://pay-verify.example',
+      'ps_cancel_1',
+      cancelMockFetch
+    );
+    assert.equal(cancelRes.supported, true);
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.status, 'cancelled');
+    assert.equal(cancelRes.failUrl, 'https://xadik.example/cancelled');
+
+    const createMockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          sessionId: 'ps_create_1',
+          displayOrderId: 'XA-1001',
+          payablePaisa: 25000,
+          number: '01711223344',
+          expiresAt: Date.now() + 900_000,
+          successUrl: 'https://xadik.example/ok',
+          failUrl: 'https://xadik.example/fail',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+
+    const created = await createWorkerSession(
+      'https://pay-verify.example',
+      'pv_live_key',
+      {
+        orderId: 'ORD-1',
+        amountPaisa: 25000,
+        successUrl: 'https://xadik.example/ok',
+        failUrl: 'https://xadik.example/fail',
+      },
+      createMockFetch
+    );
+    assert.equal(created.successUrl, 'https://xadik.example/ok');
+    assert.equal(created.failUrl, 'https://xadik.example/fail');
+
+    const statusMockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          sessionId: 'ps_create_1',
+          status: 'cancelled',
+          payablePaisa: 25000,
+          expiresAt: Date.now() + 900_000,
+          storeName: 'XADIK AI',
+          returnUrl: 'https://xadik.example/ok-legacy',
+          failUrl: 'https://xadik.example/fail',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const fetched = await fetchSessionStatus(
+      'https://pay-verify.example',
+      'ps_create_1',
+      statusMockFetch
+    );
+    assert.equal(fetched.status, 'cancelled');
+    assert.equal(fetched.successUrl, 'https://xadik.example/ok-legacy');
+    assert.equal(fetched.failUrl, 'https://xadik.example/fail');
+  });
+
+  it('builds scannable wallet QR payload and wires QR, cancel return link, and 3s countdown into HostedPaymentPage', () => {
+    assert.equal(CANCELLED_REDIRECT_DELAY_SECONDS, 3);
+    assert.equal(
+      buildWalletPaymentQrPayload({
+        method: 'bkash',
+        number: '01711223344',
+        payablePaisa: 50000,
+      }),
+      'bKash\nNumber: 01711223344\nAmount: 500 BDT'
+    );
+    assert.equal(
+      buildWalletPaymentQrPayload({
+        method: 'nagad',
+        number: '01811223344',
+        payablePaisa: 12550,
+      }),
+      'Nagad\nNumber: 01811223344\nAmount: 125.50 BDT'
+    );
+
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(hostedSrc.includes("import QRCode from 'qrcode';"));
+    assert.ok(hostedSrc.includes('methodQrDataUrl'));
+    assert.ok(hostedSrc.includes('checkout-method-qr-image'));
+    assert.ok(hostedSrc.includes('checkout-cancelled-redirect-countdown'));
+    assert.ok(hostedSrc.includes('CANCELLED_REDIRECT_DELAY_SECONDS'));
+    assert.ok(hostedSrc.includes('<a\n            href={safeHref}'));
+    assert.ok(hostedSrc.includes('checkout-cancelled-return-btn'));
+  });
+});
+

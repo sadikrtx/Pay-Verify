@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   AlertCircle,
   ArrowLeft,
@@ -32,7 +33,9 @@ import { formatBanglaDateTime, formatCountdown, parseTimestampMs } from '../lib/
 import {
   buildCompactThreeStepsBn,
   buildFatalRetryFeedbackBn,
+  buildWalletPaymentQrPayload,
   BUTTON_WAITING_LABEL_BN,
+  CANCELLED_REDIRECT_DELAY_SECONDS,
   CHECKOUT_METHOD_BRANDS,
   CLAIM_ACTIVE_POLL_INTERVAL_MS,
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
@@ -548,6 +551,41 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     return enabledOptions.find((o) => o.method === selectedMethod) ?? null;
   }, [selectedMethod, enabledOptions]);
 
+  const [methodQrDataUrl, setMethodQrDataUrl] = useState<string>('');
+  useEffect(() => {
+    if (activeCategory !== 'mobile_banking' || !activeOption?.number || payablePaisa <= 0) {
+      setMethodQrDataUrl('');
+      return;
+    }
+    const qrPayload = buildWalletPaymentQrPayload({
+      method: activeOption.method,
+      number: activeOption.number,
+      payablePaisa,
+    });
+    if (!qrPayload) {
+      setMethodQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(qrPayload, {
+      width: 180,
+      margin: 1,
+      color: {
+        dark: '#0F172A',
+        light: '#FFFFFF',
+      },
+    })
+      .then((url) => {
+        if (!cancelled) setMethodQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setMethodQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategory, activeOption?.method, activeOption?.number, payablePaisa]);
+
   const remainingMs = expiresAtMs > 0 ? Math.max(0, expiresAtMs - nowMs) : 0;
   const isExpiredByClock =
     expiresAtMs > 0 && remainingMs <= 0 && step !== 'paid' && step !== 'cancelled';
@@ -633,6 +671,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   // Automatic redirect countdown ONLY for safe shop URLs:
   // - Paid state: 5s countdown (PAID_REDIRECT_DELAY_SECONDS)
+  // - Cancelled state: 3s countdown (CANCELLED_REDIRECT_DELAY_SECONDS)
   // - Expired after failed state: 5s countdown
   // Cancellable by any buyer interaction with the slip, copy buttons, or page.
   const autoRedirectTarget = useMemo(() => {
@@ -640,11 +679,21 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     if (effectiveStep === 'paid') {
       return paidReturnTarget.kind === 'safe' ? paidReturnTarget.href : null;
     }
+    if (effectiveStep === 'cancelled') {
+      return cancelledReturnTarget.kind === 'safe' ? cancelledReturnTarget.href : null;
+    }
     if (effectiveStep === 'expired' && failedBeforeExpiryRef.current) {
       return expiredReturnTarget.kind === 'safe' ? expiredReturnTarget.href : null;
     }
     return null;
-  }, [isPreview, autoRedirectCancelled, effectiveStep, paidReturnTarget, expiredReturnTarget]);
+  }, [
+    isPreview,
+    autoRedirectCancelled,
+    effectiveStep,
+    paidReturnTarget,
+    cancelledReturnTarget,
+    expiredReturnTarget,
+  ]);
 
   useEffect(() => {
     if (!autoRedirectTarget) {
@@ -652,7 +701,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       return;
     }
     if (hasAutoRedirectedRef.current) return;
-    const initialSeconds = effectiveStep === 'paid' ? PAID_REDIRECT_DELAY_SECONDS : 5;
+    const initialSeconds =
+      effectiveStep === 'paid'
+        ? PAID_REDIRECT_DELAY_SECONDS
+        : effectiveStep === 'cancelled'
+          ? CANCELLED_REDIRECT_DELAY_SECONDS
+          : 5;
     setRedirectCountdown(initialSeconds);
     const interval = window.setInterval(() => {
       setRedirectCountdown((prev) => {
@@ -790,25 +844,31 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     }
     setActionBusy('cancel_return');
     setReturnActionNotice(null);
+    setAutoRedirectCancelled(false);
+    let cancelRes: Awaited<ReturnType<typeof cancelSessionPublic>> | null = null;
     try {
       if (workerBaseUrl) {
-        await cancelSessionPublic(workerBaseUrl, sessionId);
+        cancelRes = await cancelSessionPublic(workerBaseUrl, sessionId);
       }
     } catch {
-      // Proceed cleanly to safe return or cancelled screen
+      // Proceed cleanly to cancelled screen
     }
-    const target = getReturnTarget('cancelled');
-    if (target.kind === 'safe') {
-      hasAutoRedirectedRef.current = true;
-      window.location.assign(target.href);
-      if (navRecoveryTimerRef.current) window.clearTimeout(navRecoveryTimerRef.current);
-      navRecoveryTimerRef.current = window.setTimeout(() => {
-        hasAutoRedirectedRef.current = false;
-        setActionBusy(null);
-        setStep('cancelled');
-      }, 4500);
+    if (cancelRes?.status === 'paid') {
+      await pollStatus();
+      setActionBusy(null);
       return;
     }
+    setSessionData((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: 'cancelled',
+            ...(cancelRes && cancelRes.failUrl !== undefined
+              ? { failUrl: cancelRes.failUrl }
+              : {}),
+          }
+        : prev
+    );
     setActionBusy(null);
     setStep('cancelled');
   };
@@ -985,14 +1045,19 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
         : 'w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
 
     if (opts.target.kind === 'safe') {
+      const safeHref = opts.target.href;
       return (
         <div className="space-y-2.5 w-full">
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => handleSafeReturn(opts.status)}
+          <a
+            href={safeHref}
+            aria-disabled={busyAction !== null}
+            onClick={(e) => {
+              e.preventDefault();
+              if (busyAction !== null) return;
+              handleSafeReturn(opts.status);
+            }}
             data-testid={opts.testId || 'checkout-return-shop-btn'}
-            className={baseBtnClass}
+            className={`${baseBtnClass}${busyAction !== null ? ' opacity-60 pointer-events-none' : ''}`}
           >
             {isReturning ? (
               <>
@@ -1005,7 +1070,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 {opts.showTrailingArrow && <ArrowRight className="w-4 h-4 shrink-0" />}
               </>
             )}
-          </button>
+          </a>
           {returnActionNotice && (
             <p
               role="status"
@@ -1717,6 +1782,31 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                 )}
                               </button>
                             </div>
+
+                            {/* Scannable Method QR Code (Number + Amount) */}
+                            {methodQrDataUrl && (
+                              <div
+                                className="pt-3 border-t border-[#E2ECEA] dark:border-[#1D3B37] flex flex-col sm:flex-row items-center justify-between gap-3"
+                                data-testid="checkout-method-qr-box"
+                              >
+                                <div className="text-center sm:text-left space-y-0.5">
+                                  <div className="text-xs font-bold text-[#102422] dark:text-[#EEF6F5]">
+                                    QR স্ক্যান করে তথ্য নিন
+                                  </div>
+                                  <p className="text-[11px] text-[#556B68] dark:text-[#9BB4B0]">
+                                    {activeBrand.nameBn} নম্বর ও {formattedAmount} একসাথে পেতে স্ক্যান করুন
+                                  </p>
+                                </div>
+                                <div className="p-2 rounded-xl bg-white border border-[#DCE6E4] shadow-2xs shrink-0">
+                                  <img
+                                    src={methodQrDataUrl}
+                                    alt={`${activeBrand.nameBn} পেমেন্ট QR`}
+                                    data-testid="checkout-method-qr-image"
+                                    className="w-28 h-28 object-contain"
+                                  />
+                                </div>
+                              </div>
+                            )}
                           </div>
 
                           {/* TrxID Input + Verify Primary Button */}
@@ -2652,6 +2742,27 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   আপনার কোনো টাকা কাটা হয়নি। প্রয়োজনে দোকানে ফিরে আবার চেষ্টা করতে পারেন।
                 </p>
               </div>
+              {redirectCountdown !== null && autoRedirectTarget && (
+                <div className="space-y-1.5" data-testid="checkout-cancelled-redirect-countdown">
+                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                    {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
+                  </p>
+                  <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] dark:bg-[#16312E] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
+                      style={{
+                        width: `${Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            Math.round((redirectCountdown / CANCELLED_REDIRECT_DELAY_SECONDS) * 100)
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
               <div>
                 {renderReturnExit({
                   status: 'cancelled',
@@ -2659,6 +2770,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   label: 'দোকানে ফিরুন',
                   variant: 'primary',
                   testId: 'checkout-cancelled-return-btn',
+                  showTrailingArrow: true,
                 })}
               </div>
             </section>

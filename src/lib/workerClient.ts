@@ -336,7 +336,11 @@ export async function fetchSessionStatus(
     amountPaisa: typeof data.amountPaisa === 'number' ? Math.trunc(data.amountPaisa) : undefined,
     uniquePaisa: typeof data.uniquePaisa === 'boolean' ? data.uniquePaisa : undefined,
     successUrl:
-      typeof data.successUrl === 'string' ? sanitizeRedirectUrl(data.successUrl) : null,
+      typeof data.successUrl === 'string' && data.successUrl.trim()
+        ? sanitizeRedirectUrl(data.successUrl)
+        : typeof data.returnUrl === 'string' && data.returnUrl.trim()
+          ? sanitizeRedirectUrl(data.returnUrl)
+          : null,
     failUrl: typeof data.failUrl === 'string' ? sanitizeRedirectUrl(data.failUrl) : null,
     enabledMethods: rawEnabled,
     ...(data.paymentCategories && typeof data.paymentCategories === 'object'
@@ -556,23 +560,56 @@ export async function submitSessionVerification(
   }
 }
 
+export interface CancelSessionResult {
+  supported: boolean;
+  ok: boolean;
+  status?: SessionStatus;
+  failUrl?: string | null;
+}
+
 /**
- * Best-effort cancel notification to Worker when customer taps "বাতিল করে দোকানে ফিরুন".
+ * Cancel notification to Worker when customer taps "বাতিল করে দোকানে ফিরুন".
+ * Persists `status: 'cancelled'` server-side so subsequent status checks return 'cancelled'.
  */
 export async function cancelSessionPublic(
   workerBaseUrl: string,
   sessionId: string,
   fetchImpl: typeof fetch = fetch
-): Promise<void> {
+): Promise<CancelSessionResult> {
   const base = normalizeWorkerBaseUrl(workerBaseUrl);
-  if (!base || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return;
+  if (!base || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+    return { supported: false, ok: false };
+  }
   try {
-    await fetchImpl(`${base}/session/${encodeURIComponent(sessionId)}/cancel`, {
+    const res = await fetchImpl(`${base}/session/${encodeURIComponent(sessionId)}/cancel`, {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: '{}',
+      keepalive: true,
     });
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { supported: false, ok: false };
+    }
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawStatus =
+      typeof body.status === 'string'
+        ? (body.status.trim().toLowerCase() as SessionStatus)
+        : undefined;
+    return {
+      supported: true,
+      ok: res.ok,
+      ...(rawStatus ? { status: rawStatus } : {}),
+      ...(typeof body.failUrl === 'string'
+        ? { failUrl: sanitizeRedirectUrl(body.failUrl) }
+        : body.failUrl === null
+          ? { failUrl: null }
+          : {}),
+    };
   } catch {
-    // Non-blocking best-effort cancel
+    return { supported: false, ok: false };
   }
 }
 
@@ -689,6 +726,16 @@ export async function createWorkerSession(
     payablePaisa: Math.trunc(Number(body.payablePaisa || payload.amountPaisa)),
     number: String(body.number || ''),
     expiresAt: parseTimestampMs(body.expiresAt) ?? Date.now() + 15 * 60_000,
+    ...(typeof body.successUrl === 'string'
+      ? { successUrl: sanitizeRedirectUrl(body.successUrl) }
+      : typeof bodyPayload.successUrl === 'string'
+        ? { successUrl: sanitizeRedirectUrl(bodyPayload.successUrl) }
+        : {}),
+    ...(typeof body.failUrl === 'string'
+      ? { failUrl: sanitizeRedirectUrl(body.failUrl) }
+      : typeof bodyPayload.failUrl === 'string'
+        ? { failUrl: sanitizeRedirectUrl(bodyPayload.failUrl) }
+        : {}),
   };
 }
 

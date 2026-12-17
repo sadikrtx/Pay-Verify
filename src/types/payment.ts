@@ -701,6 +701,8 @@ export interface WorkerCreateSessionResponse {
   payablePaisa: number;
   number: string;
   expiresAt: number | string;
+  successUrl?: string | null;
+  failUrl?: string | null;
 }
 
 export const WALLET_METHODS: WalletMethod[] = ['bkash', 'nagad', 'rocket', 'upay'];
