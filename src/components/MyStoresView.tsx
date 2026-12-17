@@ -20,7 +20,6 @@ import { formatBanglaDateTime, formatBdt } from '../lib/money';
 import { getStorePermissions } from '../lib/platformLogic';
 import {
   computeStoreCardMetrics,
-  getMerchantStoreRoleLabel,
 } from '../lib/merchantTruth';
 import { canCreateStoreUnderPlan, formatLimitBn } from '../lib/planEngine';
 import {
@@ -377,7 +376,6 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
             const sessionsForStore = accountSessions.filter((s) => s.storeId === store.id);
             const cardMetrics = computeStoreCardMetrics(sessionsForStore, nowMs);
             const perms = getStorePermissions(store, account);
-            const merchantRoleLabel = getMerchantStoreRoleLabel(perms.roleLabelBn);
             const isPrimaryOwner = perms.canDeleteStore;
             const menuCtrl = resolveMerchantStoreMenuControl(store, isPrimaryOwner);
             const isSelected = store.id === selectedStoreId;
@@ -422,30 +420,20 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
                             testId={`my-store-status-pill-${store.id}`}
                           />
                         </div>
-                        <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                              store.type === 'own'
-                                ? 'bg-slate-100 text-slate-800 border-slate-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}
-                          >
-                            {store.type === 'own' ? 'নিজের' : 'কাস্টমার'}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#0F766E]/10 text-[#0F766E] border border-[#0F766E]/20">
-                            {merchantRoleLabel}
-                          </span>
-                          {isSelected && (
-                            <span className="px-2 py-0.5 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold">
-                              নির্বাচিত
-                            </span>
-                          )}
-                          {isPaused && (
-                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-[#B45309] border border-amber-200">
-                              প্ল্যান লিমিটের বাইরে — পজ
-                            </span>
-                          )}
-                        </div>
+                        {(isSelected || isPaused) && (
+                          <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                            {isSelected && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold">
+                                নির্বাচিত
+                              </span>
+                            )}
+                            {isPaused && (
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-[#B45309] border border-amber-200">
+                                প্ল্যান লিমিটের বাইরে — পজ
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <div className="mt-1.5 flex items-center gap-2 flex-wrap">
                           <StoreConnectionBadge
                             status={connectionStatus}

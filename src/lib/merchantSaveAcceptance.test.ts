@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   enforceEnabledRequiresSavedNumber,
   normalizePaymentAccounts,
@@ -636,5 +638,41 @@ test('Merchant stores persist paymentCategories (card/bank/banglaQr) and bank/QR
   assert.equal(denied.ok, false);
   assert.equal(denied.status, 403);
 });
+
+test('Merchant UI removes নিজের/কাস্টমার/মূল মালিক/ধরন বদলান badges and ignores legacy store.type in permissions', () => {
+  const merchantFiles = [
+    'src/components/MyStoresView.tsx',
+    'src/components/StoreSettingsView.tsx',
+    'src/components/MerchantPortalShell.tsx',
+    'src/components/OverviewView.tsx',
+    'src/components/StoreSwitcher.tsx',
+  ];
+  for (const rel of merchantFiles) {
+    const src = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.ok(!src.includes('নিজের'), `${rel} must not contain নিজের badge`);
+    assert.ok(!src.includes("'কাস্টমার'"), `${rel} must not contain কাস্টমার type badge`);
+    assert.ok(!src.includes('মূল মালিক'), `${rel} must not contain মূল মালিক badge`);
+    assert.ok(!src.includes('ধরন বদলান'), `${rel} must not contain ধরন বদলান control`);
+    assert.ok(!src.includes('ভূমিকা:'), `${rel} must not show ভূমিকা owner badge`);
+  }
+
+  // Legacy type ('own' vs 'customer') never changes merchant ownership permissions
+  const owner = makeAccountDoc({ id: 'uid_owner', email: 'owner@example.com', isSuperAdmin: false });
+  const ownTypeStore = mapStore('st_legacy_own', {
+    accountId: 'uid_owner',
+    name: 'Legacy Own',
+    type: 'own',
+  });
+  const customerTypeStore = mapStore('st_legacy_customer', {
+    accountId: 'uid_owner',
+    name: 'Legacy Customer',
+    type: 'customer',
+  });
+  assert.equal(getStorePermissions(ownTypeStore, owner).canEditSettings, true);
+  assert.equal(getStorePermissions(ownTypeStore, owner).canDeleteStore, true);
+  assert.equal(getStorePermissions(customerTypeStore, owner).canEditSettings, true);
+  assert.equal(getStorePermissions(customerTypeStore, owner).canDeleteStore, true);
+});
+
 
 

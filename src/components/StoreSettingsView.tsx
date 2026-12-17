@@ -31,7 +31,6 @@ import {
   validateStoreWebsiteUrl,
   type NormalizedStoreSocialLinks,
 } from '../lib/checkoutFlow';
-import { getMerchantStoreRoleLabel } from '../lib/merchantTruth';
 import {
   readStoreSettingsTabFromSearch,
   STORE_SETTINGS_TABS,
@@ -222,7 +221,6 @@ export const StoreSettingsView: React.FC = () => {
   const isSuspendedByAdmin = isStoreSuspended(selectedStore);
   const isSettingsLocked = selectedStoreIsPaused || isSuspendedByAdmin;
   const canEdit = selectedStorePermissions.canEditSettings && !isSettingsLocked;
-  const merchantRoleLabel = getMerchantStoreRoleLabel(selectedStorePermissions.roleLabelBn);
 
   const savedSocial = normalizeStoreSocialLinks(selectedStore.socialLinks);
   const savedWebsiteCheck = validateStoreWebsiteUrl(selectedStore.websiteUrl);
@@ -456,16 +454,13 @@ export const StoreSettingsView: React.FC = () => {
           </h1>
           <StoreStatusPill status={storeStatus} testId="store-settings-status-pill" />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {selectedStoreIsPaused && (
+        {selectedStoreIsPaused && (
+          <div className="flex flex-wrap items-center gap-2">
             <span className="px-3 py-1 rounded-lg bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900">
               প্ল্যান লিমিটের বাইরে — পজ
             </span>
-          )}
-          <span className="px-3 py-1 rounded-lg bg-white border border-slate-200 text-xs sm:text-sm font-semibold text-slate-700">
-            ভূমিকা: {merchantRoleLabel}
-          </span>
-        </div>
+          </div>
+        )}
       </div>
 
       {isSuspendedByAdmin && (
@@ -488,7 +483,7 @@ export const StoreSettingsView: React.FC = () => {
 
       {!isSettingsLocked && !selectedStorePermissions.canEditSettings && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm leading-relaxed text-amber-950">
-          এই স্টোরে আপনার ভূমিকা ({merchantRoleLabel}) হওয়ায় সেটিংস পরিবর্তন করা যাবে না।
+          এই স্টোরের সেটিংস পরিবর্তন করার অনুমতি আপনার নেই।
         </div>
       )}
 
