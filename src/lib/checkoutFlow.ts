@@ -1692,6 +1692,13 @@ export function validateStoreBankDetails(raw: Partial<StoreBankDetails> | null |
   return { valid: true, normalized, errorBn: null };
 }
 
+export function hasConfiguredBankDetails(
+  bankDetails: Partial<StoreBankDetails> | null | undefined
+): boolean {
+  const norm = normalizeStoreBankDetails(bankDetails);
+  return Boolean(norm.bankName && norm.accountName && norm.accountNumber);
+}
+
 export function normalizeStoreBanglaQr(raw: unknown): StoreBanglaQrConfig {
   if (!raw || typeof raw !== 'object') {
     return { ...DEFAULT_STORE_BANGLA_QR };
@@ -1702,6 +1709,13 @@ export function normalizeStoreBanglaQr(raw: unknown): StoreBanglaQrConfig {
     merchantId: typeof obj.merchantId === 'string' ? obj.merchantId.trim().slice(0, 80) : '',
     qrImageDataUrl: rawQr && isValidLogoDataUrl(rawQr) ? rawQr : '',
   };
+}
+
+export function hasConfiguredBanglaQr(
+  banglaQr: Partial<StoreBanglaQrConfig> | null | undefined
+): boolean {
+  const norm = normalizeStoreBanglaQr(banglaQr);
+  return Boolean(norm.qrImageDataUrl || norm.merchantId);
 }
 
 export function validateStoreBanglaQr(raw: Partial<StoreBanglaQrConfig> | null | undefined): {
@@ -1783,19 +1797,24 @@ export async function compressQrFileToDataUrl(file: File): Promise<string> {
 
 /**
  * Returns ONLY the payment categories enabled for the store in display order.
- * Disabled categories are strictly excluded — never shown as placeholders.
+ * Disabled or unconfigured categories are strictly excluded — never shown as placeholders.
  */
 export function resolveEnabledPaymentCategories(
   categories: Partial<StorePaymentCategories> | null | undefined,
-  options?: { hasMobileMethods?: boolean }
+  options?: {
+    hasMobileMethods?: boolean;
+    hasCardGateway?: boolean;
+    hasBankDetails?: boolean;
+    hasBanglaQr?: boolean;
+  }
 ): PaymentCategoryKey[] {
   const norm = normalizeStorePaymentCategories(categories);
   const list: PaymentCategoryKey[] = [];
-  if (norm.mobileBanking) list.push('mobile_banking');
-  if (norm.card) list.push('card');
-  if (norm.bank) list.push('bank');
-  if (norm.banglaQr) list.push('bangla_qr');
-  // Fallback: if all categories are disabled but mobile methods exist, keep mobile_banking accessible
+  if (norm.mobileBanking && options?.hasMobileMethods !== false) list.push('mobile_banking');
+  if (norm.card && options?.hasCardGateway !== false) list.push('card');
+  if (norm.bank && options?.hasBankDetails !== false) list.push('bank');
+  if (norm.banglaQr && options?.hasBanglaQr !== false) list.push('bangla_qr');
+  // Fallback: if no configured category resolved, keep mobile_banking when mobile methods exist
   if (list.length === 0 && options?.hasMobileMethods !== false) {
     list.push('mobile_banking');
   }

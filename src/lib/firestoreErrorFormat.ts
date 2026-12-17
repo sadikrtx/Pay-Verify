@@ -1,6 +1,14 @@
 export const DEFAULT_PERMISSION_DENIED_BN =
   'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন — এই স্টোরটি পরিবর্তন করার অনুমতি যাচাই করা যায়নি। পেজটি রিলোড করে আবার চেষ্টা করুন।';
 
+export const DEFAULT_CREATE_PERMISSION_DENIED_BN =
+  'নতুন স্টোর তৈরি করা যায়নি, আবার চেষ্টা করুন — স্টোর তৈরির অনুমতি যাচাই করা যায়নি। পেজটি রিলোড করে আবার চেষ্টা করুন।';
+
+export const DEFAULT_DELETE_PERMISSION_DENIED_BN =
+  'স্টোরটি মুছে ফেলা যায়নি, আবার চেষ্টা করুন — এটি মুছে ফেলার অনুমতি যাচাই করা যায়নি। পেজটি রিলোড করে আবার চেষ্টা করুন।';
+
+export type FirestoreErrorOperation = 'create' | 'update' | 'delete' | 'write' | 'get' | 'list';
+
 export const DEFAULT_GENERIC_ERROR_BN =
   'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।';
 
@@ -42,7 +50,8 @@ function extractInnerErrorMessage(raw: string): string {
  */
 export function formatFirestoreErrorMessageBn(
   error: unknown,
-  fallbackBn: string = DEFAULT_GENERIC_ERROR_BN
+  fallbackBn: string = DEFAULT_GENERIC_ERROR_BN,
+  operationType?: FirestoreErrorOperation
 ): string {
   const rawMessage =
     error instanceof Error
@@ -66,6 +75,12 @@ export function formatFirestoreErrorMessageBn(
     lower.includes('missing or insufficient permissions') ||
     lower.includes('insufficient permissions')
   ) {
+    if (operationType === 'create') {
+      return DEFAULT_CREATE_PERMISSION_DENIED_BN;
+    }
+    if (operationType === 'delete') {
+      return DEFAULT_DELETE_PERMISSION_DENIED_BN;
+    }
     return DEFAULT_PERMISSION_DENIED_BN;
   }
 

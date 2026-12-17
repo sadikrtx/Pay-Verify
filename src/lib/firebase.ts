@@ -166,7 +166,7 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   const friendlyErr = new Error(
-    formatFirestoreErrorMessageBn(error)
+    formatFirestoreErrorMessageBn(error, undefined, operationType)
   ) as Error & { firestoreDebug?: FirestoreErrorInfo };
   friendlyErr.firestoreDebug = errInfo;
   throw friendlyErr;

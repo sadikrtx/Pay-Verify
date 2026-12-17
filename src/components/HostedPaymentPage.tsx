@@ -42,6 +42,8 @@ import {
   formatBanglaTaka,
   formatClaimFailureHeadlineBn,
   formatCopyableAmount,
+  hasConfiguredBanglaQr,
+  hasConfiguredBankDetails,
   mapFailureReasonBn,
   maskSenderPhone,
   NO_RETURN_URL_GUIDANCE_BN,
@@ -488,21 +490,16 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   const isMethodLocked = Boolean(!isPreview && sessionData?.methodLocked && enabledOptions.length > 0);
 
-  // Enabled store payment categories (disabled categories NEVER appear)
-  const rawCategories = previewConfig ? previewConfig.paymentCategories : sessionData?.paymentCategories;
-  const enabledCategories = useMemo<PaymentCategoryKey[]>(() => {
-    if (isMethodLocked) return ['mobile_banking'];
-    return resolveEnabledPaymentCategories(rawCategories, {
-      hasMobileMethods: enabledOptions.length > 0,
-    });
-  }, [isMethodLocked, rawCategories, enabledOptions.length]);
-
   const storeBankDetails = useMemo(
     () =>
       normalizeStoreBankDetails(
         previewConfig ? previewConfig.bankDetails : sessionData?.bankDetails
       ),
     [previewConfig, sessionData?.bankDetails]
+  );
+  const hasBankConfigured = useMemo(
+    () => hasConfiguredBankDetails(storeBankDetails),
+    [storeBankDetails]
   );
 
   const storeBanglaQr = useMemo(
@@ -512,6 +509,22 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       ),
     [previewConfig, sessionData?.banglaQr]
   );
+  const hasQrConfigured = useMemo(
+    () => hasConfiguredBanglaQr(storeBanglaQr),
+    [storeBanglaQr]
+  );
+
+  // Enabled AND actually configured store payment categories (unconfigured or disabled categories NEVER appear)
+  const rawCategories = previewConfig ? previewConfig.paymentCategories : sessionData?.paymentCategories;
+  const enabledCategories = useMemo<PaymentCategoryKey[]>(() => {
+    if (isMethodLocked) return ['mobile_banking'];
+    return resolveEnabledPaymentCategories(rawCategories, {
+      hasMobileMethods: enabledOptions.length > 0,
+      hasCardGateway: false,
+      hasBankDetails: hasBankConfigured,
+      hasBanglaQr: hasQrConfigured,
+    });
+  }, [isMethodLocked, rawCategories, enabledOptions.length, hasBankConfigured, hasQrConfigured]);
 
   // Keep activeCategory strictly within enabledCategories
   useEffect(() => {
@@ -1276,13 +1289,6 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   const isSelectionPhase = effectiveStep === 'choose' || effectiveStep === 'method';
   const showCategoryTabs = enabledCategories.length > 1;
-  const hasBankConfigured = Boolean(
-    storeBankDetails.bankName ||
-      storeBankDetails.accountNumber ||
-      storeBankDetails.accountName ||
-      storeBankDetails.routingNumber
-  );
-  const hasQrConfigured = Boolean(storeBanglaQr.qrImageDataUrl || storeBanglaQr.merchantId);
 
   return (
     <div

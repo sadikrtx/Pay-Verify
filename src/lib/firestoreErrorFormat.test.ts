@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_CREATE_PERMISSION_DENIED_BN,
+  DEFAULT_DELETE_PERMISSION_DENIED_BN,
   DEFAULT_GENERIC_ERROR_BN,
   DEFAULT_PERMISSION_DENIED_BN,
   formatFirestoreErrorMessageBn,
@@ -48,3 +50,21 @@ test('formatFirestoreErrorMessageBn handles Firestore error codes, quota, networ
   );
   assert.equal(formatFirestoreErrorMessageBn(null), DEFAULT_GENERIC_ERROR_BN);
 });
+
+test('formatFirestoreErrorMessageBn distinguishes create and delete permission errors from update errors', () => {
+  const createMsg = formatFirestoreErrorMessageBn(
+    { code: 'permission-denied', message: 'Missing or insufficient permissions.' },
+    'নতুন স্টোর তৈরি করা যায়নি।',
+    'create'
+  );
+  assert.equal(createMsg, DEFAULT_CREATE_PERMISSION_DENIED_BN);
+  assert.ok(!createMsg.includes('পরিবর্তন করার অনুমতি'));
+
+  const deleteMsg = formatFirestoreErrorMessageBn(
+    { code: 'permission-denied', message: 'Missing or insufficient permissions.' },
+    'স্টোর মুছে ফেলা যায়নি।',
+    'delete'
+  );
+  assert.equal(deleteMsg, DEFAULT_DELETE_PERMISSION_DENIED_BN);
+});
+

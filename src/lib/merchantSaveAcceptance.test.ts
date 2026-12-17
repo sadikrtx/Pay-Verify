@@ -564,3 +564,77 @@ test('Worker ownership accepts Google signInProvider and legacy ownerId/merchant
   assert.equal(createRes.ok, true);
 });
 
+test('Merchant stores persist paymentCategories (card/bank/banglaQr) and bank/QR config across reloads while isolating tenants', async () => {
+  const db: MockFirestoreDb = {
+    stores: new Map(),
+    accounts: new Map(),
+  };
+
+  db.accounts.set('uid_owner', { email: 'owner@gmail.com', isSuperAdmin: false });
+  db.accounts.set('uid_other', { email: 'other@gmail.com', isSuperAdmin: false });
+
+  db.stores.set(
+    'store_sendx_bd',
+    createInitialStoreDoc({
+      id: 'store_sendx_bd',
+      accountId: 'uid_owner',
+      ownerUid: 'uid_owner',
+      ownerEmail: 'owner@gmail.com',
+      name: 'SendX BD',
+      bkashNumber: '01711000001',
+    })
+  );
+
+  const tokenToClaims = new Map([
+    ['token_owner', { uid: 'uid_owner', email: 'owner@gmail.com', emailVerified: true }],
+    ['token_other', { uid: 'uid_other', email: 'other@gmail.com', emailVerified: true }],
+  ]);
+  const stubFetch = createWorkerSaveFetchStub(db, tokenToClaims);
+  const workerBase = 'https://pay-verify.sadikulislam45974.workers.dev';
+
+  // Toggle Card & Bank ON + save Bank details
+  const saveRes = await saveStoreViaWorker(
+    workerBase,
+    'store_sendx_bd',
+    'settings',
+    'token_owner',
+    {
+      paymentCategories: { mobileBanking: true, card: true, bank: true, banglaQr: false },
+      bankDetails: {
+        bankName: 'Dutch-Bangla Bank',
+        accountName: 'SendX BD',
+        accountNumber: '1011100012345',
+        branch: 'Banani',
+        routingNumber: '090260434',
+      },
+    },
+    stubFetch
+  );
+  assert.equal(saveRes.ok, true);
+
+  const reloaded = reloadStore(db, 'store_sendx_bd');
+  assert.deepEqual(reloaded.paymentCategories, {
+    mobileBanking: true,
+    card: true,
+    bank: true,
+    banglaQr: false,
+  });
+  assert.equal(reloaded.bankDetails?.bankName, 'Dutch-Bangla Bank');
+  assert.equal(reloaded.bankDetails?.accountNumber, '1011100012345');
+
+  // Stranger cannot toggle categories on owner's store
+  const denied = await saveStoreViaWorker(
+    workerBase,
+    'store_sendx_bd',
+    'settings',
+    'token_other',
+    {
+      paymentCategories: { mobileBanking: false, card: false, bank: false, banglaQr: false },
+    },
+    stubFetch
+  );
+  assert.equal(denied.ok, false);
+  assert.equal(denied.status, 403);
+});
+
+

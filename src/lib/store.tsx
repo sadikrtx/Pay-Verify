@@ -1324,6 +1324,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
   const scrubbedActivityIdsRef = useRef<Set<string>>(new Set());
   const reattributedSmsIdsRef = useRef<Set<string>>(new Set());
+  const pendingCreateStoreIdsRef = useRef<Set<string>>(new Set());
   const planSaveInflightRef = useRef<Map<string, Promise<PayPlanDoc>>>(new Map());
 
   const clearStaffBlockedReason = useCallback(() => setStaffBlockedReason(null), []);
@@ -1758,6 +1759,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const resetPortalSessionSlices = () => {
       loginLoggedUidRef.current = null;
       reattributedSmsIdsRef.current.clear();
+      pendingCreateStoreIdsRef.current.clear();
       setDataLoading(false);
       setAccount(null);
       setCurrentStaff(null);
@@ -3175,10 +3177,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         };
 
+        const mapConfirmedStoreDocs = (
+          docs: Array<{ id: string; metadata: { hasPendingWrites: boolean }; data: () => Record<string, unknown> }>
+        ) =>
+          docs
+            .filter((d) => !(pendingCreateStoreIdsRef.current.has(d.id) && d.metadata.hasPendingWrites))
+            .map((d) => mapStore(d.id, d.data()));
+
         const uOwnedStores = onSnapshot(
           query(collection(activeDb, 'payStores'), where('accountId', '==', uid)),
           (snap) => {
-            ownedBuckets.accountId = snap.docs.map((d) => mapStore(d.id, d.data()));
+            ownedBuckets.accountId = mapConfirmedStoreDocs(snap.docs);
             publishMergedOwnedStores();
           },
           (err) => {
@@ -3190,7 +3199,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const uOwnedByOwnerUid = onSnapshot(
           query(collection(activeDb, 'payStores'), where('ownerUid', '==', uid)),
           (snap) => {
-            ownedBuckets.ownerUid = snap.docs.map((d) => mapStore(d.id, d.data()));
+            ownedBuckets.ownerUid = mapConfirmedStoreDocs(snap.docs);
             publishMergedOwnedStores();
           },
           () => {
@@ -3202,7 +3211,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const uOwnedByOwnerId = onSnapshot(
           query(collection(activeDb, 'payStores'), where('ownerId', '==', uid)),
           (snap) => {
-            ownedBuckets.ownerId = snap.docs.map((d) => mapStore(d.id, d.data()));
+            ownedBuckets.ownerId = mapConfirmedStoreDocs(snap.docs);
             publishMergedOwnedStores();
           },
           () => {
@@ -3214,7 +3223,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const uOwnedByMerchantId = onSnapshot(
           query(collection(activeDb, 'payStores'), where('merchantId', '==', uid)),
           (snap) => {
-            ownedBuckets.merchantId = snap.docs.map((d) => mapStore(d.id, d.data()));
+            ownedBuckets.merchantId = mapConfirmedStoreDocs(snap.docs);
             publishMergedOwnedStores();
           },
           () => {
@@ -3227,7 +3236,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const uOwnedByOwnerEmail = onSnapshot(
             query(collection(activeDb, 'payStores'), where('ownerEmail', '==', emailLower)),
             (snap) => {
-              ownedBuckets.ownerEmail = snap.docs.map((d) => mapStore(d.id, d.data()));
+              ownedBuckets.ownerEmail = mapConfirmedStoreDocs(snap.docs);
               publishMergedOwnedStores();
             },
             () => {
@@ -5706,9 +5715,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Always align accountId / ownerUid / ownerEmail with the authenticated Firebase token UID & email
       // so Firestore create rules (request.auth.uid / request.auth.token.email) match cleanly.
       const canonicalUid = (fbUser?.uid || account.id || activeUser.uid).trim();
-      const ownerEmailLower = normalizeAuthEmail(
-        fbUser?.email || activeUser.email || account.email
-      );
+      const tokenEmailLower = normalizeAuthEmail(fbUser?.email);
+      const ownerEmailLower = tokenEmailLower || normalizeAuthEmail(activeUser.email);
       const emptyAccounts = buildEmptyPaymentAccounts();
       const emptyEnabled = buildEmptyEnabledMap();
       const newStore: PayStoreDoc = {
@@ -5760,7 +5768,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const firestoreCreatePayload = {
         accountId: canonicalUid,
         ownerUid: canonicalUid,
-        ownerEmail: ownerEmailLower,
+        ownerEmail: tokenEmailLower,
         name,
         type: storeType,
         status: 'active',
@@ -5790,10 +5798,19 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updatedAt: serverTimestamp(),
       };
 
+      const commitCreatedStoreLocally = () => {
+        pendingCreateStoreIdsRef.current.delete(id);
+        const nextStores = accessibleStoresRef.current.some((s) => s.id === id)
+          ? accessibleStoresRef.current
+          : [...accessibleStoresRef.current, newStore];
+        setOwnedStores((prev) => (prev.some((s) => s.id === id) ? prev : [...prev, newStore]));
+        setSelectedStoreId(id, { storesOverride: nextStores });
+      };
+
+      pendingCreateStoreIdsRef.current.add(id);
       try {
         await setDoc(doc(getDb(), 'payStores', id), firestoreCreatePayload);
-        const nextStores = [...accessibleStoresRef.current, newStore];
-        setSelectedStoreId(id, { storesOverride: nextStores });
+        commitCreatedStoreLocally();
       } catch (err) {
         logStoreMutationDiagnostic({
           stage: 'create_store_initial',
@@ -5808,8 +5825,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           await fbUser.getIdToken(true).catch(() => null);
           try {
             await setDoc(doc(getDb(), 'payStores', id), firestoreCreatePayload);
-            const nextStores = [...accessibleStoresRef.current, newStore];
-            setSelectedStoreId(id, { storesOverride: nextStores });
+            commitCreatedStoreLocally();
             return { store: newStore, rawStoreKey: rawKey };
           } catch (retryErr) {
             finalErr = retryErr;
@@ -5837,9 +5853,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             );
             if (workerRes.supported && workerRes.ok) {
-              const nextStores = [...accessibleStoresRef.current, newStore];
-              setOwnedStores((prev) => [...prev, newStore]);
-              setSelectedStoreId(id, { storesOverride: nextStores });
+              commitCreatedStoreLocally();
               return { store: newStore, rawStoreKey: rawKey };
             }
             if (workerRes.supported && !workerRes.ok) {
@@ -5852,11 +5866,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 workerStatus: workerRes.status,
                 workerCode: workerRes.code,
               });
-              throw new Error(workerRes.error || 'নতুন স্টোর তৈরি করা যায়নি, আবার চেষ্টা করুন।');
+              if (workerRes.error && /[\u0980-\u09FF]/.test(workerRes.error)) {
+                throw new Error(workerRes.error);
+              }
             }
           }
         }
         reportFirestoreError(finalErr, OperationType.CREATE, `payStores/${id}`);
+      } finally {
+        pendingCreateStoreIdsRef.current.delete(id);
       }
 
       return { store: newStore, rawStoreKey: rawKey };
@@ -6171,7 +6189,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               workerStatus: workerRes.status,
               workerCode: workerRes.code,
             });
-            throw new Error(workerRes.error || 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।');
+            if (workerRes.error && /[\u0980-\u09FF]/.test(workerRes.error)) {
+              throw new Error(workerRes.error);
+            }
           }
         }
         reportFirestoreError(finalErr, OperationType.UPDATE, `payStores/${storeId}`);
@@ -7816,7 +7836,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (storeId: string, active: boolean) => {
       if (!activeUser || !account) throw new Error('সাইন ইন করুন।');
       const target = ownedStores.find((s) => s.id === storeId);
-      if (!target || target.accountId !== account.id) {
+      const canonicalUid = (fbUser?.uid || account.id).trim();
+      const isPrimaryOwner = Boolean(
+        target &&
+          (target.accountId === canonicalUid ||
+            target.accountId === account.id ||
+            target.ownerUid === canonicalUid ||
+            getStorePermissions(target, account).canDeleteStore)
+      );
+      if (!target || !isPrimaryOwner) {
         throw new Error('শুধুমাত্র স্টোরের মূল মালিক স্টোর সক্রিয় বা নিষ্ক্রিয় করতে পারবেন।');
       }
       if (isPlatformOwnedStore(target)) {
@@ -7831,7 +7859,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const actId = generateDocId('act');
       const auditEntry = buildMerchantStoreLifecycleAuditEntry({
         actId,
-        actorAccountId: account.id,
+        actorAccountId: canonicalUid,
         actorEmail: account.email,
         actorName: account.displayName || null,
         store: target,
@@ -7856,10 +7884,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(getDb(), 'payActivity', actId), {
-          actorAccountId: account.id,
+          actorAccountId: canonicalUid,
           actorEmail: account.email || '',
           actorName: account.displayName || null,
-          accountId: account.id,
+          accountId: canonicalUid,
           type: 'store_lifecycle',
           action: auditEntry.action,
           targetType: 'store',
@@ -7876,7 +7904,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reportFirestoreError(err, OperationType.UPDATE, `payStores/${storeId}`);
       }
     },
-    [activeUser, account, ownedStores, isAutoTest]
+    [activeUser, account, fbUser, ownedStores, isAutoTest, getDb, reportFirestoreError]
   );
 
   const checkStoreDeleteEligibility = useCallback(
@@ -7952,10 +7980,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const nowMs = Date.now();
+      const canonicalUid = (fbUser?.uid || account.id).trim();
       const actId = generateDocId('act');
       const auditEntry = buildMerchantStoreLifecycleAuditEntry({
         actId,
-        actorAccountId: account.id,
+        actorAccountId: canonicalUid,
         actorEmail: account.email,
         actorName: account.displayName || null,
         store: target,
@@ -8041,10 +8070,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const finalBatch = writeBatch(db);
         finalBatch.delete(doc(db, 'payStores', storeId));
         finalBatch.set(doc(db, 'payActivity', actId), {
-          actorAccountId: account.id,
+          actorAccountId: canonicalUid,
           actorEmail: account.email || '',
           actorName: account.displayName || null,
-          accountId: account.id,
+          accountId: canonicalUid,
           type: 'store_lifecycle',
           action: auditEntry.action,
           targetType: 'store',
@@ -8062,6 +8091,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       activeUser,
       account,
+      fbUser,
       ownedStores,
       accountSessions,
       sharedSessions,
@@ -8072,6 +8102,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       selectAllStoresOverview,
       setSelectedStoreId,
       isAutoTest,
+      getDb,
       reportFirestoreError,
     ]
   );

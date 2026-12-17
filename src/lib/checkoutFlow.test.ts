@@ -31,6 +31,8 @@ import {
   formatCopyableAmount,
   formatStoreWebsiteDisplay,
   getStoreInitials,
+  hasConfiguredBanglaQr,
+  hasConfiguredBankDetails,
   hasSavedNumberForMethod,
   isValidLogoDataUrl,
   mapFailureReasonBn,
@@ -868,6 +870,47 @@ describe('Prompt 20: Big-site checkout categories, 3-step flow, orderId safety, 
         banglaQr: false,
       }),
       ['bank']
+    );
+  });
+
+  it('hides unconfigured card, bank, and Bangla QR on buyer checkout even if toggled ON in settings', () => {
+    const allEnabled = {
+      mobileBanking: true,
+      card: true,
+      bank: true,
+      banglaQr: true,
+    };
+    assert.equal(hasConfiguredBankDetails(undefined), false);
+    assert.equal(hasConfiguredBankDetails({ bankName: 'DBBL' }), false);
+    assert.equal(
+      hasConfiguredBankDetails({
+        bankName: 'DBBL',
+        accountName: 'SendX BD',
+        accountNumber: '1011100012345',
+      }),
+      true
+    );
+    assert.equal(hasConfiguredBanglaQr(undefined), false);
+    assert.equal(hasConfiguredBanglaQr({ merchantId: 'BQR-1' }), true);
+
+    assert.deepEqual(
+      resolveEnabledPaymentCategories(allEnabled, {
+        hasMobileMethods: true,
+        hasCardGateway: false,
+        hasBankDetails: false,
+        hasBanglaQr: false,
+      }),
+      ['mobile_banking']
+    );
+
+    assert.deepEqual(
+      resolveEnabledPaymentCategories(allEnabled, {
+        hasMobileMethods: true,
+        hasCardGateway: false,
+        hasBankDetails: true,
+        hasBanglaQr: true,
+      }),
+      ['mobile_banking', 'bank', 'bangla_qr']
     );
   });
 

@@ -159,7 +159,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       setCreatedKeyModal({ storeName: store.name, rawKey: rawStoreKey });
       setCopiedKey(false);
     } catch (err) {
-      setError(formatFirestoreErrorMessageBn(err, 'নতুন স্টোর তৈরি করা যায়নি।'));
+      setError(formatFirestoreErrorMessageBn(err, 'নতুন স্টোর তৈরি করা যায়নি।', 'create'));
     } finally {
       setCreating(false);
     }
@@ -302,7 +302,7 @@ export const MyStoresView: React.FC<MyStoresViewProps> = ({ onOpenStoreSettings 
       setDownloadedBackupKinds({});
       setLifecycleNotice(`"${deletedName}" ও সংশ্লিষ্ট সব রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে।`);
     } catch (err) {
-      setLifecycleError(formatFirestoreErrorMessageBn(err, 'স্টোর মুছে ফেলা যায়নি।'));
+      setLifecycleError(formatFirestoreErrorMessageBn(err, 'স্টোর মুছে ফেলা যায়নি।', 'delete'));
     } finally {
       setDeletingStore(false);
     }
