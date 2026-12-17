@@ -390,6 +390,19 @@ export function evaluateWorkerSessionCreation({ store, amountPaisa }) {
   };
 }
 
+/**
+ * @param {{
+ *   session: Record<string, any>,
+ *   sms: Record<string, any>,
+ *   store?: Record<string, any> | null,
+ *   storeSuspended?: boolean,
+ *   storeInactive?: boolean,
+ *   device?: Record<string, any> | null,
+ *   usedTrxIds?: Set<string> | null,
+ *   storeWebhookUrl?: string,
+ *   nowMs?: number
+ * }} params
+ */
 export function evaluateWorkerSmsMatch({
   session,
   sms,
@@ -520,7 +533,29 @@ export function evaluateWorkerSmsMatch({
     };
   }
 
-  if (session.status === 'expired' || nowMs > session.expiresAtMs) {
+  const sessStatus = String(session.status || 'waiting').trim().toLowerCase();
+  if (sessStatus === 'cancelled') {
+    return {
+      ok: false,
+      httpStatus: 409,
+      failureCode: 'cancelled',
+      failureReason: 'cancelled',
+      webhookFired: false,
+    };
+  }
+
+  if (sessStatus === 'paid') {
+    return {
+      ok: false,
+      httpStatus: 409,
+      failureCode: 'already_paid',
+      failureReason: 'already_paid',
+      webhookFired: false,
+    };
+  }
+
+  const sessExpiresMs = parseWorkerTimestampMs(session.expiresAtMs ?? session.expiresAt) ?? 0;
+  if (sessStatus === 'expired' || (sessExpiresMs > 0 && nowMs > sessExpiresMs)) {
     return {
       ok: false,
       httpStatus: 410,
@@ -728,7 +763,9 @@ export function evaluateWorkerSessionCancel(session, nowMs = Date.now()) {
       error: 'পেমেন্ট সেশনটি খুঁজে পাওয়া যায়নি।',
     };
   }
-  const failUrl = sanitizeWorkerRedirectUrl(session.failUrl);
+  const failUrl = sanitizeWorkerRedirectUrl(
+    session.failUrl ?? session.fail_url ?? session.cancelUrl ?? session.cancel_url
+  );
   const currentStatus = String(session.status || 'waiting').trim().toLowerCase();
   if (currentStatus === 'cancelled') {
     return {
@@ -740,16 +777,34 @@ export function evaluateWorkerSessionCancel(session, nowMs = Date.now()) {
       failUrl,
     };
   }
+  if (currentStatus === 'paid' || (session.trxId && parseWorkerTimestampMs(session.paidAt))) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'already_paid',
+      status: 'paid',
+      error: 'এই পেমেন্টটি ইতিমধ্যে সম্পন্ন হয়েছে।',
+      failUrl,
+    };
+  }
+  const expiresAtMs = parseWorkerTimestampMs(session.expiresAt ?? session.expiresAtMs) ?? 0;
+  if (currentStatus === 'expired' || (currentStatus === 'waiting' && expiresAtMs > 0 && nowMs > expiresAtMs)) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'expired',
+      status: 'expired',
+      error: 'এই পেমেন্ট সেশনের মেয়াদ শেষ হয়ে গেছে।',
+      failUrl,
+    };
+  }
   if (currentStatus !== 'waiting') {
     return {
       ok: false,
       httpStatus: 409,
-      code: currentStatus === 'paid' ? 'already_paid' : 'invalid_state',
+      code: 'invalid_state',
       status: currentStatus,
-      error:
-        currentStatus === 'paid'
-          ? 'এই পেমেন্টটি ইতিমধ্যে সম্পন্ন হয়েছে।'
-          : 'শুধুমাত্র অপেক্ষমাণ সেশন বাতিল করা যায়।',
+      error: 'শুধুমাত্র অপেক্ষমাণ সেশন বাতিল করা যায়।',
       failUrl,
     };
   }
@@ -811,8 +866,12 @@ export function buildWorkerSessionStatusResponse({
   const storeSuspended = storeStatus === 'suspended';
   const storeInactive = storeStatus === 'inactive' || storeStatus === 'suspended';
 
-  const successUrl = sanitizeWorkerRedirectUrl(session?.successUrl ?? session?.returnUrl);
-  const failUrl = sanitizeWorkerRedirectUrl(session?.failUrl);
+  const successUrl = sanitizeWorkerRedirectUrl(
+    session?.successUrl ?? session?.success_url ?? session?.returnUrl ?? session?.return_url
+  );
+  const failUrl = sanitizeWorkerRedirectUrl(
+    session?.failUrl ?? session?.fail_url ?? session?.cancelUrl ?? session?.cancel_url
+  );
 
   return {
     sessionId,
@@ -1467,6 +1526,24 @@ export function validateWorkerStoreSettingsPayload(body) {
     if (typeof body.webhookSecretTail === 'string') {
       patch.webhookSecretTail = body.webhookSecretTail.trim().slice(-8);
     }
+    if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim()) {
+      const cleanSecret = body.webhookSecret.trim().slice(0, 256);
+      patch.webhookSecret = cleanSecret;
+      if (!patch.webhookSecretTail) {
+        patch.webhookSecretTail = cleanSecret.slice(-4);
+      }
+    }
+  } else if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim()) {
+    const cleanSecret = body.webhookSecret.trim().slice(0, 256);
+    if (cleanSecret.length < 16) {
+      return { ok: false, httpStatus: 400, error: 'Webhook সিক্রেট কমপক্ষে ১৬ অক্ষরের হতে হবে।' };
+    }
+    patch.webhookSecret = cleanSecret;
+    patch.webhookSecretSet = true;
+    patch.webhookSecretTail =
+      typeof body.webhookSecretTail === 'string' && body.webhookSecretTail.trim()
+        ? body.webhookSecretTail.trim().slice(-8)
+        : cleanSecret.slice(-4);
   }
   if (Object.keys(patch).length === 0) {
     return { ok: false, httpStatus: 400, error: 'সংরক্ষণ করার মতো কোনো তথ্য পাওয়া যায়নি।' };
@@ -1510,6 +1587,24 @@ export function validateWorkerStoreWebhookPayload(body) {
     patch.webhookSecretSet = true;
     patch.webhookSecretTail =
       typeof body.webhookSecretTail === 'string' ? body.webhookSecretTail.trim().slice(-8) : '';
+    if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim()) {
+      const cleanSecret = body.webhookSecret.trim().slice(0, 256);
+      patch.webhookSecret = cleanSecret;
+      if (!patch.webhookSecretTail) {
+        patch.webhookSecretTail = cleanSecret.slice(-4);
+      }
+    }
+  } else if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim()) {
+    const cleanSecret = body.webhookSecret.trim().slice(0, 256);
+    if (cleanSecret.length < 16) {
+      return { ok: false, httpStatus: 400, error: 'Webhook সিক্রেট কমপক্ষে ১৬ অক্ষরের হতে হবে।' };
+    }
+    patch.webhookSecret = cleanSecret;
+    patch.webhookSecretSet = true;
+    patch.webhookSecretTail =
+      typeof body.webhookSecretTail === 'string' && body.webhookSecretTail.trim()
+        ? body.webhookSecretTail.trim().slice(-8)
+        : cleanSecret.slice(-4);
   }
   if (Object.keys(patch).length === 0) {
     return { ok: false, httpStatus: 400, error: 'সংরক্ষণ করতে অন্তত একটি তথ্য দিন।' };
@@ -1995,12 +2090,7 @@ async function firestoreServiceCreateStoreDoc(
   );
 }
 
-async function firestoreServiceFindStoreByKeyHash(
-  env,
-  accessToken,
-  storeKeyHash,
-  fetchImpl = fetch
-) {
+async function firestoreServiceRunQuery(env, accessToken, structuredQuery, fetchImpl = fetch) {
   const projectId = String(env?.FIREBASE_PROJECT_ID || 'pay-verify-bd').trim();
   const databaseId = String(env?.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DATABASE_ID).trim();
   const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
@@ -2010,38 +2100,243 @@ async function firestoreServiceFindStoreByKeyHash(
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: 'payStores' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'storeKeyHash' },
-            op: 'EQUAL',
-            value: { stringValue: storeKeyHash },
-          },
-        },
-        limit: 1,
-      },
-    }),
+    body: JSON.stringify({ structuredQuery }),
   });
   if (!res.ok) {
     throw new Error(`Firestore query failed (HTTP ${res.status})`);
   }
   const rows = await res.json().catch(() => []);
-  if (!Array.isArray(rows)) return null;
+  if (!Array.isArray(rows)) return [];
+  const results = [];
   for (const row of rows) {
     if (row && row.document && row.document.fields) {
       const fullName = String(row.document.name || '');
       const docId = fullName.split('/').pop() || '';
-      if (docId) {
-        return {
-          id: docId,
-          data: fromFirestoreDocument(row.document),
-        };
+      const data = fromFirestoreDocument(row.document);
+      if (docId && data) {
+        results.push({ id: docId, data });
       }
     }
   }
-  return null;
+  return results;
+}
+
+async function firestoreServiceQueryFieldEqual(
+  env,
+  accessToken,
+  collectionId,
+  fieldPath,
+  value,
+  limit = 50,
+  fetchImpl = fetch
+) {
+  return firestoreServiceRunQuery(
+    env,
+    accessToken,
+    {
+      from: [{ collectionId }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath },
+          op: 'EQUAL',
+          value: toFirestoreValue(value),
+        },
+      },
+      limit,
+    },
+    fetchImpl
+  );
+}
+
+async function firestoreServiceFindStoreByKeyHash(
+  env,
+  accessToken,
+  storeKeyHash,
+  fetchImpl = fetch
+) {
+  const rows = await firestoreServiceQueryFieldEqual(
+    env,
+    accessToken,
+    'payStores',
+    'storeKeyHash',
+    storeKeyHash,
+    1,
+    fetchImpl
+  );
+  return rows[0] || null;
+}
+
+function generateRandomHex(byteLen = 16) {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generateRandomAlphaNum(len = 24) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+function isSafePublicWebhookUrl(rawUrl) {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed || trimmed.length > 512) return { ok: false, error: 'Missing webhookUrl' };
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Invalid webhookUrl' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: 'Webhook URL must use https or http' };
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  if (
+    hostLower === 'localhost' ||
+    hostLower.endsWith('.local') ||
+    hostLower.endsWith('.internal') ||
+    /^127\./.test(hostLower) ||
+    /^10\./.test(hostLower) ||
+    /^192\.168\./.test(hostLower) ||
+    /^169\.254\./.test(hostLower) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(hostLower) ||
+    hostLower === '0.0.0.0' ||
+    hostLower === '::1' ||
+    hostLower === '[::1]'
+  ) {
+    return { ok: false, error: 'Private or loopback webhook host is not allowed' };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+async function signWebhookPayloadHmac(secret, timestampSec, bodyStr) {
+  if (!secret || typeof secret !== 'string') return null;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signedInput = `${timestampSec}.${bodyStr}`;
+  const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signedInput));
+  const sigHex = Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return {
+    hex: sigHex,
+    header: `t=${timestampSec},v1=${sigHex}`,
+  };
+}
+
+async function dispatchStoreWebhook({
+  env,
+  accessToken,
+  storeDoc,
+  storeId,
+  sessionId,
+  sessionDoc,
+  trxId,
+  method,
+  sender,
+  paidAtMs,
+  fetchImpl = fetch,
+}) {
+  if (!storeDoc || sessionDoc?.isTest === true) return false;
+  const urlCheck = isSafePublicWebhookUrl(storeDoc.webhookUrl);
+  if (!urlCheck.ok || !urlCheck.url) return false;
+
+  const nowMs = paidAtMs || Date.now();
+  const tsSec = Math.floor(nowMs / 1000);
+  const payloadObj = {
+    event: 'payment.completed',
+    sessionId,
+    storeId,
+    orderId: String(sessionDoc?.orderId || ''),
+    displayOrderId: sessionDoc?.displayOrderId || null,
+    status: 'paid',
+    method: method || sessionDoc?.method || null,
+    trxId: trxId || sessionDoc?.trxId || null,
+    sender: sender || sessionDoc?.sender || null,
+    amountPaisa: Math.trunc(Number(sessionDoc?.amountPaisa ?? sessionDoc?.payablePaisa ?? 0)),
+    payablePaisa: Math.trunc(Number(sessionDoc?.payablePaisa ?? sessionDoc?.amountPaisa ?? 0)),
+    paidAt: nowMs,
+    timestamp: new Date(nowMs).toISOString(),
+  };
+  const bodyStr = JSON.stringify(payloadObj);
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/plain, */*',
+    'X-PayVerify-Event': 'payment.completed',
+    'User-Agent': 'PayVerify-Webhook/1.0',
+  };
+  if (typeof storeDoc.webhookSecret === 'string' && storeDoc.webhookSecret.trim()) {
+    const sig = await signWebhookPayloadHmac(storeDoc.webhookSecret.trim(), tsSec, bodyStr).catch(
+      () => null
+    );
+    if (sig) {
+      headers['X-PayVerify-Signature'] = sig.header;
+      headers['X-Webhook-Signature'] = sig.hex;
+      headers['X-PayVerify-Timestamp'] = String(tsSec);
+    }
+  }
+
+  let ok = false;
+  let status = 'ERR';
+  let error = null;
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const res = await fetchImpl(urlCheck.url, {
+      method: 'POST',
+      headers,
+      body: bodyStr,
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    ok = res.ok;
+    status = res.status;
+    error = res.ok ? null : `HTTP ${res.status}`;
+  } catch (err) {
+    ok = false;
+    status = 'ERR';
+    error =
+      err && typeof err === 'object' && 'message' in err && err.message
+        ? String(err.message).slice(0, 200)
+        : 'Webhook unreachable';
+  }
+
+  const dest = formatWorkerWebhookDestination(urlCheck.url);
+  const prevFails = Number(storeDoc.webhookFailureCount || 0);
+  await firestoreServicePatchStoreDoc(
+    env,
+    accessToken,
+    storeId,
+    {
+      lastWebhook: {
+        ok,
+        status,
+        orderId: String(sessionDoc?.orderId || sessionId),
+        at: nowMs,
+        ...(dest ? { url: dest } : {}),
+        ...(error ? { error } : {}),
+      },
+      ...(ok
+        ? { lastWebhookSuccessAt: nowMs, webhookFailureCount: 0 }
+        : { webhookFailureCount: Math.max(1, Math.trunc(prevFails + 1)) }),
+    },
+    ['updatedAt'],
+    fetchImpl
+  ).catch(() => {});
+
+  return ok;
 }
 
 function resolveWorkerCorsOrigin(request, env) {
@@ -2090,13 +2385,35 @@ export default {
 
     // Part B — Public knowledge endpoint (strictly visible payPlans + public config; NEVER keys/secrets/sessions)
     if (request.method === 'GET' && url.pathname === '/public/knowledge') {
-      return json(
-        {
-          error: 'Configure Firestore Service Account credentials in Worker env to serve live visible payPlans & public config.',
-          contract: buildWorkerPublicKnowledgePayload([], {}),
-        },
-        501
-      );
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json(
+          {
+            error:
+              'Configure Firestore Service Account credentials in Worker env to serve live visible payPlans & public config.',
+            contract: buildWorkerPublicKnowledgePayload([], {}),
+          },
+          501
+        );
+      }
+      try {
+        const [planRows, configDoc] = await Promise.all([
+          firestoreServiceRunQuery(
+            env,
+            accessToken,
+            { from: [{ collectionId: 'payPlans' }], limit: 50 },
+            fetchImpl
+          ),
+          firestoreServiceGetDoc(env, accessToken, 'payPlatform', 'config', fetchImpl),
+        ]);
+        const plans = planRows.map((r) => ({ id: r.id, ...r.data }));
+        return json(buildWorkerPublicKnowledgePayload(plans, configDoc || {}));
+      } catch {
+        return json({ error: 'পাবলিক তথ্য লোড করা যায়নি।' }, 500);
+      }
     }
 
     // Public status endpoint used by /pay/:sessionId (polled every 3s)
@@ -2279,7 +2596,9 @@ export default {
         if (!sessionDoc) {
           return json({ error: 'পেমেন্ট সেশনটি খুঁজে পাওয়া যায়নি।' }, 404);
         }
-        if (String(sessionDoc.status || 'waiting').toLowerCase() !== 'waiting') {
+        const currStatus = String(sessionDoc.status || 'waiting').toLowerCase();
+        const currExpires = parseWorkerTimestampMs(sessionDoc.expiresAt) ?? 0;
+        if (currStatus !== 'waiting' || (currExpires > 0 && Date.now() > currExpires)) {
           return json({ ok: false, error: 'এই সেশনের মাধ্যম আর পরিবর্তন করা যাবে না।' }, 409);
         }
         if (sessionDoc.methodLocked === true) {
@@ -2306,6 +2625,333 @@ export default {
         return json({ ok: true, sessionId, method: rawMethod, number: entry.number });
       } catch {
         return json({ ok: false, error: 'পেমেন্ট মাধ্যম সংরক্ষণ করা যায়নি।' }, 500);
+      }
+    }
+
+    // Customer TrxID Claim & Verify Endpoint (POST /session/:id/claim or POST /session/:id/verify)
+    // Strictly rejects cancelled (409) and expired (410) sessions so they can never be reopened or verified.
+    const claimVerifyMatch = url.pathname.match(
+      /^\/session\/([a-zA-Z0-9_-]{1,128})\/(claim|verify)$/
+    );
+    if (request.method === 'POST' && claimVerifyMatch) {
+      const sessionId = claimVerifyMatch[1];
+      const body = await request.json().catch(() => ({}));
+      const cleanTrxId = String(body.trxId || '').trim().toUpperCase();
+      if (!/^[A-Z0-9_-]{4,64}$/.test(cleanTrxId)) {
+        return json(
+          { ok: false, code: 'invalid_trxid', error: 'সঠিক Transaction ID (TrxID) দিন।' },
+          400
+        );
+      }
+      const rawMethod = String(body.method || '').trim().toLowerCase();
+      const chosenMethod = WORKER_WALLET_METHODS.includes(rawMethod) ? rawMethod : null;
+      const cleanSender = typeof body.sender === 'string' ? body.sender.trim().slice(0, 32) : '';
+
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json(
+          {
+            error:
+              'Configure Firestore Service Account credentials in Worker env to verify paySessions.',
+            sessionId,
+          },
+          501
+        );
+      }
+
+      try {
+        const sessionDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'paySessions',
+          sessionId,
+          fetchImpl
+        );
+        if (!sessionDoc) {
+          return json({ ok: false, code: 'not_found', error: 'পেমেন্ট সেশনটি খুঁজে পাওয়া যায়নি।' }, 404);
+        }
+
+        const nowMs = Date.now();
+        const currStatus = String(sessionDoc.status || 'waiting').trim().toLowerCase();
+        const expiresAtMs = parseWorkerTimestampMs(sessionDoc.expiresAt) ?? 0;
+
+        if (currStatus === 'paid') {
+          return json({
+            ok: true,
+            status: 'paid',
+            sessionId,
+            trxId: sessionDoc.trxId || cleanTrxId,
+            method: sessionDoc.method || chosenMethod,
+            paidAt: parseWorkerTimestampMs(sessionDoc.paidAt) ?? nowMs,
+          });
+        }
+        if (currStatus === 'cancelled') {
+          return json(
+            {
+              ok: false,
+              status: 'cancelled',
+              code: 'cancelled',
+              error: 'এই পেমেন্ট সেশনটি বাতিল করা হয়েছে।',
+            },
+            409
+          );
+        }
+        if (currStatus === 'expired' || (expiresAtMs > 0 && nowMs > expiresAtMs)) {
+          return json(
+            {
+              ok: false,
+              status: 'expired',
+              code: 'expired',
+              error: 'এই পেমেন্ট সেশনের সময় শেষ হয়ে গেছে।',
+            },
+            410
+          );
+        }
+
+        const storeId = typeof sessionDoc.storeId === 'string' ? sessionDoc.storeId.trim() : '';
+        const storeDoc = storeId
+          ? await firestoreServiceGetDoc(env, accessToken, 'payStores', storeId, fetchImpl)
+          : null;
+
+        // Enforce single-use TrxID across the entire platform
+        const usedDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'usedTrxIds',
+          cleanTrxId,
+          fetchImpl
+        ).catch(() => null);
+        if (usedDoc && usedDoc.sessionId && String(usedDoc.sessionId) !== sessionId) {
+          await firestoreServicePatchDoc(
+            env,
+            accessToken,
+            'paySessions',
+            sessionId,
+            {
+              claimedTrxId: cleanTrxId,
+              claimedAt: sessionDoc.claimedAt || nowMs,
+              failureReason: 'trxid_used',
+            },
+            ['updatedAt'],
+            fetchImpl
+          ).catch(() => {});
+          return json(
+            {
+              ok: false,
+              status: 'failed',
+              failureReason: 'trxid_used',
+              error: 'trxid_used',
+              sessionId,
+            },
+            409
+          );
+        }
+
+        const effectiveMethod =
+          sessionDoc.methodLocked && sessionDoc.method
+            ? sessionDoc.method
+            : chosenMethod || sessionDoc.method || null;
+
+        // Check if an unmatched SMS for this TrxID already arrived for the same merchant account
+        const smsRows = await firestoreServiceQueryFieldEqual(
+          env,
+          accessToken,
+          'paySms',
+          'trxId',
+          cleanTrxId,
+          10,
+          fetchImpl
+        ).catch(() => []);
+        const candidateSms = smsRows.find((row) => {
+          const d = row.data;
+          if (!d || d.dismissed === true || d.matched === true) return false;
+          if (sessionDoc.accountId && d.accountId && String(d.accountId) !== String(sessionDoc.accountId)) {
+            return false;
+          }
+          return true;
+        });
+
+        if (candidateSms) {
+          const sms = candidateSms.data;
+          const matchEval = evaluateWorkerSmsMatch({
+            session: {
+              ...sessionDoc,
+              method: effectiveMethod,
+              expiresAtMs,
+            },
+            sms: {
+              ...sms,
+              trxId: cleanTrxId,
+            },
+            store: storeDoc,
+            usedTrxIds: usedDoc && usedDoc.sessionId !== sessionId ? new Set([cleanTrxId]) : new Set(),
+            storeWebhookUrl: storeDoc?.webhookUrl || '',
+            nowMs,
+          });
+
+          if (matchEval.ok) {
+            await firestoreServiceCreateDoc(
+              env,
+              accessToken,
+              'usedTrxIds',
+              cleanTrxId,
+              {
+                trxId: cleanTrxId,
+                sessionId,
+                storeId,
+                accountId: String(sessionDoc.accountId || ''),
+                usedAt: nowMs,
+              },
+              [],
+              fetchImpl
+            ).catch(() => {});
+
+            const paidSender = cleanSender || sms.sender || sessionDoc.sender || null;
+            await firestoreServicePatchDoc(
+              env,
+              accessToken,
+              'paySessions',
+              sessionId,
+              {
+                status: 'paid',
+                trxId: cleanTrxId,
+                claimedTrxId: cleanTrxId,
+                claimedAt: parseWorkerTimestampMs(sessionDoc.claimedAt) ?? nowMs,
+                method: matchEval.method || effectiveMethod,
+                ...(paidSender ? { sender: paidSender } : {}),
+                paidAt: nowMs,
+                failureReason: null,
+                expectedAmountPaisa: null,
+                receivedAmountPaisa: null,
+                simulated: matchEval.simulated,
+                webhookFired: matchEval.webhookFired,
+                ...(matchEval.testResult ? { testResult: matchEval.testResult } : {}),
+              },
+              ['updatedAt'],
+              fetchImpl
+            );
+
+            await firestoreServicePatchDoc(
+              env,
+              accessToken,
+              'paySms',
+              candidateSms.id,
+              {
+                matched: true,
+                matchResult: 'matched',
+                sessionId,
+                ...(sms.storeId ? {} : { storeId }),
+              },
+              [],
+              fetchImpl
+            ).catch(() => {});
+
+            let webhookFired = matchEval.webhookFired;
+            if (webhookFired && storeDoc) {
+              webhookFired = await dispatchStoreWebhook({
+                env,
+                accessToken,
+                storeDoc,
+                storeId,
+                sessionId,
+                sessionDoc,
+                trxId: cleanTrxId,
+                method: matchEval.method || effectiveMethod,
+                sender: paidSender,
+                paidAtMs: nowMs,
+                fetchImpl,
+              });
+            }
+
+            return json({
+              ok: true,
+              status: 'paid',
+              sessionId,
+              trxId: cleanTrxId,
+              method: matchEval.method || effectiveMethod,
+              paidAt: nowMs,
+              webhookFired,
+            });
+          }
+
+          if (matchEval.failureCode === 'amount_mismatch') {
+            await firestoreServicePatchDoc(
+              env,
+              accessToken,
+              'paySessions',
+              sessionId,
+              {
+                claimedTrxId: cleanTrxId,
+                claimedAt: nowMs,
+                failureReason: 'amount_mismatch',
+                expectedAmountPaisa: matchEval.expectedAmountPaisa,
+                receivedAmountPaisa: matchEval.receivedAmountPaisa,
+              },
+              ['updatedAt'],
+              fetchImpl
+            ).catch(() => {});
+            return json(
+              {
+                ok: false,
+                status: 'failed',
+                failureReason: 'amount_mismatch',
+                expectedAmountPaisa: matchEval.expectedAmountPaisa,
+                receivedAmountPaisa: matchEval.receivedAmountPaisa,
+                sessionId,
+              },
+              422
+            );
+          }
+
+          if (matchEval.failureCode === 'store_inactive') {
+            return json(
+              {
+                ok: false,
+                status: 'failed',
+                failureReason: matchEval.failureReason,
+                code: 'store_inactive',
+                sessionId,
+              },
+              423
+            );
+          }
+        }
+
+        // Otherwise save the buyer's claim so SMS arriving within seconds auto-matches cleanly
+        const claimedAtMs = parseWorkerTimestampMs(sessionDoc.claimedAt) ?? nowMs;
+        await firestoreServicePatchDoc(
+          env,
+          accessToken,
+          'paySessions',
+          sessionId,
+          {
+            claimedTrxId: cleanTrxId,
+            claimedAt: claimedAtMs,
+            ...(effectiveMethod && !sessionDoc.methodLocked ? { method: effectiveMethod } : {}),
+            ...(cleanSender ? { sender: cleanSender } : {}),
+            failureReason: null,
+            expectedAmountPaisa: null,
+            receivedAmountPaisa: null,
+          },
+          ['updatedAt'],
+          fetchImpl
+        );
+
+        return json({
+          ok: true,
+          status: 'waiting',
+          sessionId,
+          claimedTrxId: cleanTrxId,
+          claimedAt: claimedAtMs,
+        });
+      } catch {
+        return json(
+          { ok: false, error: 'পেমেন্ট যাচাই সম্পন্ন করা যায়নি, আবার চেষ্টা করুন।' },
+          500
+        );
       }
     }
 
@@ -2346,10 +2992,23 @@ export default {
       const rawSuccessCandidate =
         typeof body.successUrl === 'string' && body.successUrl.trim()
           ? body.successUrl
-          : typeof body.returnUrl === 'string' && body.returnUrl.trim()
-            ? body.returnUrl
-            : '';
-      const rawFailCandidate = typeof body.failUrl === 'string' ? body.failUrl : '';
+          : typeof body.success_url === 'string' && body.success_url.trim()
+            ? body.success_url
+            : typeof body.returnUrl === 'string' && body.returnUrl.trim()
+              ? body.returnUrl
+              : typeof body.return_url === 'string' && body.return_url.trim()
+                ? body.return_url
+                : '';
+      const rawFailCandidate =
+        typeof body.failUrl === 'string' && body.failUrl.trim()
+          ? body.failUrl
+          : typeof body.fail_url === 'string' && body.fail_url.trim()
+            ? body.fail_url
+            : typeof body.cancelUrl === 'string' && body.cancelUrl.trim()
+              ? body.cancelUrl
+              : typeof body.cancel_url === 'string' && body.cancel_url.trim()
+                ? body.cancel_url
+                : '';
 
       const safeSuccessUrl = rawSuccessCandidate.trim()
         ? sanitizeWorkerRedirectUrl(rawSuccessCandidate)
@@ -2640,48 +3299,372 @@ export default {
     }
 
     // SMS ingest endpoint (Android forwarder OR authenticated owner simulation)
-    // Android forwarder MUST send `receiverNumber` (or `receivingNumber`/`simNumber`/`toNumber`)
+    // Android forwarder sends `receiverNumber` (or `receivingNumber`/`simNumber`/`toNumber`)
     // so the Worker attributes `storeId` via resolveWorkerSmsStoreIdByReceivingNumber() at log time.
     if (request.method === 'POST' && url.pathname === '/sms/ingest') {
-      const deviceKey = request.headers.get('x-device-key') || '';
+      const deviceKey = (request.headers.get('x-device-key') || '').trim();
       const authHeader = request.headers.get('Authorization') || '';
       const body = await request.json().catch(() => ({}));
       const isSimulated = Boolean(body.simulated);
       const receiverNumber = extractWorkerReceivingNumber(body);
 
-      if (isSimulated) {
-        // Hard Rule: simulated: true accepted ONLY from authenticated owner or paired device
-        if (!deviceKey && !authHeader.startsWith('Bearer ')) {
-          return json({ error: 'Simulated SMS requires owner auth or paired x-device-key' }, 401);
+      if (isSimulated && !deviceKey && !authHeader.startsWith('Bearer ')) {
+        return json({ error: 'Simulated SMS requires owner auth or paired x-device-key' }, 401);
+      }
+      if (!isSimulated && !deviceKey) {
+        return json({ error: 'Missing x-device-key header' }, 401);
+      }
+
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+
+      if (!accessToken) {
+        if (isSimulated) {
+          return json(
+            {
+              error:
+                'Deploy full matching Worker with Firestore Service Account to process simulated ingest server-side.',
+              contract: {
+                receiverNumber,
+                simulated: true,
+              },
+            },
+            501
+          );
         }
-        // When deployed with Firestore REST access, Worker fetches paySessions/{sessionId},
-        // checks account ownership, enforces session.isTest === true via evaluateWorkerSmsMatch(),
-        // skips store.webhookUrl, records paySms (simulated: true, receiverNumber), and sets testResult = 'verified_simulated'.
         return json(
           {
-            error: 'Deploy full matching Worker with Firestore Service Account to process simulated ingest server-side.',
+            error: 'Deploy full matching Worker to ingest real device SMS into paySms.',
             contract: {
               receiverNumber,
-              simulated: true,
+              attributionRule: 'unique_enabled_receiving_number_or_null',
             },
           },
           501
         );
       }
 
-      if (!deviceKey) {
-        return json({ error: 'Missing x-device-key header' }, 401);
+      try {
+        let deviceRecord = null;
+        let effectiveAccountId = '';
+
+        if (deviceKey) {
+          const deviceKeyHash = await sha256Hex(deviceKey);
+          const deviceRows = await firestoreServiceQueryFieldEqual(
+            env,
+            accessToken,
+            'payDevices',
+            'keyHash',
+            deviceKeyHash,
+            1,
+            fetchImpl
+          );
+          if (!deviceRows[0]) {
+            return json({ ok: false, code: 'invalid_device', error: 'অবৈধ ডিভাইস কী।' }, 401);
+          }
+          deviceRecord = { id: deviceRows[0].id, ...deviceRows[0].data };
+          if (deviceRecord.active === false) {
+            return json(
+              { ok: false, code: 'device_revoked', error: 'সংযুক্ত ডিভাইসটি নিষ্ক্রিয় করা হয়েছে।' },
+              403
+            );
+          }
+          effectiveAccountId = String(deviceRecord.accountId || '').trim();
+          await firestoreServicePatchDoc(
+            env,
+            accessToken,
+            'payDevices',
+            deviceRecord.id,
+            { lastSeenAt: Date.now(), lastSeen: Date.now() },
+            [],
+            fetchImpl
+          ).catch(() => {});
+        } else {
+          // Simulated Bearer flow
+          const idToken = authHeader.slice(7).trim();
+          const tokenResult = await verifyFirebaseIdToken(
+            idToken,
+            env?.FIREBASE_PROJECT_ID || 'pay-verify-bd',
+            fetchImpl
+          );
+          if (!tokenResult.ok) {
+            return json({ ok: false, code: 'invalid_token', error: tokenResult.error }, 401);
+          }
+          effectiveAccountId = tokenResult.claims.uid;
+        }
+
+        const rawMethod = String(body.method || 'bkash').trim().toLowerCase();
+        const method = WORKER_WALLET_METHODS.includes(rawMethod) ? rawMethod : 'bkash';
+        const trxId = String(body.trxId || '').trim().toUpperCase();
+        const rawAmountPaisa =
+          body.amountPaisa !== undefined
+            ? Math.trunc(Number(body.amountPaisa))
+            : Math.round(Number(body.amount || 0) * 100);
+        if (!trxId || !/^[A-Z0-9_-]{4,64}$/.test(trxId) || !Number.isFinite(rawAmountPaisa) || rawAmountPaisa <= 0) {
+          return json({ ok: false, error: 'SMS-এর TrxID বা টাকার পরিমাণ সঠিক নয়।' }, 400);
+        }
+
+        const nowMs = Date.now();
+        const smsInput = {
+          accountId: effectiveAccountId,
+          storeId: typeof body.storeId === 'string' && body.storeId.trim() ? body.storeId.trim() : null,
+          receiverNumber,
+          method,
+          amountPaisa: rawAmountPaisa,
+          sender: String(body.sender || '').trim().slice(0, 32),
+          trxId,
+          smsTimeMs: parseWorkerTimestampMs(body.smsTimeMs ?? body.smsTime) ?? nowMs,
+          raw: String(body.raw || '').slice(0, 1000),
+          simulated: isSimulated,
+        };
+
+        const [accountStoreRows, usedDoc, waitingSessionRows] = await Promise.all([
+          effectiveAccountId
+            ? firestoreServiceQueryFieldEqual(
+                env,
+                accessToken,
+                'payStores',
+                'accountId',
+                effectiveAccountId,
+                50,
+                fetchImpl
+              ).catch(() => [])
+            : Promise.resolve([]),
+          firestoreServiceGetDoc(env, accessToken, 'usedTrxIds', trxId, fetchImpl).catch(() => null),
+          effectiveAccountId
+            ? firestoreServiceQueryFieldEqual(
+                env,
+                accessToken,
+                'paySessions',
+                'accountId',
+                effectiveAccountId,
+                100,
+                fetchImpl
+              ).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+
+        const accountStores = accountStoreRows.map((r) => ({ id: r.id, ...r.data }));
+        let candidateSession = null;
+
+        // If explicit sessionId supplied (e.g. simulated test), inspect it directly first
+        const targetSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (targetSessionId) {
+          const directSess = await firestoreServiceGetDoc(
+            env,
+            accessToken,
+            'paySessions',
+            targetSessionId,
+            fetchImpl
+          );
+          if (directSess) {
+            candidateSession = { id: targetSessionId, data: directSess };
+          }
+        } else {
+          // Prefer waiting non-expired, non-cancelled session claimed with this TrxID OR matching amount/method
+          const activeWaiting = waitingSessionRows
+            .filter((r) => {
+              const s = r.data;
+              if (!s || String(s.status || '').toLowerCase() !== 'waiting') return false;
+              const exp = parseWorkerTimestampMs(s.expiresAt) ?? 0;
+              if (exp > 0 && nowMs > exp) return false;
+              if (isSimulated && s.isTest !== true) return false;
+              return true;
+            })
+            .sort((a, b) => (parseWorkerTimestampMs(b.data.createdAt) || 0) - (parseWorkerTimestampMs(a.data.createdAt) || 0));
+
+          candidateSession =
+            activeWaiting.find(
+              (r) => String(r.data.claimedTrxId || '').toUpperCase() === trxId
+            ) ||
+            activeWaiting.find((r) => {
+              const s = r.data;
+              if (smsInput.storeId && s.storeId && String(s.storeId) !== String(smsInput.storeId)) {
+                return false;
+              }
+              if (s.method && String(s.method).toLowerCase() !== method) return false;
+              if (receiverNumber && s.number && normalizePhoneDigits(s.number) !== receiverNumber) {
+                return false;
+              }
+              return Math.trunc(Number(s.payablePaisa ?? s.amountPaisa ?? 0)) === rawAmountPaisa;
+            }) ||
+            null;
+        }
+
+        let matchedSessionObj = null;
+        let matchEval = null;
+        let matchedStoreDoc = null;
+
+        if (candidateSession) {
+          const sess = candidateSession.data;
+          const sessStoreId = typeof sess.storeId === 'string' ? sess.storeId.trim() : '';
+          matchedStoreDoc =
+            accountStores.find((st) => st.id === sessStoreId) ||
+            (sessStoreId
+              ? await firestoreServiceGetDoc(env, accessToken, 'payStores', sessStoreId, fetchImpl)
+              : null);
+
+          const sessExpiresMs = parseWorkerTimestampMs(sess.expiresAt) ?? 0;
+          matchEval = evaluateWorkerSmsMatch({
+            session: {
+              ...sess,
+              id: candidateSession.id,
+              expiresAtMs: sessExpiresMs,
+            },
+            sms: smsInput,
+            store: matchedStoreDoc,
+            device: deviceRecord,
+            usedTrxIds: usedDoc && usedDoc.sessionId !== candidateSession.id ? new Set([trxId]) : new Set(),
+            storeWebhookUrl: matchedStoreDoc?.webhookUrl || '',
+            nowMs,
+          });
+
+          if (matchEval.ok) {
+            matchedSessionObj = { id: candidateSession.id, ...sess };
+          }
+        }
+
+        const smsDocId = `sms_${nowMs.toString(36)}_${generateRandomHex(6)}`;
+        const matchResultLabel =
+          matchEval && matchEval.ok
+            ? 'matched'
+            : usedDoc
+              ? 'duplicate_trxid'
+              : matchEval && matchEval.failureCode === 'expired'
+                ? 'late'
+                : 'unmatched';
+
+        const smsDoc = buildWorkerSmsLogDocument({
+          accountId: effectiveAccountId || matchedSessionObj?.accountId || '',
+          sms: smsInput,
+          accountStores,
+          matchedSession: matchedSessionObj,
+          matchResult: matchResultLabel,
+          nowMs,
+        });
+
+        await firestoreServiceCreateDoc(
+          env,
+          accessToken,
+          'paySms',
+          smsDocId,
+          smsDoc,
+          [],
+          fetchImpl
+        );
+
+        if (matchEval && matchEval.ok && matchedSessionObj) {
+          await firestoreServiceCreateDoc(
+            env,
+            accessToken,
+            'usedTrxIds',
+            trxId,
+            {
+              trxId,
+              sessionId: matchedSessionObj.id,
+              storeId: matchedSessionObj.storeId,
+              accountId: String(matchedSessionObj.accountId || effectiveAccountId),
+              usedAt: nowMs,
+            },
+            [],
+            fetchImpl
+          ).catch(() => {});
+
+          await firestoreServicePatchDoc(
+            env,
+            accessToken,
+            'paySessions',
+            matchedSessionObj.id,
+            {
+              status: 'paid',
+              trxId,
+              method,
+              ...(smsInput.sender ? { sender: smsInput.sender } : {}),
+              paidAt: nowMs,
+              failureReason: null,
+              expectedAmountPaisa: null,
+              receivedAmountPaisa: null,
+              simulated: matchEval.simulated,
+              webhookFired: matchEval.webhookFired,
+              ...(matchEval.testResult ? { testResult: matchEval.testResult } : {}),
+            },
+            ['updatedAt'],
+            fetchImpl
+          );
+
+          let webhookFired = matchEval.webhookFired;
+          if (webhookFired && matchedStoreDoc) {
+            webhookFired = await dispatchStoreWebhook({
+              env,
+              accessToken,
+              storeDoc: matchedStoreDoc,
+              storeId: matchedSessionObj.storeId,
+              sessionId: matchedSessionObj.id,
+              sessionDoc: matchedSessionObj,
+              trxId,
+              method,
+              sender: smsInput.sender,
+              paidAtMs: nowMs,
+              fetchImpl,
+            });
+          }
+
+          return json({
+            ok: true,
+            matched: true,
+            smsId: smsDocId,
+            sessionId: matchedSessionObj.id,
+            trxId,
+            webhookFired,
+            ...(matchEval.testResult ? { testResult: matchEval.testResult } : {}),
+          });
+        }
+
+        if (matchEval && !matchEval.ok && candidateSession) {
+          if (matchEval.failureCode === 'simulation_on_real_session_forbidden' || matchEval.httpStatus === 403) {
+            return json(
+              {
+                ok: false,
+                matched: false,
+                smsId: smsDocId,
+                code: matchEval.failureCode,
+                error: matchEval.failureReason,
+                webhookFired: false,
+              },
+              matchEval.httpStatus || 403
+            );
+          }
+          if (matchEval.failureCode === 'amount_mismatch') {
+            await firestoreServicePatchDoc(
+              env,
+              accessToken,
+              'paySessions',
+              candidateSession.id,
+              {
+                failureReason: 'amount_mismatch',
+                expectedAmountPaisa: matchEval.expectedAmountPaisa,
+                receivedAmountPaisa: matchEval.receivedAmountPaisa,
+              },
+              ['updatedAt'],
+              fetchImpl
+            ).catch(() => {});
+          }
+        }
+
+        return json({
+          ok: true,
+          matched: false,
+          smsId: smsDocId,
+          matchResult: matchResultLabel,
+          storeId: smsDoc.storeId,
+          receiverNumber: smsDoc.receiverNumber,
+          webhookFired: false,
+        });
+      } catch {
+        return json({ ok: false, error: 'SMS প্রক্রিয়া করা যায়নি।' }, 500);
       }
-      return json(
-        {
-          error: 'Deploy full matching Worker to ingest real device SMS into paySms.',
-          contract: {
-            receiverNumber,
-            attributionRule: 'unique_enabled_receiving_number_or_null',
-          },
-        },
-        501
-      );
     }
 
     // Authenticated Merchant Store Creation Endpoint (Service Account backed):
@@ -2883,72 +3866,194 @@ export default {
       }
     }
 
+    // Store API Credential Management Endpoints (GET/POST /store/:id/api-credential, POST /store/:id/api-credential/revoke)
+    const apiCredMatch = url.pathname.match(
+      /^\/store\/([a-zA-Z0-9_-]{1,128})\/api-credential(?:\/(revoke))?$/
+    );
+    if (apiCredMatch) {
+      const storeId = apiCredMatch[1];
+      const isRevoke = apiCredMatch[2] === 'revoke';
+      const authHeader = request.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return json({ ok: false, code: 'unauthenticated', error: 'অনুগ্রহ করে পুনরায় সাইন ইন করুন।' }, 401);
+      }
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const tokenResult = await verifyFirebaseIdToken(
+        authHeader.slice(7).trim(),
+        env?.FIREBASE_PROJECT_ID || 'pay-verify-bd',
+        fetchImpl
+      );
+      if (!tokenResult.ok) {
+        return json({ ok: false, code: 'invalid_token', error: tokenResult.error }, 401);
+      }
+
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json(
+          { ok: false, code: 'service_account_unconfigured', error: 'Worker সার্ভিস অ্যাকাউন্ট এখনো কনফিগার করা হয়নি।' },
+          501
+        );
+      }
+
+      try {
+        const storeDoc = await firestoreServiceGetDoc(env, accessToken, 'payStores', storeId, fetchImpl);
+        const callerAccountDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'payAccounts',
+          tokenResult.claims.uid,
+          fetchImpl
+        );
+        const storeLookupOwnerId =
+          storeDoc &&
+          ((typeof storeDoc.accountId === 'string' && storeDoc.accountId.trim()) ||
+            (typeof storeDoc.ownerUid === 'string' && storeDoc.ownerUid.trim()) ||
+            '');
+        const ownerAccountDoc =
+          storeLookupOwnerId && storeLookupOwnerId !== tokenResult.claims.uid && storeLookupOwnerId !== 'platform'
+            ? await firestoreServiceGetDoc(env, accessToken, 'payAccounts', storeLookupOwnerId, fetchImpl)
+            : null;
+        const ownership = verifyWorkerStoreOwner({
+          store: storeDoc,
+          authClaims: tokenResult.claims,
+          callerAccountDoc,
+          ownerAccountDoc,
+          requirePrimaryOwner: request.method === 'POST',
+        });
+        if (!ownership.ok) {
+          return json({ ok: false, code: ownership.code, error: ownership.error }, ownership.httpStatus || 403);
+        }
+
+        if (request.method === 'GET' && !isRevoke) {
+          const cred = storeDoc?.apiCredential;
+          if (!cred || typeof cred !== 'object' || !cred.key) {
+            return json({ exists: false, apiKey: null, secretTail: null, createdAt: null });
+          }
+          return json({
+            exists: true,
+            apiKey: String(cred.key),
+            secretTail: typeof cred.secretTail === 'string' ? cred.secretTail : null,
+            createdAt: parseWorkerTimestampMs(cred.createdAtMs ?? cred.createdAt),
+          });
+        }
+
+        if (request.method === 'POST' && isRevoke) {
+          await firestoreServicePatchStoreDoc(
+            env,
+            accessToken,
+            storeId,
+            { apiCredential: null },
+            ['updatedAt'],
+            fetchImpl
+          );
+          return json({ ok: true, storeId });
+        }
+
+        if (request.method === 'POST' && !isRevoke) {
+          const nowMs = Date.now();
+          const apiKey = `pv_live_${generateRandomAlphaNum(24)}`;
+          const secret = `pv_sec_${generateRandomAlphaNum(36)}`;
+          const secretTail = secret.slice(-4);
+          const secretHash = await sha256Hex(secret);
+          await firestoreServicePatchStoreDoc(
+            env,
+            accessToken,
+            storeId,
+            {
+              apiCredential: {
+                key: apiKey,
+                secretMasked: `••••••••••••••••••••${secretTail}`,
+                secretHash,
+                secretTail,
+                createdAtMs: nowMs,
+              },
+            },
+            ['updatedAt'],
+            fetchImpl
+          );
+          return json({ ok: true, apiKey, secret, secretTail, createdAtMs: nowMs });
+        }
+      } catch {
+        return json({ ok: false, error: 'API credential প্রক্রিয়া করা যায়নি।' }, 500);
+      }
+    }
+
     // Store webhook connection test endpoint (POST /store/:storeId/webhook/test)
     // Authenticated via Authorization: Bearer <Firebase ID Token>.
     // Sends a real PayVerify test ping to public HTTPS/HTTP webhookUrl (SSRF-guarded)
-    // and returns honest delivery result so the dashboard badge updates truthfully.
+    // signed with store.webhookSecret (when stored) and returns honest delivery result.
     const webhookTestMatch = url.pathname.match(
       /^\/store\/([a-zA-Z0-9_-]{1,128})\/webhook\/test$/
     );
     if (request.method === 'POST' && webhookTestMatch) {
+      const storeId = webhookTestMatch[1];
       const authHeader = request.headers.get('Authorization') || '';
       if (!authHeader.startsWith('Bearer ')) {
         return json({ error: 'Unauthorized webhook test' }, 401);
       }
       const body = await request.json().catch(() => ({}));
       const rawWebhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : '';
-      if (!rawWebhookUrl) {
-        return json({ error: 'Missing webhookUrl for test ping' }, 400);
+      const urlCheck = isSafePublicWebhookUrl(rawWebhookUrl);
+      if (!urlCheck.ok || !urlCheck.url) {
+        return json({ error: urlCheck.error || 'Invalid webhookUrl' }, 400);
       }
-      let parsedTarget;
-      try {
-        parsedTarget = new URL(rawWebhookUrl);
-      } catch {
-        return json({ error: 'Invalid webhookUrl' }, 400);
-      }
-      if (parsedTarget.protocol !== 'https:' && parsedTarget.protocol !== 'http:') {
-        return json({ error: 'Webhook URL must use https or http' }, 400);
-      }
-      const hostLower = parsedTarget.hostname.toLowerCase();
-      if (
-        hostLower === 'localhost' ||
-        hostLower.endsWith('.local') ||
-        hostLower.endsWith('.internal') ||
-        /^127\./.test(hostLower) ||
-        /^10\./.test(hostLower) ||
-        /^192\.168\./.test(hostLower) ||
-        /^169\.254\./.test(hostLower) ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(hostLower) ||
-        hostLower === '0.0.0.0' ||
-        hostLower === '::1' ||
-        hostLower === '[::1]'
-      ) {
-        return json({ error: 'Private or loopback webhook host is not allowed' }, 400);
+
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      let storeDoc = null;
+      if (accessToken) {
+        storeDoc = await firestoreServiceGetDoc(env, accessToken, 'payStores', storeId, fetchImpl).catch(
+          () => null
+        );
       }
 
       const nowMs = Date.now();
+      const tsSec = Math.floor(nowMs / 1000);
       const pingPayload = {
         event: 'payverify.webhook_test',
         test: true,
-        storeId: webhookTestMatch[1],
-        storeName: typeof body.storeName === 'string' ? body.storeName.trim().slice(0, 80) : '',
+        storeId,
+        storeName:
+          typeof body.storeName === 'string' && body.storeName.trim()
+            ? body.storeName.trim().slice(0, 80)
+            : typeof storeDoc?.name === 'string'
+              ? storeDoc.name.trim().slice(0, 80)
+              : '',
         orderId: 'TEST_PING',
         status: 'paid',
         timestamp: new Date(nowMs).toISOString(),
       };
+      const pingBodyStr = JSON.stringify(pingPayload);
+      const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/plain, */*',
+        'X-PayVerify-Event': 'payverify.webhook_test',
+        'User-Agent': 'PayVerify-Webhook-Tester/1.0',
+      };
+      const signingSecret =
+        typeof storeDoc?.webhookSecret === 'string' && storeDoc.webhookSecret.trim()
+          ? storeDoc.webhookSecret.trim()
+          : '';
+      if (signingSecret) {
+        const sig = await signWebhookPayloadHmac(signingSecret, tsSec, pingBodyStr).catch(() => null);
+        if (sig) {
+          headers['X-PayVerify-Signature'] = sig.header;
+          headers['X-Webhook-Signature'] = sig.hex;
+          headers['X-PayVerify-Timestamp'] = String(tsSec);
+        }
+      }
 
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 8000);
-        const pingRes = await fetch(parsedTarget.toString(), {
+        const pingRes = await fetchImpl(urlCheck.url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json, text/plain, */*',
-            'X-PayVerify-Event': 'payverify.webhook_test',
-            'User-Agent': 'PayVerify-Webhook-Tester/1.0',
-          },
-          body: JSON.stringify(pingPayload),
+          headers,
+          body: pingBodyStr,
           signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -2976,6 +4081,495 @@ export default {
           isTestPing: true,
           error: errMessage,
         });
+      }
+    }
+
+    // Platform Subscription Checkout & Activation Endpoints (/subscription/*)
+    if (request.method === 'POST' && url.pathname === '/subscription/checkout') {
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json({ error: 'Configure Firestore Service Account credentials in Worker env.' }, 501);
+      }
+
+      try {
+        const body = await request.json().catch(() => ({}));
+        const authHeader = request.headers.get('Authorization') || '';
+        let callerUid = null;
+        if (authHeader.startsWith('Bearer ')) {
+          const tokenRes = await verifyFirebaseIdToken(
+            authHeader.slice(7).trim(),
+            env?.FIREBASE_PROJECT_ID || 'pay-verify-bd',
+            fetchImpl
+          );
+          if (tokenRes.ok) callerUid = tokenRes.claims.uid;
+        }
+
+        const itemType = body.itemType === 'addon' ? 'addon' : 'plan';
+        const billingCycle = body.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+        const subStoreId =
+          typeof body.subscriptionStoreId === 'string' && body.subscriptionStoreId.trim()
+            ? body.subscriptionStoreId.trim()
+            : 'store_platform_subscription';
+
+        const subStoreDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'payStores',
+          subStoreId,
+          fetchImpl
+        );
+        if (!subStoreDoc) {
+          return json({ error: 'সাবস্ক্রিপশন স্টোর পাওয়া যায়নি।' }, 404);
+        }
+
+        let basePriceBdt = 0;
+        let itemName = '';
+        let planId = typeof body.planId === 'string' && body.planId.trim() ? body.planId.trim() : null;
+        let addonId = typeof body.addonId === 'string' && body.addonId.trim() ? body.addonId.trim() : null;
+
+        if (itemType === 'plan') {
+          if (!planId) return json({ error: 'প্ল্যান নির্বাচন করুন।' }, 400);
+          const planDoc = await firestoreServiceGetDoc(env, accessToken, 'payPlans', planId, fetchImpl);
+          if (!planDoc || planDoc.archived) {
+            return json({ error: 'এই প্ল্যানটি উপলব্ধ নয়।' }, 404);
+          }
+          basePriceBdt =
+            billingCycle === 'yearly' ? Number(planDoc.priceYearly || 0) : Number(planDoc.priceMonthly || 0);
+          itemName = String(planDoc.name || planId);
+        } else {
+          if (!addonId) return json({ error: 'অ্যাড-অন নির্বাচন করুন।' }, 400);
+          const addonDoc = await firestoreServiceGetDoc(env, accessToken, 'payAddons', addonId, fetchImpl);
+          if (!addonDoc || addonDoc.active === false) {
+            return json({ error: 'এই অ্যাড-অনটি উপলব্ধ নয়।' }, 404);
+          }
+          basePriceBdt = Number(addonDoc.price || 0);
+          itemName = String(addonDoc.name || addonId);
+        }
+
+        if (!Number.isFinite(basePriceBdt) || basePriceBdt <= 0) {
+          return json({ error: 'এই প্যাকেজের মূল্য এখনো নির্ধারণ করা হয়নি।' }, 400);
+        }
+
+        const nowMs = Date.now();
+        let discountPct = 0;
+        const cleanCoupon =
+          typeof body.couponCode === 'string' && body.couponCode.trim()
+            ? body.couponCode.trim().toUpperCase().slice(0, 32)
+            : null;
+        if (cleanCoupon) {
+          const couponDoc = await firestoreServiceGetDoc(
+            env,
+            accessToken,
+            'payCoupons',
+            cleanCoupon,
+            fetchImpl
+          ).catch(() => null);
+          if (couponDoc && couponDoc.active !== false) {
+            const pct = Number(couponDoc.percentOff || 0);
+            if (pct > 0 && pct <= 95) discountPct = pct;
+          }
+        }
+
+        const finalBdt = Math.max(1, Math.round(basePriceBdt * (1 - discountPct / 100)));
+        const amountPaisa = finalBdt * 100;
+        const payablePaisa = amountPaisa;
+
+        const cleanMethod = WORKER_WALLET_METHODS.includes(String(body.method || '').toLowerCase())
+          ? String(body.method).toLowerCase()
+          : null;
+        const checkout = buildWorkerStoreCheckoutPayload(subStoreDoc);
+        const chosenNumber = cleanMethod ? checkout.methodNumbers[cleanMethod]?.number || '' : '';
+
+        const purchaseId = `sub_${nowMs.toString(36)}_${generateRandomHex(5)}`;
+        const sessionId = `pss_${generateRandomHex(10)}`;
+        const reference = `PV-SUB-${purchaseId.slice(-6).toUpperCase()}`;
+        const expiresAtMs = nowMs + 20 * 60_000;
+
+        const returnOrigin = sanitizeWorkerRedirectUrl(body.returnOrigin) || 'https://pay-verify-bd.web.app';
+        const buyerPhone = normalizePhoneDigits(body.buyerPhone || '');
+        const buyerEmail =
+          typeof body.buyerEmail === 'string' && body.buyerEmail.trim()
+            ? body.buyerEmail.trim().toLowerCase().slice(0, 160)
+            : null;
+        const buyerName =
+          typeof body.buyerName === 'string' && body.buyerName.trim()
+            ? body.buyerName.trim().slice(0, 80)
+            : '';
+
+        await firestoreServiceCreateDoc(
+          env,
+          accessToken,
+          'paySessions',
+          sessionId,
+          {
+            accountId: String(subStoreDoc.accountId || 'platform'),
+            ownerUid: String(subStoreDoc.ownerUid || subStoreDoc.accountId || 'platform'),
+            storeId: subStoreId,
+            orderId: reference,
+            displayOrderId: reference,
+            method: cleanMethod,
+            methodLocked: Boolean(cleanMethod),
+            number: chosenNumber,
+            amountPaisa,
+            payablePaisa,
+            status: 'waiting',
+            trxId: null,
+            sender: null,
+            buyerEmail,
+            successUrl: returnOrigin,
+            failUrl: returnOrigin,
+            createdAt: nowMs,
+            expiresAt: expiresAtMs,
+            paidAt: null,
+            cancelledAt: null,
+            source: 'kenax',
+            manual: false,
+            subscriptionRefAccountId: callerUid || (typeof body.accountId === 'string' ? body.accountId : null),
+            subscriptionItemName: itemName,
+            subscriptionItemType: itemType,
+            couponCode: cleanCoupon,
+            isTest: false,
+            simulated: false,
+            webhookFired: false,
+          },
+          ['updatedAt'],
+          fetchImpl
+        );
+
+        await firestoreServiceCreateDoc(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          purchaseId,
+          {
+            purchaseId,
+            sessionId,
+            reference,
+            accountId: callerUid || (typeof body.accountId === 'string' ? body.accountId : null),
+            itemType,
+            planId,
+            planName: itemName,
+            addonId,
+            billingCycle,
+            buyerName,
+            buyerPhone,
+            buyerEmail,
+            amountPaisa,
+            payablePaisa,
+            couponCode: cleanCoupon,
+            status: 'waiting',
+            trxId: null,
+            claimToken: null,
+            claimTokenHash: null,
+            claimTokenExpiresAt: null,
+            claimed: false,
+            claimedByUid: null,
+            claimedAt: null,
+            createdAt: nowMs,
+            expiresAt: expiresAtMs,
+          },
+          ['updatedAt'],
+          fetchImpl
+        );
+
+        return json({
+          ok: true,
+          purchaseId,
+          reference,
+          orderId: reference,
+          sessionId,
+          payablePaisa,
+          expiresAt: expiresAtMs,
+        });
+      } catch {
+        return json({ error: 'সাবস্ক্রিপশন চেকআউট তৈরি করা যায়নি।' }, 500);
+      }
+    }
+
+    const subStatusMatch = url.pathname.match(/^\/subscription\/purchase\/([a-zA-Z0-9_-]{1,128})\/status$/);
+    if (request.method === 'GET' && subStatusMatch) {
+      const purchaseId = subStatusMatch[1];
+      const sessionId = (url.searchParams.get('sessionId') || '').trim();
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json({ error: 'Configure Firestore Service Account credentials in Worker env.' }, 501);
+      }
+
+      try {
+        const purchaseDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          purchaseId,
+          fetchImpl
+        );
+        if (!purchaseDoc) return json({ error: 'Purchase not found' }, 404);
+
+        const linkedSessionId = sessionId || String(purchaseDoc.sessionId || '');
+        const sessionDoc = linkedSessionId
+          ? await firestoreServiceGetDoc(env, accessToken, 'paySessions', linkedSessionId, fetchImpl)
+          : null;
+        const nowMs = Date.now();
+        const sessStatus = sessionDoc ? String(sessionDoc.status || 'waiting').toLowerCase() : String(purchaseDoc.status || 'waiting');
+        let effectiveStatus = sessStatus;
+        const exp = parseWorkerTimestampMs(sessionDoc?.expiresAt ?? purchaseDoc.expiresAt) ?? 0;
+        if (sessStatus === 'waiting' && exp > 0 && nowMs > exp) effectiveStatus = 'expired';
+
+        let claimToken = null;
+        if (effectiveStatus === 'paid' && !purchaseDoc.claimed) {
+          if (typeof purchaseDoc.claimToken === 'string' && purchaseDoc.claimToken.length >= 12) {
+            claimToken = purchaseDoc.claimToken;
+          } else {
+            claimToken = `pvc_${generateRandomAlphaNum(28)}`;
+            const claimTokenHash = await sha256Hex(claimToken);
+            await firestoreServicePatchDoc(
+              env,
+              accessToken,
+              'paySubscriptionPurchases',
+              purchaseId,
+              {
+                status: 'paid',
+                trxId: sessionDoc?.trxId || purchaseDoc.trxId || null,
+                paidAt: parseWorkerTimestampMs(sessionDoc?.paidAt) ?? nowMs,
+                claimToken,
+                claimTokenHash,
+                claimTokenExpiresAt: nowMs + 7 * 24 * 60 * 60 * 1000,
+              },
+              ['updatedAt'],
+              fetchImpl
+            ).catch(() => {});
+          }
+        }
+
+        return json({
+          status: effectiveStatus,
+          trxId: sessionDoc?.trxId || purchaseDoc.trxId || null,
+          claimToken: effectiveStatus === 'paid' && !purchaseDoc.claimed ? claimToken : null,
+          planId: purchaseDoc.planId || null,
+          planName: purchaseDoc.planName || null,
+          buyerEmail: purchaseDoc.buyerEmail || null,
+          failureReason: sessionDoc?.failureReason || null,
+          expectedAmountPaisa: sessionDoc?.expectedAmountPaisa ?? purchaseDoc.payablePaisa ?? null,
+          receivedAmountPaisa: sessionDoc?.receivedAmountPaisa ?? null,
+        });
+      } catch {
+        return json({ error: 'সাবস্ক্রিপশন স্ট্যাটাস যাচাই করা যায়নি।' }, 500);
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/subscription/claim/validate') {
+      const purchaseId = (url.searchParams.get('purchaseId') || '').trim();
+      const token = (url.searchParams.get('token') || '').trim();
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json({ valid: false, reason: 'service_account_unconfigured' }, 501);
+      }
+      if (!purchaseId || !token) return json({ valid: false, reason: 'missing_params' }, 400);
+
+      try {
+        const purchaseDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          purchaseId,
+          fetchImpl
+        );
+        const nowMs = Date.now();
+        const tokenHash = await sha256Hex(token);
+        const exp = parseWorkerTimestampMs(purchaseDoc?.claimTokenExpiresAt) ?? 0;
+        if (
+          !purchaseDoc ||
+          purchaseDoc.status !== 'paid' ||
+          purchaseDoc.claimed === true ||
+          !purchaseDoc.claimTokenHash ||
+          purchaseDoc.claimTokenHash !== tokenHash ||
+          (exp > 0 && nowMs > exp)
+        ) {
+          return json({ valid: false, reason: 'invalid_or_used' }, 400);
+        }
+        return json({
+          valid: true,
+          planId: purchaseDoc.planId || undefined,
+          planName: purchaseDoc.planName || undefined,
+          buyerName: purchaseDoc.buyerName || undefined,
+          buyerEmail: purchaseDoc.buyerEmail || undefined,
+          billingCycle: purchaseDoc.billingCycle === 'yearly' ? 'yearly' : 'monthly',
+        });
+      } catch {
+        return json({ valid: false, reason: 'server_error' }, 500);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/subscription/claim') {
+      const authHeader = request.headers.get('Authorization') || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        return json({ ok: false, error: 'অনুগ্রহ করে পুনরায় সাইন ইন করুন।' }, 401);
+      }
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const tokenResult = await verifyFirebaseIdToken(
+        authHeader.slice(7).trim(),
+        env?.FIREBASE_PROJECT_ID || 'pay-verify-bd',
+        fetchImpl
+      );
+      if (!tokenResult.ok) {
+        return json({ ok: false, error: tokenResult.error }, 401);
+      }
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json({ ok: false, error: 'Configure Firestore Service Account credentials.' }, 501);
+      }
+
+      try {
+        const body = await request.json().catch(() => ({}));
+        const purchaseId = typeof body.purchaseId === 'string' ? body.purchaseId.trim() : '';
+        const claimToken = typeof body.claimToken === 'string' ? body.claimToken.trim() : '';
+        if (!purchaseId || !claimToken) {
+          return json({ ok: false, error: 'এই লিংকটি সঠিক নয়।' }, 400);
+        }
+
+        const purchaseDoc = await firestoreServiceGetDoc(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          purchaseId,
+          fetchImpl
+        );
+        const nowMs = Date.now();
+        const tokenHash = await sha256Hex(claimToken);
+        const exp = parseWorkerTimestampMs(purchaseDoc?.claimTokenExpiresAt) ?? 0;
+        if (
+          !purchaseDoc ||
+          purchaseDoc.status !== 'paid' ||
+          purchaseDoc.claimed === true ||
+          !purchaseDoc.claimTokenHash ||
+          purchaseDoc.claimTokenHash !== tokenHash ||
+          (exp > 0 && nowMs > exp)
+        ) {
+          return json({ ok: false, error: 'এই লিংকটি আর ব্যবহার করা যাবে না।' }, 400);
+        }
+
+        const planDoc = purchaseDoc.planId
+          ? await firestoreServiceGetDoc(env, accessToken, 'payPlans', String(purchaseDoc.planId), fetchImpl)
+          : null;
+        const durationDays = purchaseDoc.billingCycle === 'yearly' ? 365 : 30;
+        const paidUntilMs = nowMs + durationDays * 24 * 60 * 60 * 1000;
+        const uid = tokenResult.claims.uid;
+
+        await firestoreServicePatchDoc(
+          env,
+          accessToken,
+          'payAccounts',
+          uid,
+          {
+            planStatus: 'active',
+            planId: purchaseDoc.planId || null,
+            paidUntil: paidUntilMs,
+            ...(planDoc?.dailySessionCap !== undefined
+              ? { dailySessionCap: Math.max(0, Math.trunc(Number(planDoc.dailySessionCap))) }
+              : {}),
+            ...(typeof body.displayName === 'string' && body.displayName.trim()
+              ? { displayName: body.displayName.trim().slice(0, 80) }
+              : {}),
+          },
+          ['updatedAt'],
+          fetchImpl
+        );
+
+        await firestoreServicePatchDoc(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          purchaseId,
+          {
+            claimed: true,
+            claimedByUid: uid,
+            claimedAt: nowMs,
+            claimToken: null,
+            claimTokenHash: null,
+            accountId: uid,
+          },
+          ['updatedAt'],
+          fetchImpl
+        );
+
+        return json({
+          ok: true,
+          planName: purchaseDoc.planName || planDoc?.name || 'প্যাকেজ',
+        });
+      } catch {
+        return json({ ok: false, error: 'প্যাকেজ সক্রিয় করা যায়নি।' }, 500);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/subscription/recover') {
+      const fetchImpl = typeof env?.__fetchImpl === 'function' ? env.__fetchImpl : fetch;
+      const accessToken =
+        env?.__serviceAccountToken ||
+        (await getGoogleServiceAccountAccessToken(env, fetchImpl).catch(() => null));
+      if (!accessToken) {
+        return json({ ok: false, error: 'service_account_unconfigured' }, 501);
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const phone = normalizePhoneDigits(body.phone || '');
+        const trxId = String(body.trxId || '').trim().toUpperCase();
+        if (!phone || !trxId) {
+          return json({ ok: false, error: 'not_found' }, 404);
+        }
+        const rows = await firestoreServiceQueryFieldEqual(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          'buyerPhone',
+          phone,
+          20,
+          fetchImpl
+        );
+        const nowMs = Date.now();
+        const match = rows.find((r) => {
+          const p = r.data;
+          if (!p || p.status !== 'paid' || p.claimed === true) return false;
+          if (String(p.trxId || '').trim().toUpperCase() !== trxId) return false;
+          const created = parseWorkerTimestampMs(p.createdAt) ?? 0;
+          return !created || nowMs <= created + 7 * 24 * 60 * 60 * 1000;
+        });
+        if (!match) {
+          return json({ ok: false, error: 'not_found' }, 404);
+        }
+        const freshToken = `pvc_${generateRandomAlphaNum(28)}`;
+        const freshHash = await sha256Hex(freshToken);
+        await firestoreServicePatchDoc(
+          env,
+          accessToken,
+          'paySubscriptionPurchases',
+          match.id,
+          {
+            claimToken: freshToken,
+            claimTokenHash: freshHash,
+            claimTokenExpiresAt: nowMs + 7 * 24 * 60 * 60 * 1000,
+          },
+          ['updatedAt'],
+          fetchImpl
+        );
+        return json({
+          ok: true,
+          purchaseId: match.id,
+          claimToken: freshToken,
+          planName: match.data.planName || '',
+        });
+      } catch {
+        return json({ ok: false, error: 'not_found' }, 404);
       }
     }
 

@@ -1070,21 +1070,6 @@ export const PRE_CLAIM_POLL_INTERVAL_MS = 5_000;
 export const CLAIM_ACTIVE_POLL_INTERVAL_MS = 3_000;
 export const CLAIM_BACKGROUND_POLL_INTERVAL_MS = 10_000;
 export const PAID_REDIRECT_DELAY_SECONDS = 5;
-export const CANCELLED_REDIRECT_DELAY_SECONDS = 3;
-
-export function buildWalletPaymentQrPayload(params: {
-  method: WalletMethod;
-  number: string;
-  payablePaisa: number;
-}): string {
-  const brandName = CHECKOUT_METHOD_BRANDS[params.method]?.name ?? params.method;
-  const cleanNumber = String(params.number || '').trim();
-  const safePaisa = Math.max(0, Math.trunc(Number(params.payablePaisa || 0)));
-  const amount =
-    safePaisa % 100 === 0 ? String(safePaisa / 100) : (safePaisa / 100).toFixed(2);
-  if (!cleanNumber) return '';
-  return `${brandName}\nNumber: ${cleanNumber}\nAmount: ${amount} BDT`;
-}
 
 const BN_DIGIT_TO_ASCII: Record<string, string> = {
   '০': '0',

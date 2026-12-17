@@ -6,8 +6,10 @@ import {
   buildWorkerStoreCheckoutPayload,
   default as paymentWorker,
   evaluateWorkerSessionCancel,
+  evaluateWorkerSmsMatch,
   sanitizeWorkerRedirectUrl,
   validateWorkerStoreSettingsPayload,
+  validateWorkerStoreWebhookPayload,
 } from '../../worker/payment-worker.js';
 import {
   buildActionHeadlineBn,
@@ -19,9 +21,7 @@ import {
   buildMerchantReturnUrl,
   buildPaymentSlipFileName,
   buildTrxIdHintBn,
-  buildWalletPaymentQrPayload,
   BUTTON_WAITING_LABEL_BN,
-  CANCELLED_REDIRECT_DELAY_SECONDS,
   CLAIM_ACTIVE_POLL_INTERVAL_MS,
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
   CLAIM_WAIT_TIMEOUT_MS,
@@ -1774,36 +1774,213 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
     assert.equal(fetched.failUrl, 'https://xadik.example/fail');
   });
 
-  it('builds scannable wallet QR payload and wires QR, cancel return link, and 3s countdown into HostedPaymentPage', () => {
-    assert.equal(CANCELLED_REDIRECT_DELAY_SECONDS, 3);
-    assert.equal(
-      buildWalletPaymentQrPayload({
-        method: 'bkash',
-        number: '01711223344',
-        payablePaisa: 50000,
-      }),
-      'bKash\nNumber: 01711223344\nAmount: 500 BDT'
-    );
-    assert.equal(
-      buildWalletPaymentQrPayload({
-        method: 'nagad',
-        number: '01811223344',
-        payablePaisa: 12550,
-      }),
-      'Nagad\nNumber: 01811223344\nAmount: 125.50 BDT'
-    );
-
+  it('removes auto-generated mobile QR and cancelled auto-redirect while keeping Bangla QR and clickable cancel return link', () => {
     const hostedSrc = readFileSync(
       new URL('../components/HostedPaymentPage.tsx', import.meta.url),
       'utf8'
     );
-    assert.ok(hostedSrc.includes("import QRCode from 'qrcode';"));
-    assert.ok(hostedSrc.includes('methodQrDataUrl'));
-    assert.ok(hostedSrc.includes('checkout-method-qr-image'));
-    assert.ok(hostedSrc.includes('checkout-cancelled-redirect-countdown'));
-    assert.ok(hostedSrc.includes('CANCELLED_REDIRECT_DELAY_SECONDS'));
+    const flowSrc = readFileSync(
+      new URL('./checkoutFlow.ts', import.meta.url),
+      'utf8'
+    );
+    assert.equal(hostedSrc.includes("import QRCode from 'qrcode'"), false);
+    assert.equal(hostedSrc.includes('methodQrDataUrl'), false);
+    assert.equal(hostedSrc.includes('checkout-method-qr-box'), false);
+    assert.equal(hostedSrc.includes('checkout-method-qr-image'), false);
+    assert.equal(hostedSrc.includes('checkout-cancelled-redirect-countdown'), false);
+    assert.equal(flowSrc.includes('buildWalletPaymentQrPayload'), false);
+    assert.equal(flowSrc.includes('CANCELLED_REDIRECT_DELAY_SECONDS'), false);
+
+    // Merchant-configured Bangla QR and clickable return link remain intact
+    assert.ok(hostedSrc.includes("activeCategory === 'bangla_qr'"));
+    assert.ok(hostedSrc.includes('storeBanglaQr'));
     assert.ok(hostedSrc.includes('<a\n            href={safeHref}'));
     assert.ok(hostedSrc.includes('checkout-cancelled-return-btn'));
+  });
+
+  it('Worker blocks claim/SMS matching on cancelled or expired sessions and refuses cancelling expired sessions', async () => {
+    const nowMs = Date.now();
+
+    const expiredCancel = evaluateWorkerSessionCancel(
+      { status: 'waiting', expiresAt: nowMs - 5_000, failUrl: 'https://shop.example/fail' },
+      nowMs
+    );
+    assert.equal(expiredCancel.ok, false);
+    assert.equal(expiredCancel.httpStatus, 409);
+    assert.equal(expiredCancel.status, 'expired');
+
+    const cancelledSmsCheck = evaluateWorkerSmsMatch({
+      session: {
+        status: 'cancelled',
+        accountId: 'acc_1',
+        storeId: 'store_1',
+        payablePaisa: 50000,
+        expiresAtMs: nowMs + 60_000,
+      },
+      sms: {
+        accountId: 'acc_1',
+        method: 'bkash',
+        trxId: 'TRX987654',
+        amountPaisa: 50000,
+      },
+      store: { status: 'active' },
+      nowMs,
+    });
+    assert.equal(cancelledSmsCheck.ok, false);
+    assert.equal(cancelledSmsCheck.httpStatus, 409);
+    assert.equal(cancelledSmsCheck.failureCode, 'cancelled');
+
+    const sessionDocs = new Map<string, Record<string, unknown>>([
+      [
+        'ps_cancelled_1',
+        {
+          fields: {
+            status: { stringValue: 'cancelled' },
+            storeId: { stringValue: 'store_1' },
+            accountId: { stringValue: 'acc_1' },
+            expiresAt: { integerValue: String(nowMs + 60_000) },
+            payablePaisa: { integerValue: '50000' },
+          },
+        },
+      ],
+      [
+        'ps_expired_1',
+        {
+          fields: {
+            status: { stringValue: 'waiting' },
+            storeId: { stringValue: 'store_1' },
+            accountId: { stringValue: 'acc_1' },
+            expiresAt: { integerValue: String(nowMs - 10_000) },
+            payablePaisa: { integerValue: '50000' },
+          },
+        },
+      ],
+    ]);
+
+    const mockFetch: typeof fetch = async (input) => {
+      const targetUrl = String(input);
+      const match = targetUrl.match(/\/documents\/paySessions\/([^/?]+)/);
+      if (match) {
+        const doc = sessionDocs.get(decodeURIComponent(match[1]));
+        if (doc) {
+          return new Response(JSON.stringify(doc), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      }
+      return new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 });
+    };
+
+    const workerEnv = {
+      __serviceAccountToken: 'test-service-token',
+      __fetchImpl: mockFetch,
+    };
+
+    const claimCancelledRes = await paymentWorker.fetch(
+      new Request('https://worker.example/session/ps_cancelled_1/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trxId: 'TRX11223344', method: 'bkash' }),
+      }),
+      workerEnv
+    );
+    assert.equal(claimCancelledRes.status, 409);
+    const claimCancelledBody = (await claimCancelledRes.json()) as Record<string, unknown>;
+    assert.equal(claimCancelledBody.status, 'cancelled');
+
+    const claimExpiredRes = await paymentWorker.fetch(
+      new Request('https://worker.example/session/ps_expired_1/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trxId: 'TRX11223344', method: 'bkash' }),
+      }),
+      workerEnv
+    );
+    assert.equal(claimExpiredRes.status, 410);
+    const claimExpiredBody = (await claimExpiredRes.json()) as Record<string, unknown>;
+    assert.equal(claimExpiredBody.status, 'expired');
+  });
+
+  it('Worker signs webhook test pings with stored webhookSecret via HMAC-SHA256', async () => {
+    const secret = 'whsec_AbCdEfGhIjKlMnOpQrStUvWxYz123456BuXn';
+    const hashBytes = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret))
+    );
+    const hashHex = Array.from(hashBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const validated = validateWorkerStoreWebhookPayload({
+      webhookUrl: 'https://receiver.example/webhook',
+      webhookSecret: secret,
+      webhookSecretHash: hashHex,
+      webhookSecretTail: 'BuXn',
+    });
+    assert.equal(validated.ok, true);
+    assert.equal(validated.patch?.webhookSecret, secret);
+
+    let capturedSigHeader = '';
+    let capturedBody = '';
+    const mockFetch: typeof fetch = async (input, init) => {
+      const targetUrl = String(input);
+      if (targetUrl.includes('/documents/payStores/store_sig_test')) {
+        return new Response(
+          JSON.stringify({
+            name: 'projects/pay-verify-bd/databases/db/documents/payStores/store_sig_test',
+            fields: {
+              name: { stringValue: 'Demo Merchant' },
+              webhookUrl: { stringValue: 'https://receiver.example/webhook' },
+              webhookSecret: { stringValue: secret },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (targetUrl === 'https://receiver.example/webhook') {
+        const hdrs = new Headers(init?.headers);
+        capturedSigHeader = hdrs.get('X-PayVerify-Signature') || '';
+        capturedBody = String(init?.body || '');
+        return new Response(JSON.stringify({ received: true }), { status: 200 });
+      }
+      return new Response('Not mocked', { status: 500 });
+    };
+
+    const res = await paymentWorker.fetch(
+      new Request('https://worker.example/store/store_sig_test/webhook/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer mock_firebase_id_token',
+        },
+        body: JSON.stringify({
+          webhookUrl: 'https://receiver.example/webhook',
+          storeName: 'Demo Merchant',
+        }),
+      }),
+      { __serviceAccountToken: 'test-service-token', __fetchImpl: mockFetch }
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.ok, true);
+    assert.match(capturedSigHeader, /^t=\d+,v1=[a-f0-9]{64}$/);
+    const tsPart = capturedSigHeader.split(',')[0].slice(2);
+    const sigHex = capturedSigHeader.split(',')[1].slice(3);
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = new Uint8Array(sigHex.match(/.{2}/g)!.map((h) => parseInt(h, 16)));
+    const verified = await crypto.subtle.verify(
+      'HMAC',
+      hmacKey,
+      sigBytes,
+      new TextEncoder().encode(`${tsPart}.${capturedBody}`)
+    );
+    assert.equal(verified, true);
   });
 });
 
