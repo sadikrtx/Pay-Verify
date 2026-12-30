@@ -310,16 +310,20 @@ import {
   enforceEnabledRequiresSavedNumber,
   isValidLogoDataUrl,
   MAX_CLAIM_WAIT_SECONDS,
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   MIN_CLAIM_WAIT_SECONDS,
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
   normalizeStoreSocialLinks,
   sanitizeCustomInstruction,
   syncLegacyNumbersFromAccounts,
+  validateRedirectDelaySecondsInput,
   validateStoreBanglaQr,
   validateStoreBankDetails,
   validateStoreLogoUrl,
@@ -571,6 +575,8 @@ interface PayVerifyContextValue {
       numberEnabled?: WalletEnabledMap;
       uniquePaisa: boolean;
       sessionMinutes: number;
+      cancelRedirectDelaySeconds?: number;
+      successRedirectDelaySeconds?: number;
       logoUrl: string;
       logoDataUrl?: string;
       websiteUrl?: string;
@@ -6224,6 +6230,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         numberEnabled?: WalletEnabledMap;
         uniquePaisa: boolean;
         sessionMinutes: number;
+        cancelRedirectDelaySeconds?: number;
+        successRedirectDelaySeconds?: number;
         logoUrl: string;
         logoDataUrl?: string;
         websiteUrl?: string;
@@ -6269,6 +6277,34 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       );
 
       const sessionMinutes = Math.min(120, Math.max(5, Math.trunc(Number(input.sessionMinutes) || 15)));
+      let cancelRedirectDelaySeconds = normalizeRedirectDelaySeconds(
+        target.cancelRedirectDelaySeconds,
+        DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+      );
+      if (input.cancelRedirectDelaySeconds !== undefined) {
+        const cancelCheck = validateRedirectDelaySecondsInput(
+          input.cancelRedirectDelaySeconds,
+          DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+        );
+        if (!cancelCheck.valid) {
+          throw new Error(cancelCheck.errorBn || '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।');
+        }
+        cancelRedirectDelaySeconds = cancelCheck.value;
+      }
+      let successRedirectDelaySeconds = normalizeRedirectDelaySeconds(
+        target.successRedirectDelaySeconds,
+        DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+      );
+      if (input.successRedirectDelaySeconds !== undefined) {
+        const successCheck = validateRedirectDelaySecondsInput(
+          input.successRedirectDelaySeconds,
+          DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+        );
+        if (!successCheck.valid) {
+          throw new Error(successCheck.errorBn || '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।');
+        }
+        successRedirectDelaySeconds = successCheck.value;
+      }
       const logoCheck = validateStoreLogoUrl(input.logoUrl);
       if (!logoCheck.valid) {
         throw new Error(logoCheck.errorBn || 'লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
@@ -6316,6 +6352,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         numberEnabled: syncedEnabled,
         uniquePaisa: Boolean(input.uniquePaisa),
         sessionMinutes,
+        cancelRedirectDelaySeconds,
+        successRedirectDelaySeconds,
         logoUrl,
         logoDataUrl,
         websiteUrl,
@@ -6345,6 +6383,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               numberEnabled: syncedEnabled,
               uniquePaisa: Boolean(input.uniquePaisa),
               sessionMinutes,
+              cancelRedirectDelaySeconds,
+              successRedirectDelaySeconds,
               logoUrl,
               logoDataUrl,
               websiteUrl,
@@ -6386,6 +6426,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         numberEnabled: syncedEnabled,
         uniquePaisa: Boolean(input.uniquePaisa),
         sessionMinutes,
+        cancelRedirectDelaySeconds,
+        successRedirectDelaySeconds,
         logoUrl,
         logoDataUrl,
         websiteUrl,

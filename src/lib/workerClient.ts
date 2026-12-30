@@ -10,9 +10,12 @@ import type {
   WorkerSessionStatusResponse,
 } from '../types/payment';
 import {
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   isValidLogoDataUrl,
   normalizeClaimWaitSeconds,
   normalizePaymentActionType,
+  normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
@@ -342,6 +345,14 @@ export async function fetchSessionStatus(
           ? sanitizeRedirectUrl(data.returnUrl)
           : null,
     failUrl: typeof data.failUrl === 'string' ? sanitizeRedirectUrl(data.failUrl) : null,
+    cancelRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+      data.cancelRedirectDelaySeconds,
+      DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+    ),
+    successRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+      data.successRedirectDelaySeconds,
+      DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+    ),
     enabledMethods: rawEnabled,
     ...(data.paymentCategories && typeof data.paymentCategories === 'object'
       ? { paymentCategories: normalizeStorePaymentCategories(data.paymentCategories) }

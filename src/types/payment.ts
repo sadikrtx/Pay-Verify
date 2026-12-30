@@ -365,6 +365,8 @@ export interface PayStoreDoc {
   banglaQr?: StoreBanglaQrConfig;
   uniquePaisa: boolean;
   sessionMinutes: number;
+  cancelRedirectDelaySeconds?: number;
+  successRedirectDelaySeconds?: number;
   storeKeyHash: string;
   storeKeyLegacy?: boolean;
   storeKeyCreatedAtMs?: number | null;
@@ -666,6 +668,8 @@ export interface WorkerSessionStatusResponse {
   uniquePaisa?: boolean;
   successUrl?: string | null;
   failUrl?: string | null;
+  cancelRedirectDelaySeconds?: number;
+  successRedirectDelaySeconds?: number;
   enabledMethods?: WalletMethod[];
   paymentCategories?: StorePaymentCategories;
   bankDetails?: StoreBankDetails;

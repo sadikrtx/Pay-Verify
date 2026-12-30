@@ -27,7 +27,9 @@ import {
   CLAIM_WAIT_TIMEOUT_MS,
   computeClaimWaitProgress,
   computeSquareCropRect,
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
   DEFAULT_CLAIM_WAIT_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   deleteMethodNumberRow,
   enforceEnabledRequiresSavedNumber,
   evaluateShopReturnUrl,
@@ -48,6 +50,7 @@ import {
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
@@ -69,6 +72,7 @@ import {
   toggleStoreMethodEnabled,
   UNSAFE_RETURN_URL_MSG_BN,
   validateClaimWaitSecondsInput,
+  validateRedirectDelaySecondsInput,
   validateSenderPhone,
   validateStoreBanglaQr,
   validateStoreBankDetails,
@@ -1276,8 +1280,9 @@ describe('Prompt 18: Payment Success Experience, Slip Generation & Human display
     assert.ok(adminActivitySrc.includes('resolvePrimaryOrderId'));
   });
 
-  it('Case 2: success page enforces 5-second countdown with progress bar, immediate return button, and pause on slip/copy interaction', () => {
-    assert.equal(PAID_REDIRECT_DELAY_SECONDS, 5);
+  it('Case 2: success page enforces configurable countdown (default 8s) with progress bar, immediate return button, and pause on slip/copy interaction', () => {
+    assert.equal(DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS, 8);
+    assert.equal(DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS, 5);
     const hostedSrc = readFileSync(
       new URL('../components/HostedPaymentPage.tsx', import.meta.url),
       'utf8'
@@ -1288,7 +1293,8 @@ describe('Prompt 18: Payment Success Experience, Slip Generation & Human display
     assert.ok(hostedSrc.includes('countdownProgressPct'));
     assert.ok(hostedSrc.includes('checkout-paid-redirect-countdown'));
     assert.ok(hostedSrc.includes('setAutoRedirectCancelled(true)'));
-    assert.ok(hostedSrc.includes('PAID_REDIRECT_DELAY_SECONDS'));
+    assert.ok(hostedSrc.includes('DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS'));
+    assert.ok(hostedSrc.includes('DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS'));
   });
 
   it('Case 3: slip data & filename include all required fields, mask sender digits, support TEST badge, and never expose secrets or worker URL', () => {
@@ -1774,7 +1780,7 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
     assert.equal(fetched.failUrl, 'https://xadik.example/fail');
   });
 
-  it('removes auto-generated mobile QR and cancelled auto-redirect while keeping Bangla QR and clickable cancel return link', () => {
+  it('removes auto-generated mobile QR while keeping Bangla QR, clickable cancel return link, and per-store cancel countdown', () => {
     const hostedSrc = readFileSync(
       new URL('../components/HostedPaymentPage.tsx', import.meta.url),
       'utf8'
@@ -1787,15 +1793,15 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
     assert.equal(hostedSrc.includes('methodQrDataUrl'), false);
     assert.equal(hostedSrc.includes('checkout-method-qr-box'), false);
     assert.equal(hostedSrc.includes('checkout-method-qr-image'), false);
-    assert.equal(hostedSrc.includes('checkout-cancelled-redirect-countdown'), false);
     assert.equal(flowSrc.includes('buildWalletPaymentQrPayload'), false);
-    assert.equal(flowSrc.includes('CANCELLED_REDIRECT_DELAY_SECONDS'), false);
 
-    // Merchant-configured Bangla QR and clickable return link remain intact
+    // Merchant-configured Bangla QR, clickable return link, and configurable per-store cancel countdown remain intact
     assert.ok(hostedSrc.includes("activeCategory === 'bangla_qr'"));
     assert.ok(hostedSrc.includes('storeBanglaQr'));
     assert.ok(hostedSrc.includes('<a\n            href={safeHref}'));
     assert.ok(hostedSrc.includes('checkout-cancelled-return-btn'));
+    assert.ok(hostedSrc.includes('checkout-cancelled-redirect-countdown'));
+    assert.ok(flowSrc.includes('DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS'));
   });
 
   it('Worker blocks claim/SMS matching on cancelled or expired sessions and refuses cancelling expired sessions', async () => {
@@ -1981,6 +1987,153 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
       new TextEncoder().encode(`${tsPart}.${capturedBody}`)
     );
     assert.equal(verified, true);
+  });
+
+  it('Prompt 67: validates and normalizes per-store auto-redirect delays (defaults 5/8, 0..60, rejects invalid)', () => {
+    assert.equal(DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS, 5);
+    assert.equal(DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS, 8);
+
+    assert.equal(normalizeRedirectDelaySeconds(undefined, 5), 5);
+    assert.equal(normalizeRedirectDelaySeconds(null, 8), 8);
+    assert.equal(normalizeRedirectDelaySeconds('', 8), 8);
+    assert.equal(normalizeRedirectDelaySeconds(0, 5), 0);
+    assert.equal(normalizeRedirectDelaySeconds('0', 8), 0);
+    assert.equal(normalizeRedirectDelaySeconds('১২', 5), 12);
+    assert.equal(normalizeRedirectDelaySeconds(60, 5), 60);
+    assert.equal(normalizeRedirectDelaySeconds(-3, 5), 0);
+    assert.equal(normalizeRedirectDelaySeconds(99, 8), 60);
+    assert.equal(normalizeRedirectDelaySeconds('invalid', 8), 8);
+    assert.equal(normalizeRedirectDelaySeconds(true, 5), 5);
+
+    assert.equal(validateRedirectDelaySecondsInput('0', 5).valid, true);
+    assert.equal(validateRedirectDelaySecondsInput('0', 5).value, 0);
+    assert.equal(validateRedirectDelaySecondsInput('60', 8).valid, true);
+    assert.equal(validateRedirectDelaySecondsInput('১৫', 8).value, 15);
+    assert.equal(validateRedirectDelaySecondsInput('', 5).valid, false);
+    assert.equal(validateRedirectDelaySecondsInput('-1', 5).valid, false);
+    assert.equal(validateRedirectDelaySecondsInput('61', 8).valid, false);
+    assert.equal(validateRedirectDelaySecondsInput('3.5', 5).valid, false);
+    assert.equal(validateRedirectDelaySecondsInput('abc', 8).valid, false);
+  });
+
+  it('Prompt 67: mapStore, Worker contract, and fetchSessionStatus isolate and expose per-store delays with defaults', async () => {
+    const storeDefault = mapStore('store_a', {
+      accountId: 'uid_1',
+      name: 'Store A',
+      type: 'customer',
+      numbers: {},
+      numberEnabled: { bkash: false, nagad: false, rocket: false, upay: false },
+      uniquePaisa: false,
+      sessionMinutes: 15,
+      storeKeyHash: 'a'.repeat(64),
+      webhookUrl: '',
+      webhookSecretSet: false,
+    });
+    const storeCustom = mapStore('store_b', {
+      accountId: 'uid_1',
+      name: 'Store B',
+      type: 'customer',
+      numbers: {},
+      numberEnabled: { bkash: false, nagad: false, rocket: false, upay: false },
+      uniquePaisa: false,
+      sessionMinutes: 15,
+      cancelRedirectDelaySeconds: 0,
+      successRedirectDelaySeconds: 12,
+      storeKeyHash: 'b'.repeat(64),
+      webhookUrl: '',
+      webhookSecretSet: false,
+    });
+    assert.equal(storeDefault.cancelRedirectDelaySeconds, 5);
+    assert.equal(storeDefault.successRedirectDelaySeconds, 8);
+    assert.equal(storeCustom.cancelRedirectDelaySeconds, 0);
+    assert.equal(storeCustom.successRedirectDelaySeconds, 12);
+
+    const validPatch = validateWorkerStoreSettingsPayload({
+      cancelRedirectDelaySeconds: 0,
+      successRedirectDelaySeconds: 12,
+    });
+    assert.equal(validPatch.ok, true);
+    const validatedPatchObj = validPatch.patch as Record<string, unknown>;
+    assert.equal(validatedPatchObj.cancelRedirectDelaySeconds, 0);
+    assert.equal(validatedPatchObj.successRedirectDelaySeconds, 12);
+
+    assert.equal(validateWorkerStoreSettingsPayload({ cancelRedirectDelaySeconds: -1 }).ok, false);
+    assert.equal(validateWorkerStoreSettingsPayload({ successRedirectDelaySeconds: 61 }).ok, false);
+    assert.equal(validateWorkerStoreSettingsPayload({ cancelRedirectDelaySeconds: 2.5 }).ok, false);
+    assert.equal(validateWorkerStoreSettingsPayload({ successRedirectDelaySeconds: '' }).ok, false);
+
+    const statusDefault = buildWorkerSessionStatusResponse({
+      sessionId: 'sess_default',
+      session: { status: 'cancelled', failUrl: 'https://shop.example/cancel' },
+      store: { name: 'Store A', webhookSecret: 'whsec_hidden' },
+    });
+    assert.equal(statusDefault.cancelRedirectDelaySeconds, 5);
+    assert.equal(statusDefault.successRedirectDelaySeconds, 8);
+    assert.equal('webhookSecret' in statusDefault, false);
+
+    const statusCustom = buildWorkerSessionStatusResponse({
+      sessionId: 'sess_custom',
+      session: { status: 'paid', successUrl: 'https://shop.example/done' },
+      store: {
+        name: 'Store B',
+        cancelRedirectDelaySeconds: 0,
+        successRedirectDelaySeconds: 12,
+      },
+    });
+    assert.equal(statusCustom.cancelRedirectDelaySeconds, 0);
+    assert.equal(statusCustom.successRedirectDelaySeconds, 12);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'cancelled',
+          method: null,
+          number: '',
+          payablePaisa: 10000,
+          expiresAt: Date.now() + 60_000,
+          failUrl: 'https://shop.example/cancel',
+          cancelRedirectDelaySeconds: 0,
+          successRedirectDelaySeconds: 12,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    try {
+      const parsed = await fetchSessionStatus('https://worker.example', 'sess_custom');
+      assert.equal(parsed.cancelRedirectDelaySeconds, 0);
+      assert.equal(parsed.successRedirectDelaySeconds, 12);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('Prompt 67: StoreSettingsView and HostedPaymentPage implement clean delay UI, server-only auto-redirect, and no auto-QR regression', () => {
+    const settingsSrc = readFileSync(
+      new URL('../components/StoreSettingsView.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(settingsSrc.includes('বাতিল হলে ফিরবে (সেকেন্ড)'));
+    assert.ok(settingsSrc.includes('সফল হলে ফিরবে (সেকেন্ড)'));
+    assert.ok(settingsSrc.includes('store-settings-cancel-redirect-delay'));
+    assert.ok(settingsSrc.includes('store-settings-success-redirect-delay'));
+    assert.ok(settingsSrc.includes('cancelRedirectDelaySeconds: cancelDelayCheck.value'));
+    assert.ok(settingsSrc.includes('successRedirectDelaySeconds: successDelayCheck.value'));
+
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(hostedSrc.includes('getServerAutoReturnTarget'));
+    assert.ok(hostedSrc.includes('fallbackSuccessUrl: null'));
+    assert.ok(hostedSrc.includes('fallbackFailUrl: null'));
+    assert.ok(hostedSrc.includes('autoRedirectDelaySeconds <= 0'));
+    assert.ok(hostedSrc.includes('checkout-cancelled-redirect-countdown'));
+    assert.ok(hostedSrc.includes('checkout-paid-redirect-countdown'));
+    assert.ok(hostedSrc.includes('checkout-expired-redirect-countdown'));
+    assert.ok(hostedSrc.includes('checkout-failed-redirect-countdown'));
+    assert.ok(hostedSrc.includes('সেকেন্ডে দোকানে ফিরে যাবেন…'));
+    assert.ok(!hostedSrc.includes('methodQrDataUrl'));
+    assert.ok(!hostedSrc.includes('buildWalletPaymentQrPayload'));
   });
 });
 

@@ -608,7 +608,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'accountId', 'ownerUid', 'ownerId', 'merchantId', 'ownerEmail', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
           'paymentAccounts', 'paymentCategories', 'bankDetails', 'banglaQr',
-          'uniquePaisa', 'sessionMinutes', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+          'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
           'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
           'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
@@ -638,6 +638,8 @@ service cloud.firestore {
         && (!data.keys().hasAny(['banglaQr']) || data.banglaQr == null || isValidBanglaQrMap(data.banglaQr))
         && data.uniquePaisa is bool
         && data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120
+        && (!data.keys().hasAny(['cancelRedirectDelaySeconds']) || (data.cancelRedirectDelaySeconds is int && data.cancelRedirectDelaySeconds >= 0 && data.cancelRedirectDelaySeconds <= 60))
+        && (!data.keys().hasAny(['successRedirectDelaySeconds']) || (data.successRedirectDelaySeconds is int && data.successRedirectDelaySeconds >= 0 && data.successRedirectDelaySeconds <= 60))
         && isValidSha256(data.storeKeyHash)
         && (!data.keys().hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
         && (!data.keys().hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp || data.storeKeyCreatedAt is int)
@@ -688,6 +690,8 @@ service cloud.firestore {
         && (!changed.hasAny(['banglaQr']) || data.banglaQr == null || isValidBanglaQrMap(data.banglaQr))
         && (!changed.hasAny(['uniquePaisa']) || data.uniquePaisa is bool)
         && (!changed.hasAny(['sessionMinutes']) || (data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120))
+        && (!changed.hasAny(['cancelRedirectDelaySeconds']) || (data.cancelRedirectDelaySeconds is int && data.cancelRedirectDelaySeconds >= 0 && data.cancelRedirectDelaySeconds <= 60))
+        && (!changed.hasAny(['successRedirectDelaySeconds']) || (data.successRedirectDelaySeconds is int && data.successRedirectDelaySeconds >= 0 && data.successRedirectDelaySeconds <= 60))
         && (!changed.hasAny(['storeKeyHash']) || isValidSha256(data.storeKeyHash))
         && (!changed.hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
         && (!changed.hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp || data.storeKeyCreatedAt is int)
@@ -1372,7 +1376,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'webhookUrl', 'webhookSecretHash',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'webhookUrl', 'webhookSecretHash',
               'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor',
@@ -1386,7 +1390,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'type', 'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'status', 'suspended',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1414,7 +1418,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1430,7 +1434,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1467,7 +1471,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'liveConfirmedManually', 'updatedAt'

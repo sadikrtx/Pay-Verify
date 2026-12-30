@@ -21,11 +21,15 @@ import { usePayVerify } from '../lib/store';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
   createEmptyStoreSocialLinks,
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   formatSocialLinkHref,
   formatStoreWebsiteDisplay,
+  normalizeRedirectDelaySeconds,
   normalizeStoreSocialLinks,
   STORE_SOCIAL_FIELDS,
   toBanglaDigits,
+  validateRedirectDelaySecondsInput,
   validateStoreLogoUrl,
   validateStoreSocialLinks,
   validateStoreWebsiteUrl,
@@ -99,6 +103,12 @@ export const StoreSettingsView: React.FC = () => {
   // Session settings draft
   const [uniquePaisa, setUniquePaisa] = useState(false);
   const [sessionMinutes, setSessionMinutes] = useState(15);
+  const [cancelRedirectDelayInput, setCancelRedirectDelayInput] = useState(
+    String(DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS)
+  );
+  const [successRedirectDelayInput, setSuccessRedirectDelayInput] = useState(
+    String(DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS)
+  );
 
   const [saving, setSaving] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
@@ -203,6 +213,22 @@ export const StoreSettingsView: React.FC = () => {
     if (storeChanged || editingSection !== 'session') {
       setUniquePaisa(selectedStore.uniquePaisa);
       setSessionMinutes(selectedStore.sessionMinutes);
+      setCancelRedirectDelayInput(
+        String(
+          normalizeRedirectDelaySeconds(
+            selectedStore.cancelRedirectDelaySeconds,
+            DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+          )
+        )
+      );
+      setSuccessRedirectDelayInput(
+        String(
+          normalizeRedirectDelaySeconds(
+            selectedStore.successRedirectDelaySeconds,
+            DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+          )
+        )
+      );
     }
   }, [selectedStore, editingSection]);
 
@@ -262,6 +288,22 @@ export const StoreSettingsView: React.FC = () => {
     if (!canEdit || saving) return;
     setUniquePaisa(selectedStore.uniquePaisa);
     setSessionMinutes(selectedStore.sessionMinutes);
+    setCancelRedirectDelayInput(
+      String(
+        normalizeRedirectDelaySeconds(
+          selectedStore.cancelRedirectDelaySeconds,
+          DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+        )
+      )
+    );
+    setSuccessRedirectDelayInput(
+      String(
+        normalizeRedirectDelaySeconds(
+          selectedStore.successRedirectDelaySeconds,
+          DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+        )
+      )
+    );
     setSectionError(null);
     setSavedBanner(null);
     setEditingSection('session');
@@ -279,6 +321,22 @@ export const StoreSettingsView: React.FC = () => {
     setSocialDraft(normalizeStoreSocialLinks(selectedStore.socialLinks));
     setUniquePaisa(selectedStore.uniquePaisa);
     setSessionMinutes(selectedStore.sessionMinutes);
+    setCancelRedirectDelayInput(
+      String(
+        normalizeRedirectDelaySeconds(
+          selectedStore.cancelRedirectDelaySeconds,
+          DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+        )
+      )
+    );
+    setSuccessRedirectDelayInput(
+      String(
+        normalizeRedirectDelaySeconds(
+          selectedStore.successRedirectDelaySeconds,
+          DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+        )
+      )
+    );
     setEditingSection(null);
   };
 
@@ -373,6 +431,24 @@ export const StoreSettingsView: React.FC = () => {
     setSectionError(null);
     setSavedBanner(null);
 
+    const cancelDelayCheck = validateRedirectDelaySecondsInput(
+      cancelRedirectDelayInput,
+      DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+    );
+    if (!cancelDelayCheck.valid) {
+      setSectionError(cancelDelayCheck.errorBn || '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।');
+      return;
+    }
+
+    const successDelayCheck = validateRedirectDelaySecondsInput(
+      successRedirectDelayInput,
+      DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+    );
+    if (!successDelayCheck.valid) {
+      setSectionError(successDelayCheck.errorBn || '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।');
+      return;
+    }
+
     setSaving(true);
     try {
       await saveStoreSettings(selectedStore.id, {
@@ -380,6 +456,8 @@ export const StoreSettingsView: React.FC = () => {
         nameEn: selectedStore.nameEn || '',
         uniquePaisa,
         sessionMinutes,
+        cancelRedirectDelaySeconds: cancelDelayCheck.value,
+        successRedirectDelaySeconds: successDelayCheck.value,
         logoUrl: selectedStore.logoUrl || '',
         logoDataUrl: selectedStore.logoDataUrl || '',
         websiteUrl: selectedStore.websiteUrl || '',
@@ -1102,7 +1180,12 @@ export const StoreSettingsView: React.FC = () => {
             </div>
 
             {editingSection === 'session' ? (
-              <form onSubmit={handleSaveSession} className="space-y-4" data-testid="session-edit-form">
+              <form
+                onSubmit={handleSaveSession}
+                noValidate
+                className="space-y-4"
+                data-testid="session-edit-form"
+              >
                 {sectionError && (
                   <div
                     data-testid="session-edit-error"
@@ -1159,6 +1242,58 @@ export const StoreSettingsView: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+                  <div>
+                    <label
+                      htmlFor="store-settings-cancel-redirect-delay"
+                      className="block text-sm font-semibold text-slate-800 mb-1.5"
+                    >
+                      বাতিল হলে ফিরবে (সেকেন্ড)
+                    </label>
+                    <input
+                      id="store-settings-cancel-redirect-delay"
+                      data-testid="store-settings-cancel-redirect-delay"
+                      type="number"
+                      min={0}
+                      max={60}
+                      step={1}
+                      inputMode="numeric"
+                      disabled={saving}
+                      value={cancelRedirectDelayInput}
+                      onChange={(e) => {
+                        setCancelRedirectDelayInput(e.target.value);
+                        if (sectionError) setSectionError(null);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="store-settings-success-redirect-delay"
+                      className="block text-sm font-semibold text-slate-800 mb-1.5"
+                    >
+                      সফল হলে ফিরবে (সেকেন্ড)
+                    </label>
+                    <input
+                      id="store-settings-success-redirect-delay"
+                      data-testid="store-settings-success-redirect-delay"
+                      type="number"
+                      min={0}
+                      max={60}
+                      step={1}
+                      inputMode="numeric"
+                      disabled={saving}
+                      value={successRedirectDelayInput}
+                      onChange={(e) => {
+                        setSuccessRedirectDelayInput(e.target.value);
+                        if (sectionError) setSectionError(null);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:border-[#0F766E]"
+                    />
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                   <button
                     type="button"
@@ -1195,6 +1330,36 @@ export const StoreSettingsView: React.FC = () => {
                   <dt className="text-xs font-semibold text-slate-600">ইউনিক পয়সা (uniquePaisa)</dt>
                   <dd className="mt-1 text-sm font-semibold text-slate-900">
                     {selectedStore.uniquePaisa ? 'চালু' : 'বন্ধ'}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3">
+                  <dt className="text-xs font-semibold text-slate-600">বাতিল হলে ফিরবে (সেকেন্ড)</dt>
+                  <dd
+                    data-testid="store-settings-cancel-redirect-delay-value"
+                    className="mt-1 text-sm font-semibold text-slate-900 tabular-nums"
+                  >
+                    {toBanglaDigits(
+                      normalizeRedirectDelaySeconds(
+                        selectedStore.cancelRedirectDelaySeconds,
+                        DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+                      )
+                    )}{' '}
+                    সেকেন্ড
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3">
+                  <dt className="text-xs font-semibold text-slate-600">সফল হলে ফিরবে (সেকেন্ড)</dt>
+                  <dd
+                    data-testid="store-settings-success-redirect-delay-value"
+                    className="mt-1 text-sm font-semibold text-slate-900 tabular-nums"
+                  >
+                    {toBanglaDigits(
+                      normalizeRedirectDelaySeconds(
+                        selectedStore.successRedirectDelaySeconds,
+                        DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+                      )
+                    )}{' '}
+                    সেকেন্ড
                   </dd>
                 </div>
               </dl>

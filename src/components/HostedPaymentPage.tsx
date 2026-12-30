@@ -38,6 +38,8 @@ import {
   CLAIM_BACKGROUND_POLL_INTERVAL_MS,
   computeClaimWaitProgress,
   computeSessionTimerProgress,
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   formatAccountTypeLabel,
   formatBanglaTaka,
   formatClaimFailureHeadlineBn,
@@ -49,9 +51,9 @@ import {
   NO_RETURN_URL_GUIDANCE_BN,
   normalizeClaimWaitSeconds,
   normalizePaymentActionType,
+  normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
-  PAID_REDIRECT_DELAY_SECONDS,
   parseCustomInstructionLines,
   PAYMENT_CATEGORY_TABS,
   PRE_CLAIM_POLL_INTERVAL_MS,
@@ -632,26 +634,105 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const expiredReturnTarget = useMemo(() => getReturnTarget('expired'), [getReturnTarget]);
   const cancelledReturnTarget = useMemo(() => getReturnTarget('cancelled'), [getReturnTarget]);
 
-  // Automatic redirect countdown ONLY for safe shop URLs:
-  // - Paid state: 5s countdown (PAID_REDIRECT_DELAY_SECONDS)
-  // - Expired after failed state: 5s countdown
-  // Cancellable by any buyer interaction with the slip, copy buttons, or page.
+  // Strict server-side return target resolver for automatic redirects:
+  // ONLY uses stored sessionData.successUrl / sessionData.failUrl — NEVER arbitrary query parameters.
+  const getServerAutoReturnTarget = useCallback(
+    (status: MerchantReturnStatus): MerchantReturnTarget =>
+      resolveMerchantReturnTarget({
+        status,
+        successUrl: isPreview ? null : sessionData?.successUrl,
+        failUrl: isPreview ? null : sessionData?.failUrl,
+        fallbackSuccessUrl: null,
+        fallbackFailUrl: null,
+        workerBaseUrl,
+        sessionId,
+        orderId: systemOrderId || displayOrderId || undefined,
+        trxId: status === 'paid' ? submittedTrxId || sessionData?.trxId : null,
+        method: sessionData?.method ?? activeOption?.method ?? selectedMethod ?? undefined,
+        reason: status === 'failed' ? failureReason : null,
+      }),
+    [
+      isPreview,
+      sessionData?.successUrl,
+      sessionData?.failUrl,
+      workerBaseUrl,
+      sessionId,
+      systemOrderId,
+      displayOrderId,
+      submittedTrxId,
+      sessionData?.trxId,
+      sessionData?.method,
+      activeOption?.method,
+      selectedMethod,
+      failureReason,
+    ]
+  );
+
+  const autoPaidReturnTarget = useMemo(
+    () => getServerAutoReturnTarget('paid'),
+    [getServerAutoReturnTarget]
+  );
+  const autoFailedReturnTarget = useMemo(
+    () => getServerAutoReturnTarget('failed'),
+    [getServerAutoReturnTarget]
+  );
+  const autoExpiredReturnTarget = useMemo(
+    () => getServerAutoReturnTarget('expired'),
+    [getServerAutoReturnTarget]
+  );
+  const autoCancelledReturnTarget = useMemo(
+    () => getServerAutoReturnTarget('cancelled'),
+    [getServerAutoReturnTarget]
+  );
+
+  const cancelRedirectDelaySeconds = useMemo(
+    () =>
+      normalizeRedirectDelaySeconds(
+        sessionData?.cancelRedirectDelaySeconds,
+        DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+      ),
+    [sessionData?.cancelRedirectDelaySeconds]
+  );
+  const successRedirectDelaySeconds = useMemo(
+    () =>
+      normalizeRedirectDelaySeconds(
+        sessionData?.successRedirectDelaySeconds,
+        DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+      ),
+    [sessionData?.successRedirectDelaySeconds]
+  );
+
+  // Automatic redirect countdown ONLY for safe server-stored shop URLs on terminal states:
+  // - paid -> successUrl after successRedirectDelaySeconds (default 8s)
+  // - cancelled / expired / failed -> failUrl after cancelRedirectDelaySeconds (default 5s)
+  // 0s triggers an immediate redirect once. Cancellable by interaction or manual return click.
   const autoRedirectTarget = useMemo(() => {
     if (isPreview || autoRedirectCancelled) return null;
     if (effectiveStep === 'paid') {
-      return paidReturnTarget.kind === 'safe' ? paidReturnTarget.href : null;
+      return autoPaidReturnTarget.kind === 'safe' ? autoPaidReturnTarget.href : null;
     }
-    if (effectiveStep === 'expired' && failedBeforeExpiryRef.current) {
-      return expiredReturnTarget.kind === 'safe' ? expiredReturnTarget.href : null;
+    if (effectiveStep === 'cancelled') {
+      return autoCancelledReturnTarget.kind === 'safe' ? autoCancelledReturnTarget.href : null;
+    }
+    if (effectiveStep === 'expired') {
+      return autoExpiredReturnTarget.kind === 'safe' ? autoExpiredReturnTarget.href : null;
+    }
+    if (effectiveStep === 'failed') {
+      return autoFailedReturnTarget.kind === 'safe' ? autoFailedReturnTarget.href : null;
     }
     return null;
   }, [
     isPreview,
     autoRedirectCancelled,
     effectiveStep,
-    paidReturnTarget,
-    expiredReturnTarget,
+    autoPaidReturnTarget,
+    autoCancelledReturnTarget,
+    autoExpiredReturnTarget,
+    autoFailedReturnTarget,
   ]);
+
+  const autoRedirectDelaySeconds =
+    effectiveStep === 'paid' ? successRedirectDelaySeconds : cancelRedirectDelaySeconds;
 
   useEffect(() => {
     if (!autoRedirectTarget) {
@@ -659,8 +740,15 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       return;
     }
     if (hasAutoRedirectedRef.current) return;
-    const initialSeconds = effectiveStep === 'paid' ? PAID_REDIRECT_DELAY_SECONDS : 5;
-    setRedirectCountdown(initialSeconds);
+
+    if (autoRedirectDelaySeconds <= 0) {
+      hasAutoRedirectedRef.current = true;
+      setRedirectCountdown(0);
+      window.location.assign(autoRedirectTarget);
+      return;
+    }
+
+    setRedirectCountdown(autoRedirectDelaySeconds);
     const interval = window.setInterval(() => {
       setRedirectCountdown((prev) => {
         if (prev === null) return null;
@@ -690,7 +778,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       window.removeEventListener('pointerdown', cancelOnInteraction, { capture: true });
       window.removeEventListener('keydown', cancelOnInteraction, { capture: true });
     };
-  }, [autoRedirectTarget, effectiveStep]);
+  }, [autoRedirectTarget, autoRedirectDelaySeconds]);
 
   const triggerCopyWithToast = async (fieldKey: string, value: string, toastMessageBn: string) => {
     if (!value) return;
@@ -836,6 +924,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           }
         : prev
     );
+    setAutoRedirectCancelled(false);
     setActionBusy(null);
     setStep('cancelled');
   };
@@ -2329,10 +2418,13 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               (isPreview && previewConfig?.initialStep === 'paid' ? '01712345678' : '');
             const maskedPaidSender = maskSenderPhone(rawPaidSender);
             const countdownProgressPct =
-              redirectCountdown !== null && PAID_REDIRECT_DELAY_SECONDS > 0
+              redirectCountdown !== null && successRedirectDelaySeconds > 0
                 ? Math.max(
                     0,
-                    Math.min(100, Math.round((redirectCountdown / PAID_REDIRECT_DELAY_SECONDS) * 100))
+                    Math.min(
+                      100,
+                      Math.round((redirectCountdown / successRedirectDelaySeconds) * 100)
+                    )
                   )
                 : 0;
 
@@ -2656,6 +2748,32 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 </ul>
               </div>
 
+              {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
+                <div className="space-y-1.5 text-center" data-testid="checkout-failed-redirect-countdown">
+                  <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    {toBanglaDigits(redirectCountdown)} সেকেন্ডে দোকানে ফিরে যাবেন…
+                  </p>
+                  <div className="w-full h-1.5 rounded-full bg-rose-100 dark:bg-rose-950/60 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-rose-600 dark:bg-rose-400 transition-all duration-1000 ease-linear"
+                      style={{
+                        width: `${
+                          cancelRedirectDelaySeconds > 0
+                            ? Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  Math.round((redirectCountdown / cancelRedirectDelaySeconds) * 100)
+                                )
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
@@ -2694,13 +2812,30 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   এই পেমেন্ট সেশনের নির্ধারিত সময় শেষ হয়ে গেছে। নিরাপদ পেমেন্টের জন্য অনুগ্রহ করে দোকানে ফিরে নতুন করে অর্ডার করুন।
                 </p>
               </div>
-              {redirectCountdown !== null && autoRedirectTarget && (
-                <p
-                  className="text-xs font-semibold text-amber-700 dark:text-amber-300"
-                  data-testid="checkout-expired-redirect-countdown"
-                >
-                  {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
-                </p>
+              {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
+                <div className="space-y-1.5" data-testid="checkout-expired-redirect-countdown">
+                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    {toBanglaDigits(redirectCountdown)} সেকেন্ডে দোকানে ফিরে যাবেন…
+                  </p>
+                  <div className="w-full h-1.5 rounded-full bg-amber-100 dark:bg-amber-950/60 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-amber-600 dark:bg-amber-400 transition-all duration-1000 ease-linear"
+                      style={{
+                        width: `${
+                          cancelRedirectDelaySeconds > 0
+                            ? Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  Math.round((redirectCountdown / cancelRedirectDelaySeconds) * 100)
+                                )
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
               )}
               <div>
                 {renderReturnExit({
@@ -2729,6 +2864,31 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   আপনার কোনো টাকা কাটা হয়নি। প্রয়োজনে দোকানে ফিরে আবার চেষ্টা করতে পারেন।
                 </p>
               </div>
+              {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
+                <div className="space-y-1.5" data-testid="checkout-cancelled-redirect-countdown">
+                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                    {toBanglaDigits(redirectCountdown)} সেকেন্ডে দোকানে ফিরে যাবেন…
+                  </p>
+                  <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] dark:bg-[#16312E] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
+                      style={{
+                        width: `${
+                          cancelRedirectDelaySeconds > 0
+                            ? Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  Math.round((redirectCountdown / cancelRedirectDelaySeconds) * 100)
+                                )
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
               <div>
                 {renderReturnExit({
                   status: 'cancelled',

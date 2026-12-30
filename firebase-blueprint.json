@@ -208,6 +208,8 @@
         "paymentAccounts": { "type": "object" },
         "uniquePaisa": { "type": "boolean" },
         "sessionMinutes": { "type": "integer" },
+        "cancelRedirectDelaySeconds": { "type": "integer" },
+        "successRedirectDelaySeconds": { "type": "integer" },
         "storeKeyHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "storeKeyLegacy": { "type": "boolean" },
         "storeKeyCreatedAt": { "type": "string", "format": "date-time" },

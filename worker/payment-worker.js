@@ -910,6 +910,18 @@ export function buildWorkerSessionStatusResponse({
         : null,
     successUrl,
     failUrl,
+    cancelRedirectDelaySeconds: (() => {
+      const raw = Number(store?.cancelRedirectDelaySeconds);
+      if (!Number.isFinite(raw)) return 5;
+      const whole = Math.trunc(raw);
+      return whole >= 0 && whole <= 60 ? whole : 5;
+    })(),
+    successRedirectDelaySeconds: (() => {
+      const raw = Number(store?.successRedirectDelaySeconds);
+      if (!Number.isFinite(raw)) return 8;
+      const whole = Math.trunc(raw);
+      return whole >= 0 && whole <= 60 ? whole : 8;
+    })(),
     storeName: typeof store?.name === 'string' ? store.name.trim() : undefined,
     storeNameEn: typeof store?.nameEn === 'string' ? store.nameEn.trim() : undefined,
     logoUrl: typeof store?.logoUrl === 'string' ? store.logoUrl.trim() : undefined,
@@ -1362,6 +1374,42 @@ export function validateWorkerStoreSettingsPayload(body) {
       return { ok: false, httpStatus: 400, error: 'সেশনের সময় ৫ থেকে ১২০ মিনিটের মধ্যে হতে হবে।' };
     }
     patch.sessionMinutes = mins;
+  }
+  if (body.cancelRedirectDelaySeconds !== undefined) {
+    const rawCancel = Number(body.cancelRedirectDelaySeconds);
+    if (
+      typeof body.cancelRedirectDelaySeconds === 'boolean' ||
+      body.cancelRedirectDelaySeconds === '' ||
+      !Number.isFinite(rawCancel) ||
+      !Number.isInteger(rawCancel) ||
+      rawCancel < 0 ||
+      rawCancel > 60
+    ) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।',
+      };
+    }
+    patch.cancelRedirectDelaySeconds = rawCancel;
+  }
+  if (body.successRedirectDelaySeconds !== undefined) {
+    const rawSuccess = Number(body.successRedirectDelaySeconds);
+    if (
+      typeof body.successRedirectDelaySeconds === 'boolean' ||
+      body.successRedirectDelaySeconds === '' ||
+      !Number.isFinite(rawSuccess) ||
+      !Number.isInteger(rawSuccess) ||
+      rawSuccess < 0 ||
+      rawSuccess > 60
+    ) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।',
+      };
+    }
+    patch.successRedirectDelaySeconds = rawSuccess;
   }
   if (typeof body.logoUrl === 'string') {
     const cleanLogo = body.logoUrl.trim().slice(0, 512);

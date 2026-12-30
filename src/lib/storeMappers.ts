@@ -2,11 +2,14 @@ import type { DocumentData } from 'firebase/firestore';
 import { parseTimestampMs } from './money';
 import { isValidHexColor } from './platformLogic';
 import {
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
   DEFAULT_CLAIM_WAIT_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   enforceEnabledRequiresSavedNumber,
   isValidLogoDataUrl,
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
+  normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
@@ -450,6 +453,14 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
     banglaQr: normalizeStoreBanglaQr(d.banglaQr),
     uniquePaisa: Boolean(d.uniquePaisa),
     sessionMinutes: Math.min(120, Math.max(5, Math.trunc(Number(d.sessionMinutes ?? 15)))),
+    cancelRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+      d.cancelRedirectDelaySeconds,
+      DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+    ),
+    successRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+      d.successRedirectDelaySeconds,
+      DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+    ),
     storeKeyHash: String(d.storeKeyHash || ''),
     storeKeyLegacy: Boolean(d.storeKeyLegacy),
     storeKeyCreatedAtMs: parseTimestampMs(d.storeKeyCreatedAt),
@@ -608,6 +619,18 @@ export function buildPlatformSubscriptionStoreSeed(
     banglaQr: normalizeStoreBanglaQr(mappedLegacy?.banglaQr),
     uniquePaisa: mappedLegacy ? mappedLegacy.uniquePaisa : true,
     sessionMinutes: mappedLegacy ? mappedLegacy.sessionMinutes : 15,
+    cancelRedirectDelaySeconds: mappedLegacy
+      ? normalizeRedirectDelaySeconds(
+          mappedLegacy.cancelRedirectDelaySeconds,
+          DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+        )
+      : DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+    successRedirectDelaySeconds: mappedLegacy
+      ? normalizeRedirectDelaySeconds(
+          mappedLegacy.successRedirectDelaySeconds,
+          DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+        )
+      : DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
     storeKeyHash: mappedLegacy?.storeKeyHash || 'platform_subscription_store_hash',
     storeKeyLegacy: false,
     storeKeyCreatedAtMs: mappedLegacy?.storeKeyCreatedAtMs ?? null,

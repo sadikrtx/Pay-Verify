@@ -1070,6 +1070,10 @@ export const PRE_CLAIM_POLL_INTERVAL_MS = 5_000;
 export const CLAIM_ACTIVE_POLL_INTERVAL_MS = 3_000;
 export const CLAIM_BACKGROUND_POLL_INTERVAL_MS = 10_000;
 export const PAID_REDIRECT_DELAY_SECONDS = 5;
+export const DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS = 5;
+export const DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS = 8;
+export const MIN_REDIRECT_DELAY_SECONDS = 0;
+export const MAX_REDIRECT_DELAY_SECONDS = 60;
 
 const BN_DIGIT_TO_ASCII: Record<string, string> = {
   '০': '0',
@@ -1129,6 +1133,67 @@ export function validateClaimWaitSecondsInput(raw: string): {
       valid: false,
       value: DEFAULT_CLAIM_WAIT_SECONDS,
       errorBn: 'অপেক্ষার সময় ন্যূনতম ১০ সেকেন্ড এবং সর্বোচ্চ ৩০০ সেকেন্ড হতে হবে।',
+    };
+  }
+  return { valid: true, value: num, errorBn: null };
+}
+
+/**
+ * Normalizes a per-store auto-redirect delay (seconds) into an integer bounded to [0, 60],
+ * falling back to the given default when missing or invalid. `0` means immediate redirect.
+ */
+export function normalizeRedirectDelaySeconds(raw: unknown, fallback: number): number {
+  const safeFallback =
+    Number.isFinite(fallback) && fallback >= MIN_REDIRECT_DELAY_SECONDS && fallback <= MAX_REDIRECT_DELAY_SECONDS
+      ? Math.trunc(fallback)
+      : DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS;
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') {
+    return safeFallback;
+  }
+  const normalized = typeof raw === 'string' ? toAsciiDigits(raw).trim() : raw;
+  if (normalized === '') return safeFallback;
+  const num = Number(normalized);
+  if (!Number.isFinite(num)) return safeFallback;
+  const whole = Math.trunc(num);
+  if (whole < MIN_REDIRECT_DELAY_SECONDS) return MIN_REDIRECT_DELAY_SECONDS;
+  if (whole > MAX_REDIRECT_DELAY_SECONDS) return MAX_REDIRECT_DELAY_SECONDS;
+  return whole;
+}
+
+export function validateRedirectDelaySecondsInput(
+  raw: string | number,
+  fallback: number
+): {
+  valid: boolean;
+  value: number;
+  errorBn: string | null;
+} {
+  const safeFallback = normalizeRedirectDelaySeconds(fallback, DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS);
+  const cleaned = toAsciiDigits(String(raw ?? '')).trim();
+  if (!cleaned) {
+    return {
+      valid: false,
+      value: safeFallback,
+      errorBn: '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।',
+    };
+  }
+  if (!/^\d+$/.test(cleaned)) {
+    return {
+      valid: false,
+      value: safeFallback,
+      errorBn: '০ থেকে ৬০-এর মধ্যে পূর্ণ সংখ্যা লিখুন।',
+    };
+  }
+  const num = Number.parseInt(cleaned, 10);
+  if (
+    !Number.isFinite(num) ||
+    num < MIN_REDIRECT_DELAY_SECONDS ||
+    num > MAX_REDIRECT_DELAY_SECONDS
+  ) {
+    return {
+      valid: false,
+      value: safeFallback,
+      errorBn: '০ থেকে ৬০ সেকেন্ডের মধ্যে সংখ্যা লিখুন।',
     };
   }
   return { valid: true, value: num, errorBn: null };
