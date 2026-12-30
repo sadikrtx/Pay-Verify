@@ -193,12 +193,17 @@ export function parseMerchantRouteUrl(
     ? (rawTab.trim().toLowerCase() as StoreSettingsTab)
     : null;
 
-  if (cleanPath === '/stores' || cleanPath === '/stores/overview') {
+  if (cleanPath === '/stores' || cleanPath.startsWith('/stores/')) {
+    const allStoresMatch = cleanPath.match(/^\/stores(?:\/([^/]+))?$/);
+    const rawSectionSlug = allStoresMatch?.[1];
+    const section = rawSectionSlug
+      ? parseMerchantSectionSlug(rawSectionSlug) ?? 'overview'
+      : 'overview';
     return {
       kind: 'all_stores_overview',
       storeSlug: null,
-      section: 'overview',
-      settingsTab: null,
+      section,
+      settingsTab: section === 'store_settings' ? explicitSettingsTab : null,
       isLegacyQuery: false,
     };
   }
@@ -261,7 +266,12 @@ export function buildPrettyMerchantUrl(input: BuildPrettyMerchantUrlInput): stri
 
   let basePath: string;
   if (input.mode === 'all_stores') {
-    basePath = '/stores/overview';
+    const section = input.section ?? 'overview';
+    const sectionSlug = MERCHANT_SECTION_TO_SLUG[section] || 'overview';
+    basePath = `/stores/${sectionSlug}`;
+    if (section === 'store_settings' && input.settingsTab && input.settingsTab !== 'general') {
+      preservedParams.set('tab', input.settingsTab);
+    }
   } else {
     const slug = (input.storeSlug || '').trim().toLowerCase() || 'store';
     const section = input.section ?? 'overview';
@@ -277,13 +287,13 @@ export function buildPrettyMerchantUrl(input: BuildPrettyMerchantUrlInput): stri
 }
 
 /**
- * Pure store selection resolver that runs ONLY AFTER the stores list has finished loading.
+ * Pure store selection resolver that runs ONLY AFTER all store discovery queries finish loading.
  *
  * Exact restore priority:
- *  (a) Store slug in URL path (`/store/{slug}/{section}`) or `/stores/overview`
- *  (b) `localStorage["payverify.selectedStoreId"]`
+ *  (a) Store slug in URL path (`/store/{slug}/{section}`) or `/stores/{section}`
+ *  (b) `localStorage` saved selection (specific store id or ALL_STORES_SWITCHER_VALUE)
  *  (c) Only if neither exists (or saved store was deleted):
- *      - All-stores overview when 2+ stores exist (except legacy store-specific deep-links like ?section=store_settings)
+ *      - All-stores overview when 2+ stores exist (except unknown `/store/...` slugs or legacy store-specific deep-links)
  *      - Single store when 1 store exists
  *
  * NEVER writes localStorage. Sets `shouldClearSavedStorage: true` ONLY when a saved store id
@@ -307,7 +317,7 @@ export function resolveInitialStoreSelection(input: {
     };
   }
 
-  // (a) Explicit URL path: /store/{slug}/{section} or /stores/overview
+  // (a) Explicit URL path: /store/{slug}/{section} or /stores/{section}
   if (parsedUrl.kind === 'store_route' && parsedUrl.storeSlug) {
     const matched = findStoreBySlug(parsedUrl.storeSlug, stores);
     if (matched) {
@@ -326,21 +336,40 @@ export function resolveInitialStoreSelection(input: {
       return {
         mode: 'all_stores',
         selectedStoreId: null,
-        section: 'overview',
-        settingsTab: null,
+        section: parsedUrl.section,
+        settingsTab: parsedUrl.settingsTab,
         shouldClearSavedStorage: false,
       };
     }
     return {
       mode: 'store',
       selectedStoreId: stores[0].id,
-      section: 'overview',
-      settingsTab: null,
+      section: parsedUrl.section,
+      settingsTab: parsedUrl.settingsTab,
       shouldClearSavedStorage: false,
     };
   }
 
-  // (b) Saved localStorage key "payverify.selectedStoreId"
+  // (b) Saved localStorage selection (either ALL_STORES_SWITCHER_VALUE or a valid store id)
+  if (trimmedSaved === ALL_STORES_SWITCHER_VALUE) {
+    if (stores.length >= 2) {
+      return {
+        mode: 'all_stores',
+        selectedStoreId: null,
+        section: parsedUrl.section,
+        settingsTab: parsedUrl.settingsTab,
+        shouldClearSavedStorage: false,
+      };
+    }
+    return {
+      mode: 'store',
+      selectedStoreId: stores[0].id,
+      section: parsedUrl.section,
+      settingsTab: parsedUrl.settingsTab,
+      shouldClearSavedStorage: false,
+    };
+  }
+
   if (trimmedSaved && stores.some((s) => s.id === trimmedSaved)) {
     return {
       mode: 'store',
@@ -356,6 +385,17 @@ export function resolveInitialStoreSelection(input: {
   const shouldClearSavedStorage = Boolean(trimmedSaved);
 
   if (stores.length === 1) {
+    return {
+      mode: 'store',
+      selectedStoreId: stores[0].id,
+      section: parsedUrl.section,
+      settingsTab: parsedUrl.settingsTab,
+      shouldClearSavedStorage,
+    };
+  }
+
+  // Unknown or stale `/store/{missing}/{section}` route falls back cleanly to the first accessible store.
+  if (parsedUrl.kind === 'store_route') {
     return {
       mode: 'store',
       selectedStoreId: stores[0].id,
@@ -386,6 +426,11 @@ export function resolveInitialStoreSelection(input: {
   };
 }
 
+export function getSelectedStoreStorageKey(accountUid?: string | null): string {
+  const uid = (accountUid || '').trim();
+  return uid ? `${SELECTED_STORE_STORAGE_KEY}.${uid}` : SELECTED_STORE_STORAGE_KEY;
+}
+
 function getSafeLocalStorage(): Storage | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -395,34 +440,37 @@ function getSafeLocalStorage(): Storage | null {
   }
 }
 
-export function readPersistedSelectedStoreId(): string | null {
+export function readPersistedSelectedStoreId(accountUid?: string | null): string | null {
   const storage = getSafeLocalStorage();
   if (!storage) return null;
   try {
-    const raw = storage.getItem(SELECTED_STORE_STORAGE_KEY);
+    const raw = storage.getItem(getSelectedStoreStorageKey(accountUid));
     return raw && raw.trim() ? raw.trim() : null;
   } catch {
     return null;
   }
 }
 
-export function writePersistedSelectedStoreId(storeId: string): void {
+export function writePersistedSelectedStoreId(
+  storeId: string,
+  accountUid?: string | null
+): void {
   const trimmed = storeId.trim();
   if (!trimmed) return;
   const storage = getSafeLocalStorage();
   if (!storage) return;
   try {
-    storage.setItem(SELECTED_STORE_STORAGE_KEY, trimmed);
+    storage.setItem(getSelectedStoreStorageKey(accountUid), trimmed);
   } catch {
     // Ignore storage quota/privacy mode errors
   }
 }
 
-export function clearPersistedSelectedStoreId(): void {
+export function clearPersistedSelectedStoreId(accountUid?: string | null): void {
   const storage = getSafeLocalStorage();
   if (!storage) return;
   try {
-    storage.removeItem(SELECTED_STORE_STORAGE_KEY);
+    storage.removeItem(getSelectedStoreStorageKey(accountUid));
   } catch {
     // Ignore storage errors
   }

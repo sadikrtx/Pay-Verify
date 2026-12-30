@@ -371,6 +371,14 @@ export const StoreSettingsView: React.FC = () => {
         nameEn: nameEn.trim(),
         uniquePaisa: selectedStore.uniquePaisa,
         sessionMinutes: selectedStore.sessionMinutes,
+        cancelRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+          selectedStore.cancelRedirectDelaySeconds,
+          DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+        ),
+        successRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+          selectedStore.successRedirectDelaySeconds,
+          DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+        ),
         logoUrl: logoCheck.normalized,
         logoDataUrl,
         websiteUrl: websiteCheck.normalized,
@@ -408,6 +416,14 @@ export const StoreSettingsView: React.FC = () => {
         nameEn: selectedStore.nameEn || '',
         uniquePaisa: selectedStore.uniquePaisa,
         sessionMinutes: selectedStore.sessionMinutes,
+        cancelRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+          selectedStore.cancelRedirectDelaySeconds,
+          DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+        ),
+        successRedirectDelaySeconds: normalizeRedirectDelaySeconds(
+          selectedStore.successRedirectDelaySeconds,
+          DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+        ),
         logoUrl: selectedStore.logoUrl || '',
         logoDataUrl: selectedStore.logoDataUrl || '',
         websiteUrl: selectedStore.websiteUrl || '',
@@ -430,6 +446,16 @@ export const StoreSettingsView: React.FC = () => {
     if (!canEdit || saving) return;
     setSectionError(null);
     setSavedBanner(null);
+
+    if (
+      !Number.isFinite(sessionMinutes) ||
+      !Number.isInteger(sessionMinutes) ||
+      sessionMinutes < 5 ||
+      sessionMinutes > 120
+    ) {
+      setSectionError('সেশনের মেয়াদ ৫ থেকে ১২০ মিনিটের মধ্যে হতে হবে।');
+      return;
+    }
 
     const cancelDelayCheck = validateRedirectDelaySecondsInput(
       cancelRedirectDelayInput,

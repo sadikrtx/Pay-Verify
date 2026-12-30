@@ -4,9 +4,12 @@ import { usePayVerify } from '../lib/store';
 import {
   CHECKOUT_METHOD_BRANDS,
   CHECKOUT_METHODS,
+  DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   enforceEnabledRequiresSavedNumber,
   formatStoreWebsiteDisplay,
   normalizePaymentAccounts,
+  normalizeRedirectDelaySeconds,
   PAYMENT_ACTION_LABELS_BN,
   resolveStoreCheckoutOptions,
   toBanglaDigits,
@@ -156,6 +159,30 @@ export const PaymentPageSettingsView: React.FC<PaymentPageSettingsViewProps> = (
               সেশন মেয়াদ:{' '}
               <strong className="text-slate-900">
                 {toBanglaDigits(selectedStore.sessionMinutes || 15)} মিনিট
+              </strong>
+            </div>
+            <div className="tabular-nums" data-testid="payment-page-cancel-delay-summary">
+              বাতিল হলে ফিরবে:{' '}
+              <strong className="text-slate-900">
+                {toBanglaDigits(
+                  normalizeRedirectDelaySeconds(
+                    selectedStore.cancelRedirectDelaySeconds,
+                    DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS
+                  )
+                )}{' '}
+                সেকেন্ড
+              </strong>
+            </div>
+            <div className="tabular-nums" data-testid="payment-page-success-delay-summary">
+              সফল হলে ফিরবে:{' '}
+              <strong className="text-slate-900">
+                {toBanglaDigits(
+                  normalizeRedirectDelaySeconds(
+                    selectedStore.successRedirectDelaySeconds,
+                    DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
+                  )
+                )}{' '}
+                সেকেন্ড
               </strong>
             </div>
           </div>

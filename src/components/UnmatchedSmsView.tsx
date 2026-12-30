@@ -15,16 +15,21 @@ import {
   resolveSecondaryMerchantOrderId,
 } from '../lib/checkoutFlow';
 import {
+  buildEnabledStoreNumberIndex,
   explainUnmatchedSmsReasonBn,
   isActivePendingSession,
   maskSmsWalletBalance,
+  resolveSmsStoreId,
 } from '../lib/merchantTruth';
-import type { PaySmsDoc } from '../types/payment';
+import type { PaySessionDoc, PaySmsDoc, PayStoreDoc } from '../types/payment';
 import { TestModeBadge, UnattributedStoreChip, WalletMethodChip } from './WalletBadge';
 
 export const UnmatchedSmsView: React.FC = () => {
   const {
+    accessibleStores,
     selectedStore,
+    isAllStoresOverview,
+    accountSessions,
     storeSessions,
     storeSmsPartition,
     matchUnmatchedSmsToSession,
@@ -45,6 +50,36 @@ export const UnmatchedSmsView: React.FC = () => {
     return () => window.clearInterval(id);
   }, []);
 
+  const storeById = useMemo(() => {
+    const map = new Map<string, PayStoreDoc>();
+    for (const st of accessibleStores) {
+      map.set(st.id, st);
+    }
+    return map;
+  }, [accessibleStores]);
+
+  const sessionsByIdForAttribution = useMemo(() => {
+    const map = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+    for (const s of accountSessions) map.set(s.id, s);
+    return map;
+  }, [accountSessions]);
+
+  const sessionsByTrxIdForAttribution = useMemo(() => {
+    const map = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+    for (const s of accountSessions) {
+      const trx = (s.trxId || '').trim().toUpperCase();
+      if (trx && !map.has(trx)) map.set(trx, s);
+    }
+    return map;
+  }, [accountSessions]);
+
+  const enabledNumberIndex = useMemo(
+    () => buildEnabledStoreNumberIndex(accessibleStores),
+    [accessibleStores]
+  );
+
+  const showUnattributedGroup = isAllStoresOverview || accessibleStores.length <= 1;
+
   const unmatchedInbox = useMemo(
     () =>
       [...storeSmsPartition.storeUnmatchedRealSms].sort(
@@ -63,11 +98,39 @@ export const UnmatchedSmsView: React.FC = () => {
 
   const unattributedRealUnmatched = useMemo(
     () =>
-      [...storeSmsPartition.unattributedUnmatchedRealSms].sort(
-        (a, b) => b.receivedAtMs - a.receivedAtMs
-      ),
-    [storeSmsPartition.unattributedUnmatchedRealSms]
+      showUnattributedGroup
+        ? [...storeSmsPartition.unattributedUnmatchedRealSms].sort(
+            (a, b) => b.receivedAtMs - a.receivedAtMs
+          )
+        : [],
+    [showUnattributedGroup, storeSmsPartition.unattributedUnmatchedRealSms]
   );
+
+  const smsStoreNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!isAllStoresOverview) return map;
+    for (const sms of [...unmatchedInbox, ...simulatedUnmatched]) {
+      const sid = resolveSmsStoreId(
+        sms,
+        sessionsByIdForAttribution,
+        sessionsByTrxIdForAttribution,
+        enabledNumberIndex
+      );
+      if (sid) {
+        const stName = storeById.get(sid)?.name;
+        if (stName) map.set(sms.id, stName);
+      }
+    }
+    return map;
+  }, [
+    isAllStoresOverview,
+    unmatchedInbox,
+    simulatedUnmatched,
+    sessionsByIdForAttribution,
+    sessionsByTrxIdForAttribution,
+    enabledNumberIndex,
+    storeById,
+  ]);
 
   const totalPendingCount = unmatchedInbox.length + unattributedRealUnmatched.length;
 
@@ -115,6 +178,7 @@ export const UnmatchedSmsView: React.FC = () => {
     const reasonBn = opts?.isTest
       ? 'টেস্ট / সিমুলেশন SMS'
       : explainUnmatchedSmsReasonBn(sms, storeSessions, nowMs);
+    const rowStoreName = !opts?.isUnattributed ? smsStoreNameById.get(sms.id) : undefined;
 
     return (
       <React.Fragment key={sms.id}>
@@ -126,6 +190,14 @@ export const UnmatchedSmsView: React.FC = () => {
           <td className="py-3.5 px-4">
             <div className="flex items-center gap-1.5 flex-wrap">
               <WalletMethodChip method={sms.method} />
+              {rowStoreName && (
+                <span
+                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                  data-testid="unmatched-sms-store-name"
+                >
+                  {rowStoreName}
+                </span>
+              )}
               {opts?.isUnattributed && <UnattributedStoreChip />}
               {opts?.isTest && <TestModeBadge label="টেস্ট" />}
             </div>
@@ -203,18 +275,22 @@ export const UnmatchedSmsView: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">মেলেনি এমন SMS ইনবক্স</h1>
-          {selectedStore && (
-            <p className="text-xs text-slate-500 mt-0.5">
-              {unattributedRealUnmatched.length > 0 ? (
-                <>
-                  <strong>{selectedStore.name}</strong> স্টোর ও স্টোর নির্ধারণ হয়নি এমন অমীমাংসিত SMS
-                </>
-              ) : (
-                <>
-                  শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের অমীমাংসিত SMS
-                </>
-              )}
-            </p>
+          {isAllStoresOverview ? (
+            <p className="text-xs text-slate-500 mt-0.5">সকল স্টোরের অমীমাংসিত SMS</p>
+          ) : (
+            selectedStore && (
+              <p className="text-xs text-slate-500 mt-0.5">
+                {unattributedRealUnmatched.length > 0 ? (
+                  <>
+                    <strong>{selectedStore.name}</strong> স্টোর ও স্টোর নির্ধারণ হয়নি এমন অমীমাংসিত SMS
+                  </>
+                ) : (
+                  <>
+                    শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের অমীমাংসিত SMS
+                  </>
+                )}
+              </p>
+            )
           )}
         </div>
         <span
@@ -389,8 +465,12 @@ export const UnmatchedSmsView: React.FC = () => {
                     {sameAmountWaitingSessions.map((s) => {
                       const primary = resolvePrimaryOrderId(s);
                       const secondary = resolveSecondaryMerchantOrderId(s);
+                      const sessionStoreName = isAllStoresOverview
+                        ? storeById.get(s.storeId)?.name || ''
+                        : '';
                       return (
                         <option key={s.id} value={s.id}>
+                          {sessionStoreName ? `[${sessionStoreName}] ` : ''}
                           {primary}
                           {secondary ? ` (${secondary})` : ''} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
                         </option>

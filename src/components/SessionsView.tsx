@@ -46,10 +46,12 @@ import {
   getEffectiveSessionStatus,
   isActivePendingSession,
 } from '../lib/merchantTruth';
+import { getStorePermissions, type StorePermissions } from '../lib/platformLogic';
 import {
   WALLET_META,
   WALLET_METHODS,
   type PaySessionDoc,
+  type PayStoreDoc,
   type SessionStatus,
   type WalletMethod,
   type WorkerCreateSessionResponse,
@@ -75,10 +77,12 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
   onConsumedAutoOpen,
 }) => {
   const {
+    account,
     platformConfig,
     planEvaluation,
     accessibleStores,
     selectedStore,
+    isAllStoresOverview,
     selectedStorePermissions,
     selectedStoreIsPaused,
     accountSessions,
@@ -126,6 +130,27 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
 
   const canShareSlip = useMemo(() => canSharePaymentSlipFile(), []);
 
+  const storeById = useMemo(() => {
+    const map = new Map<string, PayStoreDoc>();
+    for (const st of accessibleStores) {
+      map.set(st.id, st);
+    }
+    return map;
+  }, [accessibleStores]);
+
+  const permissionsByStoreId = useMemo(() => {
+    const map = new Map<string, StorePermissions>();
+    for (const st of accessibleStores) {
+      map.set(st.id, getStorePermissions(st, account));
+    }
+    return map;
+  }, [accessibleStores, account]);
+
+  const getRowPermissions = (rowStoreId: string): StorePermissions => {
+    if (!isAllStoresOverview) return selectedStorePermissions;
+    return permissionsByStoreId.get(rowStoreId) || getStorePermissions(null, account);
+  };
+
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -167,10 +192,10 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
     [activePendingSessions, selectedSessionId]
   );
 
-  // Automatically clear selection when store changes or selected session expires/completes
+  // Automatically clear selection when store/mode changes or selected session expires/completes
   useEffect(() => {
     setSelectedSessionId(null);
-  }, [selectedStore?.id]);
+  }, [selectedStore?.id, isAllStoresOverview]);
 
   useEffect(() => {
     if (selectedSessionId && !selectedPendingSession) {
@@ -203,7 +228,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
     setSlipNotice(null);
     try {
       const slipData = buildPaymentSlipData({
-        storeName: selectedStore?.name || 'PayVerify',
+        storeName: storeById.get(detailTarget.storeId)?.name || selectedStore?.name || 'PayVerify',
         displayOrderId: detailTarget.displayOrderId,
         orderId: detailTarget.orderId,
         sessionId: detailTarget.id,
@@ -312,8 +337,11 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
     }
   };
 
-  const showSelectionColumn =
-    selectedStorePermissions.canManualConfirm && activePendingSessions.length > 0;
+  const showSelectionColumn = activePendingSessions.some((s) =>
+    isAllStoresOverview
+      ? getRowPermissions(s.storeId).canManualConfirm
+      : selectedStorePermissions.canManualConfirm
+  );
 
   const filterTabs: Array<{ id: FilterTab; label: string; count: number }> = [
     { id: 'all', label: 'সব', count: statusCounts.all },
@@ -466,7 +494,14 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                   const effectiveStatus = getEffectiveSessionStatus(s, nowMs);
                   const remainingMs = Math.max(0, s.expiresAtMs - nowMs);
                   const isActiveWaiting = effectiveStatus === 'waiting';
-                  const isSelectable = showSelectionColumn && isActivePendingSession(s, nowMs);
+                  const rowPerms = getRowPermissions(s.storeId);
+                  const rowStoreName = isAllStoresOverview
+                    ? storeById.get(s.storeId)?.name || ''
+                    : '';
+                  const isSelectable =
+                    showSelectionColumn &&
+                    rowPerms.canManualConfirm &&
+                    isActivePendingSession(s, nowMs);
                   const isSelected = isSelectable && selectedSessionId === s.id;
                   const testDisplay = s.isTest ? getTestSessionDisplayState(s, nowMs) : null;
                   const primaryOrderId = resolvePrimaryOrderId(s);
@@ -515,6 +550,14 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                           >
                             {primaryOrderId}
                           </span>
+                          {rowStoreName && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                              data-testid="session-store-name"
+                            >
+                              {rowStoreName}
+                            </span>
+                          )}
                           {s.isTest && <TestModeBadge />}
                         </div>
                         {secondaryMerchantOrderId && (
@@ -620,7 +663,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                             )}
                           </button>
 
-                          {isActiveWaiting && selectedStorePermissions.canManualConfirm && (
+                          {isActiveWaiting && rowPerms.canManualConfirm && (
                             <button
                               type="button"
                               onClick={() => {
@@ -635,7 +678,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                             </button>
                           )}
 
-                          {isActiveWaiting && selectedStorePermissions.canCancelSession && (
+                          {isActiveWaiting && rowPerms.canCancelSession && (
                             <button
                               type="button"
                               onClick={() => void handleCancel(s.id)}

@@ -92,6 +92,7 @@ import {
   type StorePermissions,
 } from './platformLogic';
 import {
+  partitionSmsForAllStores,
   partitionSmsForStore,
   planSmsStoreReattribution,
   type StoreScopedSmsPartition,
@@ -216,6 +217,7 @@ import {
   type AdminSignInMethod,
 } from './adminAccess';
 import {
+  ALL_STORES_SWITCHER_VALUE,
   buildPrettyMerchantUrl,
   clearPersistedSelectedStoreId,
   getStoreSlug,
@@ -467,6 +469,8 @@ interface PayVerifyContextValue {
     }
   ) => void;
   selectAllStoresOverview: (options?: {
+    section?: MerchantSection;
+    settingsTab?: StoreSettingsTab | null;
     replaceHistory?: boolean;
     skipUrlUpdate?: boolean;
     skipStorageClear?: boolean;
@@ -1452,6 +1456,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const activeAccountUidForStore = isAutoTest ? account?.id ?? null : fbUser?.uid ?? null;
+  const activeAccountUidRef = useRef<string | null>(activeAccountUidForStore);
+  activeAccountUidRef.current = activeAccountUidForStore;
   useEffect(() => {
     if (!activeAccountUidForStore) {
       setSelectedStoreIdState(null);
@@ -1477,7 +1483,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSelectedStoreIdState(trimmedId);
       setIsAllStoresOverview(false);
       if (!options?.skipStorageWrite) {
-        writePersistedSelectedStoreId(trimmedId);
+        writePersistedSelectedStoreId(trimmedId, activeAccountUidRef.current);
       }
       if (!options?.skipUrlUpdate && typeof window !== 'undefined') {
         const storesForSlug = options?.storesOverride ?? accessibleStoresRef.current;
@@ -1515,6 +1521,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const selectAllStoresOverview = useCallback(
     (options?: {
+      section?: MerchantSection;
+      settingsTab?: StoreSettingsTab | null;
       replaceHistory?: boolean;
       skipUrlUpdate?: boolean;
       skipStorageClear?: boolean;
@@ -1522,11 +1530,27 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSelectedStoreIdState(null);
       setIsAllStoresOverview(true);
       if (!options?.skipStorageClear) {
-        clearPersistedSelectedStoreId();
+        writePersistedSelectedStoreId(
+          ALL_STORES_SWITCHER_VALUE,
+          activeAccountUidRef.current
+        );
       }
       if (!options?.skipUrlUpdate && typeof window !== 'undefined') {
+        const parsedCurrent = parseMerchantRouteUrl(
+          window.location.pathname,
+          window.location.search
+        );
+        const targetSection: MerchantSection = options?.section ?? parsedCurrent.section;
+        const targetSettingsTab =
+          options?.settingsTab !== undefined
+            ? options.settingsTab
+            : targetSection === 'store_settings'
+              ? parsedCurrent.settingsTab
+              : null;
         const nextUrl = buildPrettyMerchantUrl({
           mode: 'all_stores',
+          section: targetSection,
+          settingsTab: targetSettingsTab,
           currentSearch: window.location.search,
         });
         const currentUrl = `${window.location.pathname}${window.location.search}`;
@@ -3113,10 +3137,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubs.push(uPlatform, uAccount, uAddons, uChangelog);
 
       if (!isAdminSession) {
-        const ownedBuckets: Record<
-          'accountId' | 'ownerUid' | 'ownerId' | 'merchantId' | 'ownerEmail',
-          PayStoreDoc[]
-        > = {
+        type OwnedBucketKey = 'accountId' | 'ownerUid' | 'ownerId' | 'merchantId' | 'ownerEmail';
+        const ownedBuckets: Record<OwnedBucketKey, PayStoreDoc[]> = {
           accountId: [],
           ownerUid: [],
           ownerId: [],
@@ -3129,6 +3151,17 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             (fbUser.emailVerified ||
               hasVerifiedGoogleProviderForEmail(emailLower, fbUser.providerData))
         );
+        const expectedBuckets: OwnedBucketKey[] = [
+          'accountId',
+          'ownerUid',
+          'ownerId',
+          'merchantId',
+          ...(hasTrustedEmail && emailLower ? (['ownerEmail'] as const) : []),
+        ];
+        const settledBuckets = new Set<OwnedBucketKey>();
+
+        const haveAllBucketsSettled = () =>
+          expectedBuckets.every((key) => settledBuckets.has(key));
 
         const publishMergedOwnedStores = () => {
           const byId = new Map<string, PayStoreDoc>();
@@ -3147,7 +3180,9 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs)
           );
           setOwnedStores(merged);
-          setOwnedStoresLoaded(true);
+          if (haveAllBucketsSettled()) {
+            setOwnedStoresLoaded(true);
+          }
 
           // Automatically self-repair missing or mismatched ownerUid / ownerEmail / accountId on own stores
           // (authorized strictly by Firestore rule Branch 6b for the caller's own UID & verified/Google lowercase email).
@@ -3183,6 +3218,26 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         };
 
+        const markBucketSettled = (key: OwnedBucketKey) => {
+          settledBuckets.add(key);
+        };
+
+        // Safety fallback so a stalled secondary listener can never keep the portal stuck loading indefinitely.
+        const settleTimer =
+          typeof window !== 'undefined'
+            ? window.setTimeout(() => {
+                if (!haveAllBucketsSettled()) {
+                  for (const key of expectedBuckets) {
+                    settledBuckets.add(key);
+                  }
+                  publishMergedOwnedStores();
+                }
+              }, 3000)
+            : null;
+        if (settleTimer !== null && typeof window !== 'undefined') {
+          unsubs.push(() => window.clearTimeout(settleTimer));
+        }
+
         const mapConfirmedStoreDocs = (
           docs: Array<{ id: string; metadata: { hasPendingWrites: boolean }; data: () => Record<string, unknown> }>
         ) =>
@@ -3194,10 +3249,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           query(collection(activeDb, 'payStores'), where('accountId', '==', uid)),
           (snap) => {
             ownedBuckets.accountId = mapConfirmedStoreDocs(snap.docs);
+            markBucketSettled('accountId');
             publishMergedOwnedStores();
           },
           (err) => {
-            setOwnedStoresLoaded(true);
+            markBucketSettled('accountId');
+            publishMergedOwnedStores();
             handleFirestoreError(err, OperationType.LIST, 'payStores', activeAuth);
           }
         );
@@ -3206,10 +3263,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           query(collection(activeDb, 'payStores'), where('ownerUid', '==', uid)),
           (snap) => {
             ownedBuckets.ownerUid = mapConfirmedStoreDocs(snap.docs);
+            markBucketSettled('ownerUid');
             publishMergedOwnedStores();
           },
           () => {
             // Secondary ownership discovery listener; ignore if older rules reject
+            markBucketSettled('ownerUid');
+            publishMergedOwnedStores();
           }
         );
         unsubs.push(uOwnedByOwnerUid);
@@ -3218,10 +3278,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           query(collection(activeDb, 'payStores'), where('ownerId', '==', uid)),
           (snap) => {
             ownedBuckets.ownerId = mapConfirmedStoreDocs(snap.docs);
+            markBucketSettled('ownerId');
             publishMergedOwnedStores();
           },
           () => {
             // Legacy ownerId discovery listener; ignore if older rules reject
+            markBucketSettled('ownerId');
+            publishMergedOwnedStores();
           }
         );
         unsubs.push(uOwnedByOwnerId);
@@ -3230,10 +3293,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           query(collection(activeDb, 'payStores'), where('merchantId', '==', uid)),
           (snap) => {
             ownedBuckets.merchantId = mapConfirmedStoreDocs(snap.docs);
+            markBucketSettled('merchantId');
             publishMergedOwnedStores();
           },
           () => {
             // Legacy merchantId discovery listener; ignore if older rules reject
+            markBucketSettled('merchantId');
+            publishMergedOwnedStores();
           }
         );
         unsubs.push(uOwnedByMerchantId);
@@ -3243,10 +3309,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             query(collection(activeDb, 'payStores'), where('ownerEmail', '==', emailLower)),
             (snap) => {
               ownedBuckets.ownerEmail = mapConfirmedStoreDocs(snap.docs);
+              markBucketSettled('ownerEmail');
               publishMergedOwnedStores();
             },
             () => {
               // Secondary verified/Google-email ownership discovery listener; ignore if older rules reject
+              markBucketSettled('ownerEmail');
+              publishMergedOwnedStores();
             }
           );
           unsubs.push(uOwnedByOwnerEmail);
@@ -3999,9 +4068,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     activeAccountUidForStore && (isAutoTest || portalContext === 'merchant')
   );
 
-  // One-time initial store selection ONLY AFTER storesSnapshotsLoaded === true.
-  // Exact restore order: (a) URL slug -> (b) localStorage["payverify.selectedStoreId"] -> (c) all-stores overview (2+) or single store.
-  // NEVER writes localStorage during initialization; clears ONLY when saved store id no longer exists.
+  // One-time initial store selection ONLY AFTER all store discovery buckets finish loading.
+  // Exact restore order: (a) URL slug -> (b) per-account localStorage -> (c) all-stores overview (2+) or single store.
+  // Persists explicit URL deep-link choices (`store_route` / `all_stores_overview`) so future closes/reopens return there;
+  // clears ONLY when saved store id no longer exists.
   useEffect(() => {
     if (!isMerchantStoreSelectionContext || !storesSnapshotsLoaded || !activeAccountUidForStore) {
       return;
@@ -4020,7 +4090,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             settingsTab: null,
             isLegacyQuery: false,
           };
-    const savedStoreId = readPersistedSelectedStoreId();
+    const savedStoreId = readPersistedSelectedStoreId(activeAccountUidForStore);
     const resolved = resolveInitialStoreSelection({
       stores: accessibleStores,
       parsedUrl,
@@ -4028,7 +4098,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
 
     if (resolved.shouldClearSavedStorage) {
-      clearPersistedSelectedStoreId();
+      clearPersistedSelectedStoreId(activeAccountUidForStore);
+    }
+
+    if (parsedUrl.kind === 'store_route' && resolved.selectedStoreId) {
+      writePersistedSelectedStoreId(resolved.selectedStoreId, activeAccountUidForStore);
+    } else if (parsedUrl.kind === 'all_stores_overview' && resolved.mode === 'all_stores') {
+      writePersistedSelectedStoreId(ALL_STORES_SWITCHER_VALUE, activeAccountUidForStore);
     }
 
     setSelectedStoreIdState(resolved.selectedStoreId);
@@ -4054,8 +4130,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!storesLoaded || !isMerchantStoreSelectionContext) return;
 
     if (selectedStoreId && !accessibleStores.some((s) => s.id === selectedStoreId)) {
-      if (readPersistedSelectedStoreId() === selectedStoreId) {
-        clearPersistedSelectedStoreId();
+      if (readPersistedSelectedStoreId(activeAccountUidForStore) === selectedStoreId) {
+        clearPersistedSelectedStoreId(activeAccountUidForStore);
       }
       if (accessibleStores.length >= 2) {
         selectAllStoresOverview({ replaceHistory: true });
@@ -4087,6 +4163,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [
     storesLoaded,
     isMerchantStoreSelectionContext,
+    activeAccountUidForStore,
     accessibleStores,
     selectedStoreId,
     isAllStoresOverview,
@@ -4125,9 +4202,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [ownedSessions, sharedSessions]);
 
   const storeSessions = useMemo(() => {
+    if (isAllStoresOverview) {
+      const accessibleIds = new Set(accessibleStores.map((st) => st.id));
+      return accountSessions.filter((s) => accessibleIds.has(s.storeId));
+    }
     if (!selectedStore) return [];
     return accountSessions.filter((s) => s.storeId === selectedStore.id);
-  }, [accountSessions, selectedStore]);
+  }, [isAllStoresOverview, accessibleStores, accountSessions, selectedStore]);
 
   const subscriptionReceipts = useMemo(
     () =>
@@ -4139,13 +4220,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const storeSmsPartition = useMemo(
     () =>
-      partitionSmsForStore(
-        smsList,
-        selectedStore?.id ?? null,
-        accountSessions,
-        accessibleStores
-      ),
-    [smsList, selectedStore, accountSessions, accessibleStores]
+      isAllStoresOverview
+        ? partitionSmsForAllStores(smsList, accessibleStores, accountSessions)
+        : partitionSmsForStore(
+            smsList,
+            selectedStore?.id ?? null,
+            accountSessions,
+            accessibleStores
+          ),
+    [isAllStoresOverview, smsList, selectedStore, accountSessions, accessibleStores]
   );
 
   // Prompt 64: Idempotently re-attribute existing unattributed SMS by receiving-number rule
@@ -5739,6 +5822,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         paymentAccounts: emptyAccounts,
         uniquePaisa: false,
         sessionMinutes: 15,
+        cancelRedirectDelaySeconds: DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+        successRedirectDelaySeconds: DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
         storeKeyHash: keyHash,
         storeKeyLegacy: false,
         storeKeyCreatedAtMs: nowMs,
@@ -5784,6 +5869,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         paymentAccounts: emptyAccounts,
         uniquePaisa: false,
         sessionMinutes: 15,
+        cancelRedirectDelaySeconds: DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+        successRedirectDelaySeconds: DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
         storeKeyHash: keyHash,
         storeKeyLegacy: false,
         storeKeyCreatedAt: serverTimestamp(),
@@ -8038,8 +8125,8 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const remainingAccessible = accessibleStoresRef.current.filter((s) => s.id !== storeId);
 
       const handlePostDeleteSelection = () => {
-        if (readPersistedSelectedStoreId() === storeId) {
-          clearPersistedSelectedStoreId();
+        if (readPersistedSelectedStoreId(activeAccountUidRef.current) === storeId) {
+          clearPersistedSelectedStoreId(activeAccountUidRef.current);
         }
         if (selectedStoreId === storeId) {
           if (remainingAccessible.length >= 2) {

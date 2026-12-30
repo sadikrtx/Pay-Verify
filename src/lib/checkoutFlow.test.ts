@@ -2135,5 +2135,44 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
     assert.ok(!hostedSrc.includes('methodQrDataUrl'));
     assert.ok(!hostedSrc.includes('buildWalletPaymentQrPayload'));
   });
+
+  it('Prompt 68: PaymentPageSettingsView, StoreSettingsView, createStore, and HostedPaymentPage preserve and render redirect delay settings cleanly', () => {
+    const paymentPageSettingsSrc = readFileSync(
+      new URL('../components/PaymentPageSettingsView.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(paymentPageSettingsSrc.includes('payment-page-cancel-delay-summary'));
+    assert.ok(paymentPageSettingsSrc.includes('payment-page-success-delay-summary'));
+    assert.ok(paymentPageSettingsSrc.includes('বাতিল হলে ফিরবে:'));
+    assert.ok(paymentPageSettingsSrc.includes('সফল হলে ফিরবে:'));
+
+    const settingsSrc = readFileSync(
+      new URL('../components/StoreSettingsView.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(
+      settingsSrc.includes('sessionMinutes < 5 ||') &&
+        settingsSrc.includes('sessionMinutes > 120')
+    );
+    // Branding and social saves preserve existing delay values rather than dropping them
+    const cancelNormalizeCount = (
+      settingsSrc.match(/cancelRedirectDelaySeconds:\s*normalizeRedirectDelaySeconds\(/g) || []
+    ).length;
+    const successNormalizeCount = (
+      settingsSrc.match(/successRedirectDelaySeconds:\s*normalizeRedirectDelaySeconds\(/g) || []
+    ).length;
+    assert.ok(cancelNormalizeCount >= 2);
+    assert.ok(successNormalizeCount >= 2);
+
+    const storeSrc = readFileSync(new URL('./store.tsx', import.meta.url), 'utf8');
+    assert.ok(storeSrc.includes('cancelRedirectDelaySeconds: DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS'));
+    assert.ok(storeSrc.includes('successRedirectDelaySeconds: DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS'));
+
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.ok(hostedSrc.includes('redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget'));
+  });
 });
 

@@ -2687,9 +2687,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   )}
                 </div>
 
-                {/* 5-Second Auto-Redirect Countdown + Progress Bar + Immediate Return */}
+                {/* Configurable Auto-Redirect Countdown + Progress Bar + Immediate Return */}
                 <div className="space-y-3 pt-1">
-                  {redirectCountdown !== null && autoRedirectTarget && (
+                  {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
                     <div className="space-y-1.5" data-testid="checkout-paid-redirect-countdown">
                       <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
                         {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…

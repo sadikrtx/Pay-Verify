@@ -9,12 +9,15 @@ import {
   buildStoreSlugMap,
   clearPersistedSelectedStoreId,
   findStoreBySlug,
+  getSelectedStoreStorageKey,
   getStoreSlug,
   parseMerchantRouteUrl,
   readPersistedSelectedStoreId,
   resolveInitialStoreSelection,
   writePersistedSelectedStoreId,
 } from './storeRouting';
+import { partitionSmsForAllStores, partitionSmsForStore } from './merchantTruth';
+import type { PaySessionDoc, PaySmsDoc, PayStoreDoc } from '../types/payment';
 import { resolveAppScreenMode, resolveRouteFromPath } from './portalSession';
 import { resolveSupportWidgetMode } from './supportWidget';
 
@@ -325,3 +328,221 @@ test('firebase.json includes SPA rewrites serving /index.html for /store/** and 
     'Expected /stores/** -> /index.html rewrite in firebase.json'
   );
 });
+
+test('Scenario 6: Per-account localStorage keys isolate merchant accounts and persist ALL_STORES_SWITCHER_VALUE', () => {
+  const mockData = installMockLocalStorage();
+  const stores = [PAYVERIFY_SUB_STORE, SENDX_STORE, THIRD_STORE];
+
+  assert.equal(getSelectedStoreStorageKey('uid_merchant_a'), 'payverify.selectedStoreId.uid_merchant_a');
+  assert.equal(getSelectedStoreStorageKey('uid_merchant_b'), 'payverify.selectedStoreId.uid_merchant_b');
+
+  writePersistedSelectedStoreId(SENDX_STORE.id, 'uid_merchant_a');
+  writePersistedSelectedStoreId(ALL_STORES_SWITCHER_VALUE, 'uid_merchant_b');
+
+  assert.equal(readPersistedSelectedStoreId('uid_merchant_a'), SENDX_STORE.id);
+  assert.equal(readPersistedSelectedStoreId('uid_merchant_b'), ALL_STORES_SWITCHER_VALUE);
+  assert.equal(mockData.get('payverify.selectedStoreId.uid_merchant_a'), SENDX_STORE.id);
+  assert.equal(mockData.get('payverify.selectedStoreId.uid_merchant_b'), ALL_STORES_SWITCHER_VALUE);
+
+  // Reopening "/" for merchant A restores SENDX_STORE; merchant B restores All-Stores
+  const resolvedA = resolveInitialStoreSelection({
+    stores,
+    parsedUrl: parseMerchantRouteUrl('/', ''),
+    savedStoreId: readPersistedSelectedStoreId('uid_merchant_a'),
+  });
+  assert.equal(resolvedA.mode, 'store');
+  assert.equal(resolvedA.selectedStoreId, SENDX_STORE.id);
+
+  const resolvedB = resolveInitialStoreSelection({
+    stores,
+    parsedUrl: parseMerchantRouteUrl('/', ''),
+    savedStoreId: readPersistedSelectedStoreId('uid_merchant_b'),
+  });
+  assert.equal(resolvedB.mode, 'all_stores');
+  assert.equal(resolvedB.selectedStoreId, null);
+  assert.equal(resolvedB.shouldClearSavedStorage, false);
+
+  // When only 1 store exists, saved __all__ cleanly selects that single store
+  const resolvedBSingle = resolveInitialStoreSelection({
+    stores: [SENDX_STORE],
+    parsedUrl: parseMerchantRouteUrl('/', ''),
+    savedStoreId: readPersistedSelectedStoreId('uid_merchant_b'),
+  });
+  assert.equal(resolvedBSingle.mode, 'store');
+  assert.equal(resolvedBSingle.selectedStoreId, SENDX_STORE.id);
+
+  clearPersistedSelectedStoreId('uid_merchant_a');
+  assert.equal(readPersistedSelectedStoreId('uid_merchant_a'), null);
+  assert.equal(readPersistedSelectedStoreId('uid_merchant_b'), ALL_STORES_SWITCHER_VALUE);
+});
+
+test('Scenario 7: All-Stores sections (/stores/sessions, /stores/sms-log, /stores/unmatched-sms) parse, build, and resolve without switching to a single store', () => {
+  const stores = [PAYVERIFY_SUB_STORE, SENDX_STORE, THIRD_STORE];
+
+  assert.equal(
+    buildPrettyMerchantUrl({ mode: 'all_stores', section: 'sessions' }),
+    '/stores/sessions'
+  );
+  assert.equal(
+    buildPrettyMerchantUrl({ mode: 'all_stores', section: 'sms' }),
+    '/stores/sms-log'
+  );
+  assert.equal(
+    buildPrettyMerchantUrl({ mode: 'all_stores', section: 'unmatched_sms' }),
+    '/stores/unmatched-sms'
+  );
+
+  for (const [urlPath, expectedSection] of [
+    ['/stores/overview', 'overview'],
+    ['/stores/sessions', 'sessions'],
+    ['/stores/sms-log', 'sms'],
+    ['/stores/unmatched-sms', 'unmatched_sms'],
+  ] as const) {
+    const parsed = parseMerchantRouteUrl(urlPath, '');
+    assert.equal(parsed.kind, 'all_stores_overview');
+    assert.equal(parsed.section, expectedSection);
+
+    const resolved = resolveInitialStoreSelection({
+      stores,
+      parsedUrl: parsed,
+      savedStoreId: SENDX_STORE.id,
+    });
+    assert.equal(resolved.mode, 'all_stores');
+    assert.equal(resolved.selectedStoreId, null);
+    assert.equal(resolved.section, expectedSection);
+    assert.equal(resolved.shouldClearSavedStorage, false);
+  }
+
+  // Unknown store slug falls back to first accessible store while keeping section
+  const resolvedMissing = resolveInitialStoreSelection({
+    stores,
+    parsedUrl: parseMerchantRouteUrl('/store/deleted-store/sms-log', ''),
+    savedStoreId: null,
+  });
+  assert.equal(resolvedMissing.mode, 'store');
+  assert.equal(resolvedMissing.selectedStoreId, PAYVERIFY_SUB_STORE.id);
+  assert.equal(resolvedMissing.section, 'sms');
+});
+
+test('Scenario 8: partitionSmsForStore vs partitionSmsForAllStores cleanly isolate per-store SMS and aggregate All-Stores + unassigned SMS', () => {
+  const xadikStore: Pick<PayStoreDoc, 'id' | 'numbers' | 'paymentAccounts' | 'numberEnabled'> = {
+    id: 'store_xadik',
+    numbers: { bkash: '01711111111', nagad: '', rocket: '', upay: '' },
+    paymentAccounts: {
+      bkash: [{ number: '01711111111', type: 'personal', active: true }],
+      nagad: [],
+      rocket: [],
+      upay: [],
+    },
+    numberEnabled: { bkash: true, nagad: false, rocket: false, upay: false },
+  };
+  const xonaStore: Pick<PayStoreDoc, 'id' | 'numbers' | 'paymentAccounts' | 'numberEnabled'> = {
+    id: 'store_xona',
+    numbers: { bkash: '01822222222', nagad: '', rocket: '', upay: '' },
+    paymentAccounts: {
+      bkash: [{ number: '01822222222', type: 'personal', active: true }],
+      nagad: [],
+      rocket: [],
+      upay: [],
+    },
+    numberEnabled: { bkash: true, nagad: false, rocket: false, upay: false },
+  };
+  const sessions: Array<Pick<PaySessionDoc, 'id' | 'storeId' | 'trxId'>> = [
+    { id: 'sess_1', storeId: 'store_xadik', trxId: 'TX111' },
+  ];
+  const smsList: PaySmsDoc[] = [
+    {
+      id: 'sms_xadik',
+      accountId: 'uid_1',
+      storeId: 'store_xadik',
+      method: 'bkash',
+      sender: '01900000001',
+      amountPaisa: 10000,
+      trxId: 'TX111',
+      raw: 'You have received Tk 100.00 from 01900000001. TrxID TX111',
+      receivedAtMs: 1000,
+      smsTimeMs: 1000,
+      matched: true,
+      matchResult: 'matched',
+      sessionId: 'sess_1',
+    },
+    {
+      id: 'sms_orphan',
+      accountId: 'uid_1',
+      storeId: null,
+      method: 'bkash',
+      sender: '01900000002',
+      amountPaisa: 25000,
+      trxId: 'ORPHAN1',
+      raw: 'You have received Tk 250.00 from 01900000002. TrxID ORPHAN1',
+      receivedAtMs: 2000,
+      smsTimeMs: 2000,
+      matched: false,
+      matchResult: 'unmatched',
+      sessionId: null,
+    },
+  ];
+
+  // Single-store partition for Xona Test has 0 storeSms (never leaks Xadik or orphan into storeSms)
+  const xonaPart = partitionSmsForStore(smsList, 'store_xona', sessions, [xadikStore, xonaStore]);
+  assert.equal(xonaPart.storeSms.length, 0);
+  assert.equal(xonaPart.storeUnmatchedRealSms.length, 0);
+
+  // All-stores partition aggregates Xadik's SMS in storeSms + orphan in unattributedRealSms
+  const allPart = partitionSmsForAllStores(smsList, [xadikStore, xonaStore], sessions);
+  assert.deepEqual(allPart.storeSms.map((m) => m.id), ['sms_xadik']);
+  assert.deepEqual(allPart.unattributedRealSms.map((m) => m.id), ['sms_orphan']);
+  assert.equal(allPart.totalVisibleUnmatchedRealCount, 1);
+});
+
+test('Scenario 9: Regression guards for multi-bucket load waiting, All-Stores navigation, and single-store SMS Log scoping', () => {
+  const storeSource = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/store.tsx'), 'utf8');
+  assert.ok(
+    storeSource.includes('haveAllBucketsSettled'),
+    'Expected store.tsx to wait until all owned-store discovery buckets settle before marking ownedStoresLoaded'
+  );
+  assert.ok(
+    storeSource.includes('partitionSmsForAllStores'),
+    'Expected store.tsx to use partitionSmsForAllStores in All-Stores mode'
+  );
+  assert.ok(
+    storeSource.includes('ALL_STORES_SWITCHER_VALUE'),
+    'Expected store.tsx to persist ALL_STORES_SWITCHER_VALUE when selecting All-Stores'
+  );
+
+  const shellSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/MerchantPortalShell.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    !shellSource.includes('setSelectedStoreId(targetStore.id'),
+    'MerchantPortalShell must NOT silently exit All-Stores mode into accessibleStores[0] on tab navigation'
+  );
+  assert.ok(
+    shellSource.includes('merchant-section-loading'),
+    'MerchantPortalShell must show loading state instead of wrong-store/empty flash before storesLoaded'
+  );
+
+  const txSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/TransactionsView.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    !txSource.includes('স্টোর ও স্টোর নির্ধারণ হয়নি এমন SMS ইতিহাস'),
+    'Single-store SMS Log must never claim to show unassigned SMS'
+  );
+  assert.ok(
+    txSource.includes('isAllStoresOverview\n        ? [...storeSmsPartition.unattributedRealSms]'),
+    'TransactionsView must restrict unattributedRealSms strictly to isAllStoresOverview'
+  );
+
+  const sessionsSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/SessionsView.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    sessionsSource.includes('data-testid="session-store-name"'),
+    'SessionsView must label each session with its store name in All-Stores mode'
+  );
+});
+

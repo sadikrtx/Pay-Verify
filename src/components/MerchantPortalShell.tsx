@@ -30,7 +30,6 @@ import {
   findStoreBySlug,
   getStoreSlug,
   parseMerchantRouteUrl,
-  readPersistedSelectedStoreId,
 } from '../lib/storeRouting';
 import {
   isExplicitStoreSettingsTab,
@@ -151,11 +150,12 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     const parsed = parseMerchantRouteUrl(window.location.pathname, window.location.search);
 
     if (isAllStoresOverview) {
-      if (activeTab !== 'overview') {
-        setActiveTab('overview');
-      }
+      const settingsTab =
+        activeTab === 'store_settings' ? parsed.settingsTab : null;
       const canonical = buildPrettyMerchantUrl({
         mode: 'all_stores',
+        section: activeTab,
+        settingsTab,
         currentSearch: window.location.search,
       });
       const current = `${window.location.pathname}${window.location.search}`;
@@ -186,9 +186,15 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseMerchantRouteUrl(window.location.pathname, window.location.search);
+      const nextTab = ALL_MERCHANT_TABS.includes(parsed.section) ? parsed.section : 'overview';
       if (parsed.kind === 'all_stores_overview' && accessibleStores.length > 1) {
-        selectAllStoresOverview({ skipUrlUpdate: true, skipStorageClear: true });
-        setActiveTab('overview');
+        selectAllStoresOverview({
+          section: nextTab,
+          settingsTab: parsed.settingsTab,
+          skipUrlUpdate: true,
+          skipStorageClear: true,
+        });
+        setActiveTab(nextTab);
         return;
       }
       if (parsed.kind === 'store_route' && parsed.storeSlug) {
@@ -200,7 +206,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
           });
         }
       }
-      setActiveTab(ALL_MERCHANT_TABS.includes(parsed.section) ? parsed.section : 'overview');
+      setActiveTab(nextTab);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -210,7 +216,10 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     () => countActivePendingSessions(storeSessions, nowMs),
     [storeSessions, nowMs]
   );
-  const unmatchedSmsCount = storeSmsPartition.totalVisibleUnmatchedRealCount;
+  const unmatchedSmsCount =
+    !isAllStoresOverview && accessibleStores.length > 1
+      ? storeSmsPartition.storeUnmatchedRealSms.length
+      : storeSmsPartition.totalVisibleUnmatchedRealCount;
 
   const activeSectionLabel = showInAppPlans
     ? 'প্যাকেজ ও মূল্য'
@@ -264,36 +273,31 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
 
   const selectTab = (tab: MerchantTab) => {
     setMoreSheetOpen(false);
+    setActiveTab(tab);
+    if (typeof window === 'undefined') return;
+
+    const currentTabParam = new URLSearchParams(window.location.search).get('tab');
+    const preservedTab =
+      tab === 'store_settings' && isExplicitStoreSettingsTab(currentTabParam)
+        ? readStoreSettingsTabFromSearch(window.location.search)
+        : null;
+
     if (isAllStoresOverview) {
-      if (tab === 'overview') {
-        setActiveTab('overview');
-        selectAllStoresOverview();
-        return;
-      }
-      const savedId = readPersistedSelectedStoreId();
-      const targetStore =
-        (savedId ? accessibleStores.find((s) => s.id === savedId) : null) ||
-        accessibleStores[0] ||
-        null;
-      setActiveTab(tab);
-      if (targetStore) {
-        setSelectedStoreId(targetStore.id, {
-          section: tab,
-          settingsTab: null,
-          skipStorageWrite: true,
-        });
+      const nextUrl = buildPrettyMerchantUrl({
+        mode: 'all_stores',
+        section: tab,
+        settingsTab: preservedTab,
+        currentSearch: window.location.search,
+      });
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (nextUrl !== currentUrl) {
+        window.history.pushState({}, '', nextUrl);
       }
       return;
     }
 
-    setActiveTab(tab);
-    if (typeof window !== 'undefined' && selectedStore) {
+    if (selectedStore) {
       const slug = getStoreSlug(selectedStore.id, accessibleStores);
-      const currentTabParam = new URLSearchParams(window.location.search).get('tab');
-      const preservedTab =
-        tab === 'store_settings' && isExplicitStoreSettingsTab(currentTabParam)
-          ? readStoreSettingsTabFromSearch(window.location.search)
-          : null;
       const nextUrl = buildPrettyMerchantUrl({
         mode: 'store',
         storeSlug: slug,
@@ -309,8 +313,19 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
   };
 
   const handleSelectAllStoresFromSwitcher = () => {
-    setActiveTab('overview');
-    selectAllStoresOverview();
+    const keepCurrentSection =
+      activeTab === 'overview' ||
+      activeTab === 'sessions' ||
+      activeTab === 'unmatched_sms' ||
+      activeTab === 'sms' ||
+      activeTab === 'my_stores' ||
+      activeTab === 'changelog' ||
+      activeTab === 'account';
+    const nextSection: MerchantTab = keepCurrentSection ? activeTab : 'overview';
+    if (nextSection !== activeTab) {
+      setActiveTab(nextSection);
+    }
+    selectAllStoresOverview({ section: nextSection });
   };
 
   const handleSelectSingleStoreFromSwitcher = (nextStoreId: string) => {
@@ -351,18 +366,24 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
           </div>
         </div>
 
-        {/* Store Switcher (shown when account has >1 store) */}
-        {showStoreSwitcher && (
+        {/* Store Switcher (shown after stores resolve when account has >1 store) */}
+        {!storesLoaded ? (
           <div className="px-3.5 pt-3.5">
-            <StoreSwitcher
-              stores={accessibleStores}
-              selectedStore={selectedStore}
-              isAllStoresOverview={isAllStoresOverview}
-              onSelectAllStores={handleSelectAllStoresFromSwitcher}
-              onSelectStore={handleSelectSingleStoreFromSwitcher}
-              variant="desktop"
-            />
+            <div className="h-10 rounded-xl bg-slate-100 animate-pulse" />
           </div>
+        ) : (
+          showStoreSwitcher && (
+            <div className="px-3.5 pt-3.5">
+              <StoreSwitcher
+                stores={accessibleStores}
+                selectedStore={selectedStore}
+                isAllStoresOverview={isAllStoresOverview}
+                onSelectAllStores={handleSelectAllStoresFromSwitcher}
+                onSelectStore={handleSelectSingleStoreFromSwitcher}
+                variant="desktop"
+              />
+            </div>
+          )
         )}
 
         <nav className="flex-1 p-3.5 space-y-1 overflow-y-auto" aria-label="মার্চেন্ট নেভিগেশন">
@@ -452,7 +473,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
             variant="dark"
             size="sm"
           />
-          {showStoreSwitcher && (
+          {storesLoaded && showStoreSwitcher && (
             <StoreSwitcher
               stores={accessibleStores}
               selectedStore={selectedStore}
@@ -716,54 +737,68 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
             </div>
           )}
 
-          {activeTab === 'overview' && (
-            <OverviewView
-              onNavigate={(t) => {
-                if (t === 'download_app') {
-                  onNavigateDownload();
-                  return;
-                }
-                selectTab(t);
-              }}
-              onStartTestVerification={() => {
-                setAutoOpenTestModal(true);
-                selectTab('sessions');
-              }}
-            />
-          )}
-          {activeTab === 'sessions' && (
-            <SessionsView
-              autoOpenTestModal={autoOpenTestModal}
-              onConsumedAutoOpen={() => setAutoOpenTestModal(false)}
-            />
-          )}
-          {activeTab === 'unmatched_sms' && <UnmatchedSmsView />}
-          {activeTab === 'sms' && <TransactionsView />}
-          {activeTab === 'payment_page' && (
-            <PaymentPageSettingsView onOpenStoreSettings={() => selectTab('store_settings')} />
-          )}
-          {activeTab === 'store_settings' && <StoreSettingsView />}
-          {activeTab === 'my_stores' && (
-            <MyStoresView
-              onOpenStoreSettings={(storeId) => {
-                setActiveTab('store_settings');
-                setSelectedStoreId(storeId, {
-                  section: 'store_settings',
-                  settingsTab: null,
-                });
-              }}
-            />
-          )}
-          {activeTab === 'device' && <DeviceConnectionView />}
-          {activeTab === 'api_docs' && (
-            <ApiDocsView onOpenStoreSettings={() => selectTab('store_settings')} />
-          )}
-          {activeTab === 'changelog' && <ChangelogView />}
-          {activeTab === 'account' && (
-            <AccountView
-              onOpenPlanComparison={() => setShowInAppPlans(true)}
-              onSignedOut={onSignOut}
-            />
+          {!storesLoaded && activeTab !== 'overview' && activeTab !== 'account' && activeTab !== 'changelog' ? (
+            <div className="space-y-4" data-testid="merchant-section-loading">
+              <div className="h-8 w-44 rounded-xl bg-slate-200/80 animate-pulse" />
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3">
+                <div className="h-5 w-48 rounded bg-slate-200/80 animate-pulse" />
+                <div className="h-12 w-full rounded-xl bg-slate-100 animate-pulse" />
+                <div className="h-12 w-full rounded-xl bg-slate-100 animate-pulse" />
+                <div className="h-12 w-full rounded-xl bg-slate-100 animate-pulse" />
+              </div>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'overview' && (
+                <OverviewView
+                  onNavigate={(t) => {
+                    if (t === 'download_app') {
+                      onNavigateDownload();
+                      return;
+                    }
+                    selectTab(t);
+                  }}
+                  onStartTestVerification={() => {
+                    setAutoOpenTestModal(true);
+                    selectTab('sessions');
+                  }}
+                />
+              )}
+              {activeTab === 'sessions' && (
+                <SessionsView
+                  autoOpenTestModal={autoOpenTestModal}
+                  onConsumedAutoOpen={() => setAutoOpenTestModal(false)}
+                />
+              )}
+              {activeTab === 'unmatched_sms' && <UnmatchedSmsView />}
+              {activeTab === 'sms' && <TransactionsView />}
+              {activeTab === 'payment_page' && (
+                <PaymentPageSettingsView onOpenStoreSettings={() => selectTab('store_settings')} />
+              )}
+              {activeTab === 'store_settings' && <StoreSettingsView />}
+              {activeTab === 'my_stores' && (
+                <MyStoresView
+                  onOpenStoreSettings={(storeId) => {
+                    setActiveTab('store_settings');
+                    setSelectedStoreId(storeId, {
+                      section: 'store_settings',
+                      settingsTab: null,
+                    });
+                  }}
+                />
+              )}
+              {activeTab === 'device' && <DeviceConnectionView />}
+              {activeTab === 'api_docs' && (
+                <ApiDocsView onOpenStoreSettings={() => selectTab('store_settings')} />
+              )}
+              {activeTab === 'changelog' && <ChangelogView />}
+              {activeTab === 'account' && (
+                <AccountView
+                  onOpenPlanComparison={() => setShowInAppPlans(true)}
+                  onSignedOut={onSignOut}
+                />
+              )}
+            </>
           )}
         </div>
       </main>

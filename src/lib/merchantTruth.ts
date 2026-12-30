@@ -448,6 +448,78 @@ export function partitionSmsForStore(
   };
 }
 
+/**
+ * Aggregates SMS across ALL accessible stores plus unassigned ("স্টোর নির্ধারণ হয়নি") entries
+ * for the "সব স্টোর" view.
+ */
+export function partitionSmsForAllStores(
+  smsList: ReadonlyArray<PaySmsDoc>,
+  accessibleStores: ReadonlyArray<AttributionStoreShape>,
+  accountSessions: ReadonlyArray<Pick<PaySessionDoc, 'id' | 'storeId' | 'trxId'>>
+): StoreScopedSmsPartition {
+  const accessibleStoreIds = new Set(accessibleStores.map((s) => s.id));
+  const sessionsById = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+  const sessionsByTrxId = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+  for (const s of accountSessions) {
+    sessionsById.set(s.id, s);
+    const trx = (s.trxId || '').trim().toUpperCase();
+    if (trx && !sessionsByTrxId.has(trx)) {
+      sessionsByTrxId.set(trx, s);
+    }
+  }
+
+  const enabledNumberIndex = buildEnabledStoreNumberIndex(accessibleStores);
+
+  const storeSms: PaySmsDoc[] = [];
+  const storeUnmatchedRealSms: PaySmsDoc[] = [];
+  const storeUnmatchedSimulatedSms: PaySmsDoc[] = [];
+  const unattributedRealSms: PaySmsDoc[] = [];
+  const unattributedUnmatchedRealSms: PaySmsDoc[] = [];
+  const unattributedSimulatedSms: PaySmsDoc[] = [];
+
+  for (const sms of smsList) {
+    const resolvedStoreId = resolveSmsStoreId(
+      sms,
+      sessionsById,
+      sessionsByTrxId,
+      enabledNumberIndex
+    );
+    const simulated = isSimulatedOrTestSms(sms);
+    const isPendingUnmatched = !sms.dismissed && !sms.matched && sms.matchResult !== 'matched';
+
+    if (resolvedStoreId && accessibleStoreIds.has(resolvedStoreId)) {
+      storeSms.push(sms);
+      if (isPendingUnmatched) {
+        if (simulated) {
+          storeUnmatchedSimulatedSms.push(sms);
+        } else {
+          storeUnmatchedRealSms.push(sms);
+        }
+      }
+    } else {
+      if (simulated) {
+        unattributedSimulatedSms.push(sms);
+      } else {
+        unattributedRealSms.push(sms);
+        if (isPendingUnmatched) {
+          unattributedUnmatchedRealSms.push(sms);
+        }
+      }
+    }
+  }
+
+  return {
+    storeSms,
+    storeUnmatchedRealSms,
+    storeUnmatchedSimulatedSms,
+    unattributedRealSms,
+    unattributedUnmatchedRealSms,
+    totalVisibleUnmatchedRealCount:
+      storeUnmatchedRealSms.length + unattributedUnmatchedRealSms.length,
+    unattributedSimulatedSms,
+  };
+}
+
 export interface SmsStoreReattributionPatch {
   smsId: string;
   storeId: string;

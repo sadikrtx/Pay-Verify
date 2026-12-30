@@ -14,12 +14,14 @@ import {
   resolveSecondaryMerchantOrderId,
 } from '../lib/checkoutFlow';
 import {
+  buildEnabledStoreNumberIndex,
   explainUnmatchedSmsReasonBn,
   isActivePendingSession,
   isSimulatedOrTestSms,
   maskSmsWalletBalance,
+  resolveSmsStoreId,
 } from '../lib/merchantTruth';
-import type { PaySessionDoc, PaySmsDoc, SmsMatchResult } from '../types/payment';
+import type { PaySessionDoc, PaySmsDoc, PayStoreDoc, SmsMatchResult } from '../types/payment';
 import {
   SmsMatchChip,
   TestModeBadge,
@@ -31,7 +33,10 @@ type SmsFilter = 'all' | SmsMatchResult;
 
 export const TransactionsView: React.FC = () => {
   const {
+    accessibleStores,
     selectedStore,
+    isAllStoresOverview,
+    accountSessions,
     storeSessions,
     storeSmsPartition,
     matchUnmatchedSmsToSession,
@@ -52,7 +57,15 @@ export const TransactionsView: React.FC = () => {
     return () => window.clearInterval(id);
   }, []);
 
-  // Only active (unexpired, non-test) waiting sessions of the currently selected store
+  const storeById = useMemo(() => {
+    const map = new Map<string, PayStoreDoc>();
+    for (const st of accessibleStores) {
+      map.set(st.id, st);
+    }
+    return map;
+  }, [accessibleStores]);
+
+  // Only active (unexpired, non-test) waiting sessions in the current scope
   const waitingSessions = useMemo(
     () => storeSessions.filter((s) => isActivePendingSession(s, nowMs)),
     [storeSessions, nowMs]
@@ -66,10 +79,58 @@ export const TransactionsView: React.FC = () => {
     return map;
   }, [storeSessions]);
 
-  const matchesFilterAndSearch = useMemo(() => {
+  const sessionsByIdForAttribution = useMemo(() => {
+    const map = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+    for (const s of accountSessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [accountSessions]);
+
+  const sessionsByTrxIdForAttribution = useMemo(() => {
+    const map = new Map<string, Pick<PaySessionDoc, 'storeId'>>();
+    for (const s of accountSessions) {
+      const trx = (s.trxId || '').trim().toUpperCase();
+      if (trx && !map.has(trx)) {
+        map.set(trx, s);
+      }
+    }
+    return map;
+  }, [accountSessions]);
+
+  const enabledNumberIndex = useMemo(
+    () => buildEnabledStoreNumberIndex(accessibleStores),
+    [accessibleStores]
+  );
+
+  const smsStoreNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!isAllStoresOverview) return map;
+    for (const sms of storeSmsPartition.storeSms) {
+      const sid = resolveSmsStoreId(
+        sms,
+        sessionsByIdForAttribution,
+        sessionsByTrxIdForAttribution,
+        enabledNumberIndex
+      );
+      if (sid) {
+        const stName = storeById.get(sid)?.name;
+        if (stName) map.set(sms.id, stName);
+      }
+    }
+    return map;
+  }, [
+    isAllStoresOverview,
+    storeSmsPartition.storeSms,
+    sessionsByIdForAttribution,
+    sessionsByTrxIdForAttribution,
+    enabledNumberIndex,
+    storeById,
+  ]);
+
+  const matchesSearch = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (m: PaySmsDoc) => {
-      if (filter !== 'all' && m.matchResult !== filter) return false;
       if (!q) return true;
       const linked = m.sessionId ? sessionById.get(m.sessionId) : undefined;
       return (
@@ -80,21 +141,58 @@ export const TransactionsView: React.FC = () => {
         (linked?.orderId || '').toLowerCase().includes(q)
       );
     };
-  }, [filter, search, sessionById]);
+  }, [search, sessionById]);
 
-  // Store-attributed SMS
+  // Scoped entries for tab counts (single-store excludes unattributed SMS strictly)
+  const scopedSmsForCounts = useMemo(() => {
+    if (isAllStoresOverview) {
+      return [...storeSmsPartition.storeSms, ...storeSmsPartition.unattributedRealSms];
+    }
+    return storeSmsPartition.storeSms;
+  }, [isAllStoresOverview, storeSmsPartition.storeSms, storeSmsPartition.unattributedRealSms]);
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<SmsFilter, number> = {
+      all: 0,
+      matched: 0,
+      unmatched: 0,
+      duplicate_trxid: 0,
+      late: 0,
+    };
+    for (const m of scopedSmsForCounts) {
+      counts.all += 1;
+      if (m.matchResult in counts) {
+        counts[m.matchResult] += 1;
+      }
+    }
+    return counts;
+  }, [scopedSmsForCounts]);
+
+  const matchesFilterAndSearch = useMemo(() => {
+    return (m: PaySmsDoc) => {
+      if (filter !== 'all' && m.matchResult !== filter) return false;
+      return matchesSearch(m);
+    };
+  }, [filter, matchesSearch]);
+
+  // Store-attributed SMS (sorted newest first)
   const filteredSms = useMemo(
-    () => storeSmsPartition.storeSms.filter(matchesFilterAndSearch),
+    () =>
+      [...storeSmsPartition.storeSms]
+        .filter(matchesFilterAndSearch)
+        .sort((a, b) => b.receivedAtMs - a.receivedAtMs),
     [storeSmsPartition.storeSms, matchesFilterAndSearch]
   );
 
-  // Account-level unattributed real SMS (shown visibly in their own group, never hidden as a footnote)
+  // Unassigned SMS ("স্টোর নির্ধারণ হয়নি") appear ONLY in All-Stores view ("সব স্টোর"), NEVER inside a single store's SMS Log
   const filteredUnattributedSms = useMemo(
     () =>
-      [...storeSmsPartition.unattributedRealSms]
-        .filter(matchesFilterAndSearch)
-        .sort((a, b) => b.receivedAtMs - a.receivedAtMs),
-    [storeSmsPartition.unattributedRealSms, matchesFilterAndSearch]
+      isAllStoresOverview
+        ? [...storeSmsPartition.unattributedRealSms]
+            .filter(matchesFilterAndSearch)
+            .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+        : [],
+    [isAllStoresOverview, storeSmsPartition.unattributedRealSms, matchesFilterAndSearch]
   );
 
   const hasAnyVisibleSms = filteredSms.length > 0 || filteredUnattributedSms.length > 0;
@@ -115,12 +213,12 @@ export const TransactionsView: React.FC = () => {
     }
   };
 
-  const filterTabs: Array<{ id: SmsFilter; label: string }> = [
-    { id: 'all', label: 'সব' },
-    { id: 'matched', label: 'মিলেছে' },
-    { id: 'unmatched', label: 'মেলেনি' },
-    { id: 'duplicate_trxid', label: 'ডুপ্লিকেট TrxID' },
-    { id: 'late', label: 'দেরিতে এসেছে' },
+  const filterTabs: Array<{ id: SmsFilter; label: string; count: number }> = [
+    { id: 'all', label: 'সব', count: filterCounts.all },
+    { id: 'matched', label: 'মিলেছে', count: filterCounts.matched },
+    { id: 'unmatched', label: 'মেলেনি', count: filterCounts.unmatched },
+    { id: 'duplicate_trxid', label: 'ডুপ্লিকেট TrxID', count: filterCounts.duplicate_trxid },
+    { id: 'late', label: 'দেরিতে এসেছে', count: filterCounts.late },
   ];
 
   const renderLogRow = (sms: PaySmsDoc, opts?: { isUnattributed?: boolean }) => {
@@ -131,6 +229,7 @@ export const TransactionsView: React.FC = () => {
       isUnmatched && !isTestSms
         ? explainUnmatchedSmsReasonBn(sms, storeSessions, nowMs)
         : null;
+    const rowStoreName = !opts?.isUnattributed ? smsStoreNameById.get(sms.id) : undefined;
 
     return (
       <React.Fragment key={sms.id}>
@@ -143,6 +242,14 @@ export const TransactionsView: React.FC = () => {
           <td className="py-3.5 px-4">
             <div className="flex items-center gap-1.5 flex-wrap">
               <WalletMethodChip method={sms.method} />
+              {rowStoreName && (
+                <span
+                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                  data-testid="sms-log-store-name"
+                >
+                  {rowStoreName}
+                </span>
+              )}
               {opts?.isUnattributed && <UnattributedStoreChip />}
             </div>
           </td>
@@ -241,18 +348,16 @@ export const TransactionsView: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">SMS লগ</h1>
-          {selectedStore && (
-            <p className="text-xs text-slate-500 mt-0.5">
-              {storeSmsPartition.unattributedRealSms.length > 0 ? (
-                <>
-                  <strong>{selectedStore.name}</strong> স্টোর ও স্টোর নির্ধারণ হয়নি এমন SMS ইতিহাস
-                </>
-              ) : (
-                <>
-                  শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের SMS ইতিহাস
-                </>
-              )}
+          {isAllStoresOverview ? (
+            <p className="text-xs text-slate-500 mt-0.5" data-testid="sms-log-subtitle">
+              সকল স্টোরের SMS ইতিহাস
             </p>
+          ) : (
+            selectedStore && (
+              <p className="text-xs text-slate-500 mt-0.5" data-testid="sms-log-subtitle">
+                শুধুমাত্র <strong>{selectedStore.name}</strong> স্টোরের SMS ইতিহাস
+              </p>
+            )
           )}
         </div>
       </div>
@@ -265,13 +370,23 @@ export const TransactionsView: React.FC = () => {
               key={t.id}
               type="button"
               onClick={() => setFilter(t.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              data-testid={`sms-filter-${t.id}`}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
                 filter === t.id
                   ? 'bg-slate-900 text-white'
                   : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded text-[11px] tabular-nums ${
+                  filter === t.id
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {t.count.toLocaleString('bn-BD')}
+              </span>
             </button>
           ))}
         </div>
@@ -288,7 +403,7 @@ export const TransactionsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Store-Scoped SMS Table + Visible Unattributed Group */}
+      {/* Scoped SMS Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         {!hasAnyVisibleSms ? (
           <div className="py-16 px-6 text-center" data-testid="sms-log-empty-state">
@@ -348,7 +463,7 @@ export const TransactionsView: React.FC = () => {
         )}
       </div>
 
-      {/* Match Unmatched SMS to Active Waiting Session Modal (selected store only) */}
+      {/* Match Unmatched SMS to Active Waiting Session Modal */}
       {matchTarget && (
         <div className="pv-modal-backdrop">
           <div className="pv-modal-sheet sm:max-w-md p-5 sm:p-6">
@@ -384,7 +499,9 @@ export const TransactionsView: React.FC = () => {
 
             {waitingSessions.length === 0 ? (
               <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 mb-4">
-                এই স্টোরে বর্তমানে কোনো সক্রিয় অপেক্ষমাণ সেশন নেই।
+                {isAllStoresOverview
+                  ? 'বর্তমানে কোনো সক্রিয় অপেক্ষমাণ সেশন নেই।'
+                  : 'এই স্টোরে বর্তমানে কোনো সক্রিয় অপেক্ষমাণ সেশন নেই।'}
               </div>
             ) : (
               <form onSubmit={handleConfirmMatch} className="space-y-4">
@@ -402,8 +519,12 @@ export const TransactionsView: React.FC = () => {
                     {waitingSessions.map((s) => {
                       const primary = resolvePrimaryOrderId(s);
                       const secondary = resolveSecondaryMerchantOrderId(s);
+                      const sessionStoreName = isAllStoresOverview
+                        ? storeById.get(s.storeId)?.name || ''
+                        : '';
                       return (
                         <option key={s.id} value={s.id}>
+                          {sessionStoreName ? `[${sessionStoreName}] ` : ''}
                           {primary}
                           {secondary ? ` (${secondary})` : ''} · {(s.method || 'নির্বাচিত হয়নি').toUpperCase()} · {formatBdt(s.payablePaisa)}
                         </option>
