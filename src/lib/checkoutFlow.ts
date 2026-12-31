@@ -10,6 +10,7 @@ import {
   type PaymentActionType,
   type PaymentAccountsMap,
   type PaymentCategoryKey,
+  type PaymentPageTheme,
   type PayStoreDoc,
   type StoreBankDetails,
   type StoreBanglaQrConfig,
@@ -2117,6 +2118,36 @@ export function buildPaymentSlipFileName(orderId: string | null | undefined): st
     .slice(0, 64);
   return `payment-slip-${clean || 'receipt'}.png`;
 }
+
+export const PAYMENT_PAGE_THEMES: readonly PaymentPageTheme[] = ['system', 'dark', 'light'];
+
+export const DEFAULT_PAYMENT_PAGE_THEME: PaymentPageTheme = 'system';
+
+export const PAYMENT_PAGE_THEME_LABELS_BN: Record<PaymentPageTheme, string> = {
+  system: 'ডিফল্ট (সিস্টেম অনুযায়ী)',
+  dark: 'নাইট',
+  light: 'লাইট',
+};
+
+export function normalizePaymentPageTheme(raw: unknown): PaymentPageTheme {
+  if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
+  return DEFAULT_PAYMENT_PAGE_THEME;
+}
+
+export function resolveEffectiveCheckoutTheme(
+  configuredTheme: unknown,
+  systemPrefersDark: boolean
+): 'dark' | 'light' {
+  const mode = normalizePaymentPageTheme(configuredTheme);
+  if (mode === 'dark') return 'dark';
+  if (mode === 'light') return 'light';
+  return systemPrefersDark ? 'dark' : 'light';
+}
+
+export function normalizeStoreThemeLookupName(name: string | null | undefined): string {
+  return typeof name === 'string' ? name.trim().toLowerCase().replace(/\s+/g, ' ') : '';
+}
+
 
 
 

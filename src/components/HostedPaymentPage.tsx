@@ -20,6 +20,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { sha256Hex } from '../lib/crypto';
 import {
   cancelSessionPublic,
   fetchSessionStatus,
@@ -39,6 +42,7 @@ import {
   computeClaimWaitProgress,
   computeSessionTimerProgress,
   DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_PAYMENT_PAGE_THEME,
   DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   formatAccountTypeLabel,
   formatBanglaTaka,
@@ -51,14 +55,17 @@ import {
   NO_RETURN_URL_GUIDANCE_BN,
   normalizeClaimWaitSeconds,
   normalizePaymentActionType,
+  normalizePaymentPageTheme,
   normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
+  normalizeStoreThemeLookupName,
   parseCustomInstructionLines,
   PAYMENT_CATEGORY_TABS,
   PRE_CLAIM_POLL_INTERVAL_MS,
   resolveClaimPollOutcome,
   resolveDisplayOrderId,
+  resolveEffectiveCheckoutTheme,
   resolveEnabledPaymentCategories,
   resolveHostedCheckoutEffectiveStep,
   resolveMerchantReturnTarget,
@@ -76,6 +83,7 @@ import {
 } from '../lib/checkoutFlow';
 import type {
   PaymentCategoryKey,
+  PaymentPageTheme,
   StoreBanglaQrConfig,
   StoreBankDetails,
   StorePaymentCategories,
@@ -105,6 +113,7 @@ export interface PreviewCheckoutConfig {
   sessionMinutes?: number;
   storeSuspended?: boolean;
   storeInactive?: boolean;
+  paymentPageTheme?: PaymentPageTheme;
   methods: CheckoutMethodOption[];
   paymentCategories?: StorePaymentCategories;
   bankDetails?: StoreBankDetails;
@@ -169,6 +178,100 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   const [loading, setLoading] = useState(!isPreview);
   const [fatalError, setFatalError] = useState<string | null>(null);
   const [pollWarning, setPollWarning] = useState<string | null>(null);
+
+  // Live OS color-scheme tracking (updates immediately without reload when merchant theme is 'system')
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const [storeThemeOverride, setStoreThemeOverride] = useState<PaymentPageTheme | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = (matches: boolean) => setSystemPrefersDark(matches);
+    apply(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => apply(event.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  // Fail-silent public zero-secret theme lookup (no Worker changes required).
+  useEffect(() => {
+    if (isPreview) return;
+    if (sessionData?.paymentPageTheme) {
+      setStoreThemeOverride(normalizePaymentPageTheme(sessionData.paymentPageTheme));
+      return;
+    }
+    const candidateStoreId = sessionData?.storeId?.trim() || '';
+    const candidateName = normalizeStoreThemeLookupName(sessionData?.storeName);
+    const candidateNameEn = normalizeStoreThemeLookupName(sessionData?.storeNameEn);
+    if (!candidateStoreId && !candidateName && !candidateNameEn) return;
+
+    let cancelled = false;
+    const lookupTheme = async () => {
+      try {
+        const keys: string[] = [];
+        if (candidateStoreId && /^[a-zA-Z0-9_-]{1,128}$/.test(candidateStoreId)) {
+          keys.push(candidateStoreId);
+        }
+        if (candidateName) {
+          keys.push(`n_${await sha256Hex(candidateName)}`);
+        }
+        if (candidateNameEn && candidateNameEn !== candidateName) {
+          keys.push(`n_${await sha256Hex(candidateNameEn)}`);
+        }
+        for (const key of keys) {
+          if (cancelled) return;
+          const snap = await getDoc(doc(db, 'payStoreThemes', key));
+          if (!snap.exists()) continue;
+          const rawTheme = (snap.data() as Record<string, unknown> | undefined)?.theme;
+          if (rawTheme === 'system' || rawTheme === 'dark' || rawTheme === 'light') {
+            if (!cancelled) setStoreThemeOverride(rawTheme);
+            return;
+          }
+        }
+      } catch {
+        // Keep system default silently if lookup is unavailable.
+      }
+    };
+    void lookupTheme();
+    return () => {
+      cancelled = true;
+    };
+  }, [isPreview, sessionData?.paymentPageTheme, sessionData?.storeId, sessionData?.storeName, sessionData?.storeNameEn]);
+
+  const configuredCheckoutTheme: PaymentPageTheme = previewConfig
+    ? normalizePaymentPageTheme(previewConfig.paymentPageTheme)
+    : sessionData?.paymentPageTheme
+      ? normalizePaymentPageTheme(sessionData.paymentPageTheme)
+      : storeThemeOverride ?? DEFAULT_PAYMENT_PAGE_THEME;
+
+  const effectiveTheme: 'dark' | 'light' = resolveEffectiveCheckoutTheme(
+    configuredCheckoutTheme,
+    systemPrefersDark
+  );
+
+  // Sync standalone /pay route html background so mobile overscroll matches resolved theme cleanly.
+  useEffect(() => {
+    if (isPreview || embedded || typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.setAttribute('data-pv-pay-route', '1');
+    root.setAttribute('data-pv-pay-initial-theme', effectiveTheme);
+  }, [isPreview, embedded, effectiveTheme]);
+
+  useEffect(() => {
+    if (isPreview || embedded || typeof document === 'undefined') return;
+    return () => {
+      const root = document.documentElement;
+      root.removeAttribute('data-pv-pay-route');
+      root.removeAttribute('data-pv-pay-initial-theme');
+    };
+  }, [isPreview, embedded]);
 
   const totalWindowMs = (previewConfig?.sessionMinutes ?? 15) * 60_000;
 
@@ -1131,7 +1234,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
     const baseBtnClass =
       opts.variant === 'primary'
         ? 'w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-[#0F766E] text-white text-sm font-bold hover:bg-[#0B5E58] disabled:opacity-60 disabled:cursor-not-allowed transition-colors'
-        : 'w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
+        : 'w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] pv-dark:border-[#244743] bg-white pv-dark:bg-[#132A27] text-[#102422] pv-dark:text-[#EEF6F5] text-sm font-bold hover:bg-[#F5F9F8] pv-dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
 
     if (opts.target.kind === 'safe') {
       const safeHref = opts.target.href;
@@ -1167,7 +1270,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
             <p
               role="status"
               data-testid="checkout-return-action-notice"
-              className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 leading-relaxed text-center"
+              className="rounded-xl bg-amber-50 pv-dark:bg-amber-950/40 border border-amber-200 pv-dark:border-amber-800/60 px-4 py-3 text-xs sm:text-sm text-amber-900 pv-dark:text-amber-200 leading-relaxed text-center"
             >
               {returnActionNotice}
             </p>
@@ -1181,13 +1284,13 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
         <div
           role="status"
           data-testid="checkout-unsafe-return-notice"
-          className="w-full rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-4 py-3.5 text-center space-y-1"
+          className="w-full rounded-xl bg-amber-50 pv-dark:bg-amber-950/40 border border-amber-200 pv-dark:border-amber-800/60 px-4 py-3.5 text-center space-y-1"
         >
-          <p className="text-xs sm:text-sm font-semibold text-amber-900 dark:text-amber-200 leading-relaxed">
+          <p className="text-xs sm:text-sm font-semibold text-amber-900 pv-dark:text-amber-200 leading-relaxed">
             {opts.target.messageBn}
           </p>
           {storeName && (
-            <p className="text-xs text-amber-800/90 dark:text-amber-300/90 font-medium">
+            <p className="text-xs text-amber-800/90 pv-dark:text-amber-300/90 font-medium">
               দোকান: {storeName}
             </p>
           )}
@@ -1216,12 +1319,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
       <div
         role="status"
         data-testid="checkout-no-return-guidance"
-        className="w-full rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-4 py-3.5 text-center space-y-1"
+        className="w-full rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-4 py-3.5 text-center space-y-1"
       >
-        <p className="text-sm font-bold text-[#102422] dark:text-[#EEF6F5]">
+        <p className="text-sm font-bold text-[#102422] pv-dark:text-[#EEF6F5]">
           নতুন করে পেমেন্ট শুরু করুন
         </p>
-        <p className="text-xs sm:text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
+        <p className="text-xs sm:text-sm text-[#4F6360] pv-dark:text-[#C0D8D4] leading-relaxed">
           {storeName
             ? `অনুগ্রহ করে ${storeName}-এর ওয়েবসাইটে ফিরে আবার চেষ্টা করুন।`
             : 'অনুগ্রহ করে দোকানের ওয়েবসাইটে ফিরে আবার চেষ্টা করুন।'}
@@ -1233,17 +1336,21 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   // ─── Loading State ───────────────────────────────────────────────────────
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#F2F6F5] dark:bg-[#071413] text-[#102422] dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-[460px] bg-white dark:bg-[#0E211F] rounded-2xl border border-[#E2EAE8] dark:border-[#1D3A36] shadow-sm p-10 text-center space-y-4">
+      <div
+        data-checkout-theme={effectiveTheme}
+        data-testid="hosted-checkout-loading"
+        className="min-h-screen bg-[#F2F6F5] pv-dark:bg-[#071413] text-[#102422] pv-dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4"
+      >
+        <div className="w-full max-w-[460px] bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#E2EAE8] pv-dark:border-[#1D3A36] shadow-sm p-10 text-center space-y-4">
           <div className="flex justify-center">
             <PayVerifyBrandMark mode="icon" size="lg" />
           </div>
           <div className="flex items-center justify-center gap-2 text-base font-bold">
-            <Loader2 className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF] animate-spin" />
+            <Loader2 className="w-4 h-4 text-[#0F766E] pv-dark:text-[#2DD4BF] animate-spin" />
             <span>পেমেন্ট পেজ লোড হচ্ছে…</span>
           </div>
         </div>
-        <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] dark:text-[#8CA8A4]">
+        <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] pv-dark:text-[#B4CEC9]">
           <Lock className="w-3.5 h-3.5 shrink-0" />
           <span>নিরাপদ পেমেন্ট • PayVerify</span>
         </footer>
@@ -1284,10 +1391,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
   if (isHostedStoreClosed) {
     return (
       <div
-        className="min-h-screen bg-[#F2F6F5] dark:bg-[#071413] text-[#102422] dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4"
+        data-checkout-theme={effectiveTheme}
+        className="min-h-screen bg-[#F2F6F5] pv-dark:bg-[#071413] text-[#102422] pv-dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4"
         data-testid="hosted-store-closed-state"
       >
-        <div className="w-full max-w-[460px] bg-white dark:bg-[#0E211F] rounded-2xl border border-[#E2EAE8] dark:border-[#1D3A36] shadow-sm p-7 sm:p-8 text-center space-y-4">
+        <div className="w-full max-w-[460px] bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#E2EAE8] pv-dark:border-[#1D3A36] shadow-sm p-7 sm:p-8 text-center space-y-4">
           {storeName && (
             <div className="flex items-center justify-center gap-2.5">
               <StoreBrandAvatar
@@ -1297,11 +1405,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 logoDataUrl={logoDataUrl}
                 size="sm"
               />
-              <p className="text-sm font-semibold text-[#4B6360] dark:text-[#9BB4B0]">{storeName}</p>
+              <p className="text-sm font-semibold text-[#4B6360] pv-dark:text-[#C0D8D4]">{storeName}</p>
             </div>
           )}
           <h1
-            className="text-lg font-bold"
+            className="text-lg font-bold text-[#102422] pv-dark:text-[#F1F7F6]"
             data-testid="hosted-store-closed-message"
           >
             {STORE_CLOSED_HOSTED_PAGE_MSG_BN}
@@ -1312,7 +1420,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 type="button"
                 onClick={previewConfig.onClosePreview}
                 data-testid="hosted-store-closed-close-preview-btn"
-                className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl border border-[#D4E0DE] dark:border-[#244540] bg-white dark:bg-[#132A27] text-sm font-semibold hover:bg-slate-50 dark:hover:bg-[#1A3632] transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 rounded-xl border border-[#D4E0DE] pv-dark:border-[#244540] bg-white pv-dark:bg-[#132A27] text-[#102422] pv-dark:text-[#EEF6F5] text-sm font-semibold hover:bg-slate-50 pv-dark:hover:bg-[#1A3632] transition-colors"
               >
                 <X className="w-4 h-4" />
                 প্রিভিউ বন্ধ করুন
@@ -1328,7 +1436,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               })}
           </div>
         </div>
-        <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] dark:text-[#8CA8A4]">
+        <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] pv-dark:text-[#B4CEC9]">
           <Lock className="w-3.5 h-3.5 shrink-0" />
           <span>নিরাপদ পেমেন্ট • PayVerify{storeName ? ` • ${storeName}` : ''}</span>
         </footer>
@@ -1346,17 +1454,18 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
     return (
       <div
-        className="min-h-screen bg-[#F2F6F5] dark:bg-[#071413] text-[#102422] dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4"
+        data-checkout-theme={effectiveTheme}
+        className="min-h-screen bg-[#F2F6F5] pv-dark:bg-[#071413] text-[#102422] pv-dark:text-[#EEF6F5] flex flex-col items-center justify-center p-4"
         data-testid="checkout-neutral-error"
       >
-        <div className="w-full max-w-[460px] bg-white dark:bg-[#0E211F] rounded-2xl border border-[#E2EAE8] dark:border-[#1D3A36] shadow-sm p-7 sm:p-8 text-center space-y-5">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-teal-50 dark:bg-[#132D2A] text-[#0F766E] dark:text-[#2DD4BF] border border-teal-200/70 dark:border-[#1F4A44] flex items-center justify-center">
+        <div className="w-full max-w-[460px] bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#E2EAE8] pv-dark:border-[#1D3A36] shadow-sm p-7 sm:p-8 text-center space-y-5">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-teal-50 pv-dark:bg-[#132D2A] text-[#0F766E] pv-dark:text-[#2DD4BF] border border-teal-200/70 pv-dark:border-[#1F4A44] flex items-center justify-center">
             <AlertCircle className="w-7 h-7" />
           </div>
           <div className="space-y-2">
-            <h1 className="text-lg font-bold">পেমেন্ট সেশন খোলা যায়নি</h1>
+            <h1 className="text-lg font-bold text-[#102422] pv-dark:text-[#F1F7F6]">পেমেন্ট সেশন খোলা যায়নি</h1>
             <p
-              className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed"
+              className="text-sm text-[#4F6360] pv-dark:text-[#C0D8D4] leading-relaxed"
               data-testid="checkout-fatal-error-message"
             >
               {displayFatalError}
@@ -1366,7 +1475,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 role="status"
                 aria-live="polite"
                 data-testid="checkout-fatal-retry-feedback"
-                className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200 leading-relaxed"
+                className="rounded-xl bg-amber-50 pv-dark:bg-amber-950/40 border border-amber-200 pv-dark:border-amber-800/60 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-amber-900 pv-dark:text-amber-200 leading-relaxed"
               >
                 {fatalRetryFeedback}
               </p>
@@ -1401,7 +1510,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
             })}
           </div>
         </div>
-        <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] dark:text-[#8CA8A4]">
+        <footer className="mt-6 flex items-center gap-1.5 text-xs text-[#556B68] pv-dark:text-[#B4CEC9]">
           <Lock className="w-3.5 h-3.5 shrink-0" />
           <span>নিরাপদ পেমেন্ট • PayVerify</span>
         </footer>
@@ -1452,10 +1561,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
   return (
     <div
+      data-checkout-theme={effectiveTheme}
       className={
         embedded
-          ? 'bg-[#F2F6F5] dark:bg-[#071413] text-[#102422] dark:text-[#EEF6F5] flex flex-col'
-          : 'min-h-screen bg-[#F2F6F5] dark:bg-[#071413] text-[#102422] dark:text-[#EEF6F5] flex flex-col'
+          ? 'bg-[#F2F6F5] pv-dark:bg-[#071413] text-[#102422] pv-dark:text-[#EEF6F5] flex flex-col'
+          : 'min-h-screen bg-[#F2F6F5] pv-dark:bg-[#071413] text-[#102422] pv-dark:text-[#EEF6F5] flex flex-col'
       }
       data-testid={embedded ? 'hosted-checkout-embedded' : 'hosted-checkout-standalone'}
     >
@@ -1464,14 +1574,14 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* TEST / Preview Mode Banner */}
           {isTestSession && (
             <div
-              className="rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-amber-950 dark:text-amber-100"
+              className="rounded-2xl bg-amber-50 pv-dark:bg-amber-950/50 border border-amber-300 pv-dark:border-amber-700/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-amber-950 pv-dark:text-amber-100"
               data-testid="checkout-preview-banner"
             >
               <div className="flex items-center gap-2 text-xs font-bold">
                 <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-600 text-white text-[11px] font-extrabold tracking-wide">
                   TEST
                 </span>
-                <FlaskConical className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+                <FlaskConical className="w-4 h-4 text-amber-700 pv-dark:text-amber-300 shrink-0" />
                 <span>
                   {isPreview
                     ? 'টেস্ট প্রিভিউ'
@@ -1509,7 +1619,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
                           effectiveStep === btn.id
                             ? 'bg-[#0F766E] text-white'
-                            : 'bg-white dark:bg-[#132A27] text-slate-800 dark:text-slate-200 border border-amber-300 dark:border-amber-700/60 hover:bg-amber-100/60'
+                            : 'bg-white pv-dark:bg-[#132A27] text-slate-800 pv-dark:text-slate-200 border border-amber-300 pv-dark:border-amber-700/60 hover:bg-amber-100/60'
                         }`}
                       >
                         {btn.label}
@@ -1534,7 +1644,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
           {/* 1. STICKY HEADER CARD — Store Logo + Name left; Big Amount + Timer right */}
           <header
-            className="sticky top-2 z-30 bg-white/95 dark:bg-[#0E211F]/95 backdrop-blur-md rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm overflow-hidden"
+            className="sticky top-2 z-30 bg-white/95 pv-dark:bg-[#0E211F]/95 backdrop-blur-md rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm overflow-hidden"
             data-testid="checkout-session-header-card"
           >
             <div className="px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3">
@@ -1550,7 +1660,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 />
                 <div className="min-w-0">
                   <h1
-                    className="text-sm sm:text-base font-bold text-[#102422] dark:text-[#EEF6F5] truncate leading-snug"
+                    className="text-sm sm:text-base font-bold text-[#102422] pv-dark:text-[#EEF6F5] truncate leading-snug"
                     data-testid="checkout-merchant-name"
                   >
                     {storeName}
@@ -1561,7 +1671,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               {/* Right: Big Amount + Countdown Timer */}
               <div className="text-right shrink-0">
                 <div
-                  className="text-[22px] sm:text-[26px] leading-none font-extrabold text-[#102422] dark:text-white tabular-nums tracking-tight"
+                  className="text-[22px] sm:text-[26px] leading-none font-extrabold text-[#102422] pv-dark:text-white tabular-nums tracking-tight"
                   data-testid="checkout-locked-amount"
                 >
                   {formattedAmount}
@@ -1569,10 +1679,10 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <div
                   className={`mt-1 inline-flex items-center justify-end gap-1 text-xs font-semibold tabular-nums ${
                     effectiveStep === 'expired' || effectiveStep === 'cancelled'
-                      ? 'text-rose-600 dark:text-rose-400'
+                      ? 'text-rose-600 pv-dark:text-rose-300'
                       : isTimerUrgent
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-[#556B68] dark:text-[#9BB4B0]'
+                        ? 'text-amber-600 pv-dark:text-amber-300'
+                        : 'text-[#556B68] pv-dark:text-[#C0D8D4]'
                   }`}
                   data-testid="checkout-countdown"
                 >
@@ -1589,7 +1699,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
             </div>
 
             {/* Slim Marigold progress bar along bottom edge */}
-            <div className="h-1 w-full bg-[#E8EFEE] dark:bg-[#16302C]">
+            <div className="h-1 w-full bg-[#E8EFEE] pv-dark:bg-[#16302C]">
               <div
                 className="h-full bg-[#F2A007] transition-all duration-500"
                 style={{
@@ -1608,12 +1718,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* 2. ORDER LINE — Small under header from the start, copyable (NEVER sessionId) */}
           {displayOrderId && (
             <div
-              className="px-1.5 text-xs font-medium text-[#556B68] dark:text-[#9BB4B0] flex items-center justify-between gap-2"
+              className="px-1.5 text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4] flex items-center justify-between gap-2"
               data-testid="checkout-order-id"
             >
               <div className="flex items-center gap-1.5 min-w-0 truncate">
                 <span>অর্ডার:</span>
-                <span className="font-mono font-bold text-[#102422] dark:text-[#DCEAE8] truncate">
+                <span className="font-mono font-bold text-[#102422] pv-dark:text-[#F1F7F6] truncate">
                   {displayOrderId}
                 </span>
               </div>
@@ -1625,7 +1735,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   void triggerCopyWithToast('header-order-id', displayOrderId, 'Order ID কপি হয়েছে');
                 }}
                 data-testid="checkout-header-copy-order-btn"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:bg-teal-50 dark:hover:bg-[#132E2B] transition-colors shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#0F766E] pv-dark:text-[#2DD4BF] hover:bg-teal-50 pv-dark:hover:bg-[#132E2B] transition-colors shrink-0"
                 aria-label="Order ID কপি করুন"
               >
                 {copiedField === 'header-order-id' ? (
@@ -1644,7 +1754,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           )}
 
           {pollWarning && (
-            <div className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/60 text-xs font-medium text-amber-900 dark:text-amber-200">
+            <div className="px-3.5 py-2 rounded-xl bg-amber-50 pv-dark:bg-amber-950/50 border border-amber-200 pv-dark:border-amber-700/60 text-xs font-medium text-amber-900 pv-dark:text-amber-200">
               সংযোগ পুনরায় চেষ্টা করা হচ্ছে…
             </div>
           )}
@@ -1658,7 +1768,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   role="tablist"
                   aria-label="পেমেন্টের ধরন"
                   data-testid="checkout-category-tabs"
-                  className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] p-1.5 shadow-2xs flex items-center gap-1 overflow-x-auto flex-nowrap"
+                  className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] p-1.5 shadow-2xs flex items-center gap-1 overflow-x-auto flex-nowrap"
                 >
                   {enabledCategories.map((catKey) => {
                     const meta = PAYMENT_CATEGORY_TABS.find((t) => t.key === catKey)!;
@@ -1675,7 +1785,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                         className={`flex-1 inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
                           isActive
                             ? 'bg-[#0F766E] text-white shadow-2xs'
-                            : 'text-[#4B6360] dark:text-[#9BB4B0] hover:bg-[#F2F6F5] dark:hover:bg-[#142D2A] hover:text-[#102422] dark:hover:text-white'
+                            : 'text-[#4B6360] pv-dark:text-[#C0D8D4] hover:bg-[#F2F6F5] pv-dark:hover:bg-[#142D2A] hover:text-[#102422] pv-dark:hover:text-white'
                         }`}
                       >
                         <Icon className="w-4 h-4 shrink-0" />
@@ -1691,11 +1801,11 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <div className="space-y-3.5">
                   {enabledOptions.length === 0 ? (
                     <div
-                      className="p-6 rounded-2xl bg-white dark:bg-[#0E211F] border border-[#DCE6E4] dark:border-[#1D3A36] shadow-2xs text-center space-y-2"
+                      className="p-6 rounded-2xl bg-white pv-dark:bg-[#0E211F] border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-2xs text-center space-y-2"
                       data-testid="checkout-no-methods"
                     >
                       <div className="text-sm font-bold">কোনো সক্রিয় পেমেন্ট মাধ্যম পাওয়া যায়নি</div>
-                      <p className="text-xs text-[#556B68] dark:text-[#9BB4B0]">
+                      <p className="text-xs text-[#556B68] pv-dark:text-[#C0D8D4]">
                         এই স্টোরে এখনো কোনো মোবাইল ব্যাংকিং নম্বর চালু করা হয়নি।
                       </p>
                     </div>
@@ -1703,10 +1813,10 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     <>
                       {/* Method Logo Grid: 2-col on mobile, 4-col on desktop */}
                       <section
-                        className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-2xs p-4 space-y-3"
+                        className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-2xs p-4 space-y-3"
                         data-testid="checkout-method-grid-card"
                       >
-                        <h2 className="text-sm font-bold text-[#102422] dark:text-[#EEF6F5]">
+                        <h2 className="text-sm font-bold text-[#102422] pv-dark:text-[#EEF6F5]">
                           {isMethodLocked ? 'নির্ধারিত মাধ্যম' : 'পেমেন্টের মাধ্যম বেছে নিন'}
                         </h2>
 
@@ -1733,8 +1843,8 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                 onClick={() => handleSelectMethod(option.method)}
                                 className={`group relative overflow-hidden rounded-2xl border-2 px-3 py-3.5 min-h-[92px] flex flex-col items-center justify-center gap-2 text-center transition-all focus:outline-none focus:ring-2 focus:ring-[#0F766E] ${
                                   isSelected
-                                    ? 'border-[#0F766E] bg-[#F0FAF8] dark:bg-[#122E2B] shadow-xs'
-                                    : 'border-[#E2EAE8] dark:border-[#1E3B37] bg-white dark:bg-[#112624] hover:border-[#0F766E]/50 hover:bg-[#F7FBFA] dark:hover:bg-[#15302D]'
+                                    ? 'border-[#0F766E] bg-[#F0FAF8] pv-dark:bg-[#122E2B] shadow-xs'
+                                    : 'border-[#E2EAE8] pv-dark:border-[#1E3B37] bg-white pv-dark:bg-[#112624] hover:border-[#0F766E]/50 hover:bg-[#F7FBFA] pv-dark:hover:bg-[#15302D]'
                                 }`}
                               >
                                 {/* Brand colour top strip */}
@@ -1755,7 +1865,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                 )}
 
                                 <PaymentLogo method={option.method} size="md" />
-                                <span className="text-sm font-bold text-[#102422] dark:text-[#EEF6F5] leading-tight">
+                                <span className="text-sm font-bold text-[#102422] pv-dark:text-[#EEF6F5] leading-tight">
                                   {brand.nameBn}
                                 </span>
                               </button>
@@ -1770,7 +1880,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           ref={methodPanelRef}
                           key={activeOption.method}
                           data-testid={`checkout-step-method-${activeOption.method}`}
-                          className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-4 sm:p-5 space-y-4 animate-[fadeIn_180ms_ease-out]"
+                          className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-4 sm:p-5 space-y-4 animate-[fadeIn_180ms_ease-out]"
                         >
                           {/* 3 Numbered Circles */}
                           <ol
@@ -1782,7 +1892,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                 <span className="w-6 h-6 rounded-full bg-[#0F766E] text-white text-xs font-bold flex items-center justify-center shrink-0">
                                   {toBanglaDigits(idx + 1)}
                                 </span>
-                                <span className="text-sm font-semibold text-[#102422] dark:text-[#EEF6F5] leading-snug">
+                                <span className="text-sm font-semibold text-[#102422] pv-dark:text-[#EEF6F5] leading-snug">
                                   {stepText}
                                 </span>
                               </li>
@@ -1791,7 +1901,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
                           {customInstructionLines.length > 0 && (
                             <div
-                              className="rounded-xl bg-[#F4F8F7] dark:bg-[#132B28] border border-[#DCE6E4] dark:border-[#1F3E3A] px-3.5 py-2.5 text-xs text-[#39504D] dark:text-[#B4CCC8] space-y-1 whitespace-pre-line"
+                              className="rounded-xl bg-[#F4F8F7] pv-dark:bg-[#132B28] border border-[#DCE6E4] pv-dark:border-[#1F3E3A] px-3.5 py-2.5 text-xs text-[#39504D] pv-dark:text-[#D2E4E0] space-y-1 whitespace-pre-line"
                               data-testid="checkout-custom-instructions"
                             >
                               {customInstructionLines.map((line, i) => (
@@ -1801,8 +1911,8 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           )}
 
                           {/* Receiving Number Box + Large Copy Button */}
-                          <div className="rounded-2xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-4 space-y-3">
-                            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="rounded-2xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] p-4 space-y-3">
+                            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#556B68] pv-dark:text-[#C0D8D4]">
                               <span>
                                 {activeBrand.nameBn} ({formatAccountTypeLabel(activeOption.type)}) নম্বর
                               </span>
@@ -1815,7 +1925,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                               <div
-                                className="text-2xl font-bold font-mono tracking-wider text-[#102422] dark:text-white select-all"
+                                className="text-2xl font-bold font-mono tracking-wider text-[#102422] pv-dark:text-white select-all"
                                 data-testid="checkout-receiver-number"
                               >
                                 {activeOption.number}
@@ -1848,12 +1958,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                             </div>
 
                             {/* Payable Amount Row + Copy Button */}
-                            <div className="pt-3 border-t border-[#E2ECEA] dark:border-[#1D3B37] flex items-center justify-between gap-3">
+                            <div className="pt-3 border-t border-[#E2ECEA] pv-dark:border-[#1D3B37] flex items-center justify-between gap-3">
                               <div>
-                                <div className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                                <div className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                                   পাঠানোর পরিমাণ
                                 </div>
-                                <div className="text-lg font-extrabold text-[#102422] dark:text-white tabular-nums">
+                                <div className="text-lg font-extrabold text-[#102422] pv-dark:text-white tabular-nums">
                                   {formattedAmount}
                                 </div>
                               </div>
@@ -1868,7 +1978,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                   )
                                 }
                                 data-testid="checkout-copy-amount"
-                                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C8DAD7] dark:border-[#264D48] bg-white dark:bg-[#0E211F] hover:bg-[#F0FAF8] dark:hover:bg-[#173632] text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF] transition-colors shrink-0"
+                                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C8DAD7] pv-dark:border-[#264D48] bg-white pv-dark:bg-[#0E211F] hover:bg-[#F0FAF8] pv-dark:hover:bg-[#173632] text-xs font-bold text-[#0F766E] pv-dark:text-[#2DD4BF] transition-colors shrink-0"
                               >
                                 {copiedField === 'amount' ? (
                                   <>
@@ -1890,9 +2000,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                             <div className="space-y-1.5">
                               <label
                                 htmlFor="checkout-trx-id"
-                                className="block text-sm font-bold text-[#102422] dark:text-[#EEF6F5]"
+                                className="block text-sm font-bold text-[#102422] pv-dark:text-[#EEF6F5]"
                               >
-                                Transaction ID (TrxID) <span className="text-rose-600">*</span>
+                                Transaction ID (TrxID) <span className="text-rose-600 pv-dark:text-rose-300">*</span>
                               </label>
                               <input
                                 id="checkout-trx-id"
@@ -1907,14 +2017,14 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                 spellCheck={false}
                                 placeholder="যেমন: 8N7A6B5C4D"
                                 data-testid="input-trx-id"
-                                className={`w-full h-[52px] min-h-[52px] px-4 rounded-xl border text-base font-mono font-bold uppercase tracking-wider focus:outline-none focus:ring-2 ${
+                                className={`w-full h-[52px] min-h-[52px] px-4 rounded-xl border text-base font-mono font-bold uppercase tracking-wider text-[#102422] pv-dark:text-white placeholder:text-[#64748B] pv-dark:placeholder:text-[#9BBDB7] focus:outline-none focus:ring-2 ${
                                   trxError
-                                    ? 'border-rose-400 bg-rose-50/40 dark:bg-rose-950/30 focus:ring-rose-500'
-                                    : 'border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#0A1918] text-[#102422] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#5B7A75] focus:ring-[#0F766E] focus:border-[#0F766E]'
+                                    ? 'border-rose-400 bg-rose-50/40 pv-dark:bg-rose-950/30 focus:ring-rose-500'
+                                    : 'border-[#CBDAD7] pv-dark:border-[#244743] bg-white pv-dark:bg-[#0A1918] focus:ring-[#0F766E] focus:border-[#0F766E]'
                                 }`}
                               />
                               {trxError && (
-                                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                                <p className="text-xs font-semibold text-rose-600 pv-dark:text-rose-300">
                                   {trxError}
                                 </p>
                               )}
@@ -1923,7 +2033,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                             <div className="space-y-1.5">
                               <label
                                 htmlFor="checkout-sender-phone"
-                                className="block text-xs font-semibold text-[#4B6360] dark:text-[#9BB4B0]"
+                                className="block text-xs font-semibold text-[#4B6360] pv-dark:text-[#C0D8D4]"
                               >
                                 যে নম্বর থেকে পাঠিয়েছেন (ঐচ্ছিক)
                               </label>
@@ -1938,14 +2048,14 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                                 }}
                                 placeholder="01XXXXXXXXX"
                                 data-testid="input-sender-phone"
-                                className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-mono focus:outline-none focus:ring-2 ${
+                                className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl border text-sm font-mono text-[#102422] pv-dark:text-white placeholder:text-[#64748B] pv-dark:placeholder:text-[#9BBDB7] focus:outline-none focus:ring-2 ${
                                   senderError
-                                    ? 'border-rose-400 bg-rose-50/40 dark:bg-rose-950/30 focus:ring-rose-500'
-                                    : 'border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#0A1918] text-[#102422] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#5B7A75] focus:ring-[#0F766E] focus:border-[#0F766E]'
+                                    ? 'border-rose-400 bg-rose-50/40 pv-dark:bg-rose-950/30 focus:ring-rose-500'
+                                    : 'border-[#CBDAD7] pv-dark:border-[#244743] bg-white pv-dark:bg-[#0A1918] focus:ring-[#0F766E] focus:border-[#0F766E]'
                                 }`}
                               />
                               {senderError && (
-                                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                                <p className="text-xs font-semibold text-rose-600 pv-dark:text-rose-300">
                                   {senderError}
                                 </p>
                               )}
@@ -1971,21 +2081,21 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               {/* BANK CATEGORY (rendered ONLY when store enabled Bank) */}
               {activeCategory === 'bank' && (
                 <section
-                  className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-2xs p-4 sm:p-5 space-y-4"
+                  className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-2xs p-4 sm:p-5 space-y-4"
                   data-testid="checkout-category-panel-bank"
                 >
-                  <h2 className="text-base font-bold">ব্যাংক ট্রান্সফার</h2>
+                  <h2 className="text-base font-bold text-[#102422] pv-dark:text-[#F1F7F6]">ব্যাংক ট্রান্সফার</h2>
 
                   {!hasBankConfigured ? (
-                    <p className="text-sm text-[#556B68] dark:text-[#9BB4B0]">
+                    <p className="text-sm text-[#556B68] pv-dark:text-[#C0D8D4]">
                       এই স্টোরের ব্যাংক অ্যাকাউন্টের তথ্য এখনো যুক্ত করা হয়নি।
                     </p>
                   ) : (
                     <div className="space-y-3">
                       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {storeBankDetails.bankName && (
-                          <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
-                            <dt className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-3.5 py-2.5">
+                            <dt className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                               ব্যাংকের নাম
                             </dt>
                             <dd className="mt-0.5 text-sm font-bold break-words">
@@ -1994,8 +2104,8 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           </div>
                         )}
                         {storeBankDetails.accountName && (
-                          <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
-                            <dt className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-3.5 py-2.5">
+                            <dt className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                               অ্যাকাউন্টের নাম
                             </dt>
                             <dd className="mt-0.5 text-sm font-bold break-words">
@@ -2004,8 +2114,8 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           </div>
                         )}
                         {storeBankDetails.branch && (
-                          <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
-                            <dt className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-3.5 py-2.5">
+                            <dt className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                               শাখা
                             </dt>
                             <dd className="mt-0.5 text-sm font-bold break-words">
@@ -2014,8 +2124,8 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           </div>
                         )}
                         {storeBankDetails.routingNumber && (
-                          <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-3.5 py-2.5">
-                            <dt className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-3.5 py-2.5">
+                            <dt className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                               রাউটিং নম্বর
                             </dt>
                             <dd className="mt-0.5 text-sm font-bold font-mono select-all break-all">
@@ -2026,9 +2136,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                       </dl>
 
                       {storeBankDetails.accountNumber && (
-                        <div className="rounded-2xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="rounded-2xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div>
-                            <div className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                            <div className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                               অ্যাকাউন্ট নম্বর
                             </div>
                             <div className="mt-0.5 text-xl font-bold font-mono tracking-wide select-all">
@@ -2061,9 +2171,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                         </div>
                       )}
 
-                      <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-4 py-3 flex items-center justify-between gap-3">
                         <div>
-                          <div className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                             পাঠানোর পরিমাণ
                           </div>
                           <div className="text-lg font-extrabold tabular-nums">
@@ -2079,7 +2189,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                               'পরিমাণ কপি হয়েছে'
                             )
                           }
-                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C8DAD7] dark:border-[#264D48] bg-white dark:bg-[#0E211F] text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF]"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C8DAD7] pv-dark:border-[#264D48] bg-white pv-dark:bg-[#0E211F] text-xs font-bold text-[#0F766E] pv-dark:text-[#2DD4BF]"
                         >
                           <Copy className="w-3.5 h-3.5" />
                           <span>পরিমাণ কপি</span>
@@ -2093,13 +2203,13 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               {/* BANGLA QR CATEGORY (rendered ONLY when store enabled Bangla QR) */}
               {activeCategory === 'bangla_qr' && (
                 <section
-                  className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-2xs p-4 sm:p-5 space-y-4 text-center"
+                  className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-2xs p-4 sm:p-5 space-y-4 text-center"
                   data-testid="checkout-category-panel-bangla-qr"
                 >
-                  <h2 className="text-base font-bold">বাংলা QR স্ক্যান করুন</h2>
+                  <h2 className="text-base font-bold text-[#102422] pv-dark:text-[#F1F7F6]">বাংলা QR স্ক্যান করুন</h2>
 
                   {!hasQrConfigured ? (
-                    <p className="text-sm text-[#556B68] dark:text-[#9BB4B0]">
+                    <p className="text-sm text-[#556B68] pv-dark:text-[#C0D8D4]">
                       এই স্টোরের বাংলা QR কোড এখনো যুক্ত করা হয়নি।
                     </p>
                   ) : (
@@ -2115,9 +2225,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                       )}
 
                       {storeBanglaQr.merchantId && (
-                        <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-4 py-3 flex items-center justify-between gap-3 text-left">
+                        <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-4 py-3 flex items-center justify-between gap-3 text-left">
                           <div className="min-w-0">
-                            <div className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                            <div className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                               মার্চেন্ট আইডি
                             </div>
                             <div className="font-mono text-sm font-bold truncate select-all">
@@ -2141,9 +2251,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                         </div>
                       )}
 
-                      <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-4 py-3 flex items-center justify-between gap-3 text-left">
+                      <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-4 py-3 flex items-center justify-between gap-3 text-left">
                         <div>
-                          <div className="text-xs font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                          <div className="text-xs font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                             পরিশোধের পরিমাণ
                           </div>
                           <div className="text-lg font-extrabold tabular-nums">
@@ -2159,7 +2269,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                               'পরিমাণ কপি হয়েছে'
                             )
                           }
-                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C8DAD7] dark:border-[#264D48] bg-white dark:bg-[#0E211F] text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF]"
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C8DAD7] pv-dark:border-[#264D48] bg-white pv-dark:bg-[#0E211F] text-xs font-bold text-[#0F766E] pv-dark:text-[#2DD4BF]"
                         >
                           <Copy className="w-3.5 h-3.5" />
                           <span>পরিমাণ কপি</span>
@@ -2173,14 +2283,14 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
               {/* CARD CATEGORY (rendered ONLY when merchant explicitly enabled Card) */}
               {activeCategory === 'card' && (
                 <section
-                  className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-2xs p-6 text-center space-y-3"
+                  className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-2xs p-6 text-center space-y-3"
                   data-testid="checkout-category-panel-card"
                 >
-                  <div className="w-12 h-12 mx-auto rounded-2xl bg-[#F0FAF8] dark:bg-[#132E2B] text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center">
+                  <div className="w-12 h-12 mx-auto rounded-2xl bg-[#F0FAF8] pv-dark:bg-[#132E2B] text-[#0F766E] pv-dark:text-[#2DD4BF] flex items-center justify-center">
                     <CreditCard className="w-6 h-6" />
                   </div>
-                  <h2 className="text-base font-bold">কার্ড পেমেন্ট</h2>
-                  <p className="text-sm text-[#556B68] dark:text-[#9BB4B0]">
+                  <h2 className="text-base font-bold text-[#102422] pv-dark:text-[#F1F7F6]">কার্ড পেমেন্ট</h2>
+                  <p className="text-sm text-[#556B68] pv-dark:text-[#C0D8D4]">
                     এই স্টোরে কার্ড পেমেন্ট গেটওয়ে এখনো যুক্ত করা হয়নি।
                   </p>
                 </section>
@@ -2192,7 +2302,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   onClick={() => void handleCancelReturn()}
                   disabled={busyAction !== null}
                   data-testid="checkout-cancel-link"
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2 text-xs sm:text-sm font-semibold text-[#556B68] dark:text-[#9BB4B0] hover:text-[#102422] dark:hover:text-white disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-2 text-xs sm:text-sm font-semibold text-[#556B68] pv-dark:text-[#C0D8D4] hover:text-[#102422] pv-dark:hover:text-white disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
                   {busyAction === 'cancel_return' ? (
                     <>
@@ -2210,42 +2320,42 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* ─── VERIFYING STATE (Prompt 19 countdown + progress bar) ─── */}
           {effectiveStep === 'verifying' && (
             <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
+              className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
               data-testid="checkout-step-verifying"
             >
-              <div className="w-16 h-16 mx-auto rounded-full bg-teal-50 dark:bg-[#132F2C] border-2 border-[#0F766E] dark:border-[#2DD4BF] text-[#0F766E] dark:text-[#2DD4BF] flex items-center justify-center">
+              <div className="w-16 h-16 mx-auto rounded-full bg-teal-50 pv-dark:bg-[#132F2C] border-2 border-[#0F766E] pv-dark:border-[#2DD4BF] text-[#0F766E] pv-dark:text-[#2DD4BF] flex items-center justify-center">
                 <Loader2 className="w-7 h-7 animate-spin" />
               </div>
 
               <div className="space-y-1.5">
-                <h2 className="text-lg font-bold">যাচাই করা হচ্ছে…</h2>
-                <p className="text-xs sm:text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
+                <h2 className="text-lg font-bold text-[#102422] pv-dark:text-[#F1F7F6]">যাচাই করা হচ্ছে…</h2>
+                <p className="text-xs sm:text-sm text-[#4F6360] pv-dark:text-[#C0D8D4] leading-relaxed">
                   অনুগ্রহ করে এই পেজটি বন্ধ করবেন না। নিশ্চিত হলে সাথে সাথেই ফলাফল দেখানো হবে।
                 </p>
               </div>
 
               <div className="space-y-1.5 text-left" data-testid="checkout-verifying-progress">
-                <div className="flex items-center justify-between text-xs text-[#4F6360] dark:text-[#9BB4B0]">
+                <div className="flex items-center justify-between text-xs text-[#4F6360] pv-dark:text-[#C0D8D4]">
                   <span>পেমেন্ট মিলিয়ে দেখা হচ্ছে</span>
-                  <span className="font-bold text-[#0F766E] dark:text-[#2DD4BF] tabular-nums">
+                  <span className="font-bold text-[#0F766E] pv-dark:text-[#2DD4BF] tabular-nums">
                     {verifyProgress.remainingSeconds > 0
                       ? `বাকি ${toBanglaDigits(verifyProgress.remainingSeconds)} সেকেন্ড`
                       : 'প্রায় শেষ…'}
                   </span>
                 </div>
-                <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] dark:bg-[#16312E] overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] pv-dark:bg-[#16312E] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-500"
+                    className="h-full rounded-full bg-[#0F766E] pv-dark:bg-[#2DD4BF] transition-all duration-500"
                     style={{ width: `${Math.max(4, verifyProgress.progressPct)}%` }}
                   />
                 </div>
               </div>
 
               {(activeBrand || submittedTrxId) && (
-                <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-3.5 text-xs space-y-2">
+                <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] p-3.5 text-xs space-y-2">
                   {activeBrand && activeOption && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0]">মাধ্যম</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4]">মাধ্যম</span>
                       <span className="inline-flex items-center gap-2 font-bold">
                         <PaymentLogo method={activeOption.method} size="sm" />
                         <span>{activeBrand.nameBn}</span>
@@ -2254,7 +2364,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   )}
                   {submittedTrxId && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0]">Transaction ID</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4]">Transaction ID</span>
                       <span className="font-mono font-bold">{submittedTrxId}</span>
                     </div>
                   )}
@@ -2265,7 +2375,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <button
                   type="button"
                   onClick={handleEditTrxId}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-bold text-[#0F766E] pv-dark:text-[#2DD4BF] hover:underline"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   TrxID বদলান
@@ -2277,25 +2387,25 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* ─── NOT FOUND AFTER claimWaitSeconds (10s background poll continues) ─── */}
           {effectiveStep === 'not_found' && (
             <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 text-center space-y-5"
+              className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 text-center space-y-5"
               data-testid="checkout-step-not-found"
             >
-              <div className="w-14 h-14 mx-auto rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center">
+              <div className="w-14 h-14 mx-auto rounded-full bg-amber-100 pv-dark:bg-amber-950/60 text-amber-700 pv-dark:text-amber-300 flex items-center justify-center">
                 <AlertCircle className="w-7 h-7" />
               </div>
 
               <div className="space-y-2">
-                <h2 className="text-lg font-bold">এখনো পেমেন্ট পাওয়া যায়নি</h2>
-                <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
+                <h2 className="text-lg font-bold text-[#102422] pv-dark:text-[#F1F7F6]">এখনো পেমেন্ট পাওয়া যায়নি</h2>
+                <p className="text-sm text-[#4F6360] pv-dark:text-[#C0D8D4] leading-relaxed">
                   এখনো পেমেন্ট পাওয়া যায়নি। TrxID ঠিক আছে কিনা দেখুন, টাকা পাঠানো হয়ে থাকলে আরেকটু অপেক্ষা করে আবার যাচাই করুন।
                 </p>
               </div>
 
               {(activeBrand || submittedTrxId) && (
-                <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-3.5 text-xs space-y-2">
+                <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] p-3.5 text-xs space-y-2">
                   {activeBrand && activeOption && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0]">মাধ্যম</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4]">মাধ্যম</span>
                       <span className="inline-flex items-center gap-2 font-bold">
                         <PaymentLogo method={activeOption.method} size="sm" />
                         <span>{activeBrand.nameBn}</span>
@@ -2304,7 +2414,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   )}
                   {submittedTrxId && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0]">Transaction ID</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4]">Transaction ID</span>
                       <span className="font-mono font-bold">{submittedTrxId}</span>
                     </div>
                   )}
@@ -2336,7 +2446,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   disabled={busyAction !== null}
                   onClick={handleEditTrxId}
                   data-testid="checkout-edit-trx-btn"
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] pv-dark:border-[#244743] bg-white pv-dark:bg-[#132A27] text-[#102422] pv-dark:text-[#EEF6F5] text-sm font-bold hover:bg-[#F5F9F8] pv-dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
                   <ArrowLeft className="w-4 h-4 shrink-0" />
                   <span>TrxID বদলান</span>
@@ -2348,16 +2458,16 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* ─── NETWORK / HTTP ERROR DURING CLAIM OR STATUS ─── */}
           {effectiveStep === 'network_error' && (
             <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 text-center space-y-5"
+              className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 text-center space-y-5"
               data-testid="checkout-step-network-error"
             >
-              <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+              <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 pv-dark:bg-rose-950/60 text-rose-600 pv-dark:text-rose-300 flex items-center justify-center">
                 <AlertCircle className="w-7 h-7" />
               </div>
 
               <div className="space-y-2">
-                <h2 className="text-lg font-bold">যাচাই সম্পন্ন করা যায়নি</h2>
-                <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
+                <h2 className="text-lg font-bold text-[#102422] pv-dark:text-[#F1F7F6]">যাচাই সম্পন্ন করা যায়নি</h2>
+                <p className="text-sm text-[#4F6360] pv-dark:text-[#C0D8D4] leading-relaxed">
                   {sanitizeBuyerFacingErrorBn(
                     claimNetworkError,
                     'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
@@ -2389,7 +2499,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={handleEditTrxId}
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl border border-[#CBDAD7] pv-dark:border-[#244743] bg-white pv-dark:bg-[#132A27] text-[#102422] pv-dark:text-[#EEF6F5] text-sm font-bold hover:bg-[#F5F9F8] pv-dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
                   <ArrowLeft className="w-4 h-4 shrink-0" />
                   <span>TrxID বদলান</span>
@@ -2469,13 +2579,13 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
             return (
               <section
-                className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
+                className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
                 data-testid="checkout-step-paid"
               >
                 {/* Animated Check Icon */}
                 <div className="relative w-18 h-18 mx-auto flex items-center justify-center">
                   <span
-                    className="absolute inset-0 rounded-full bg-[#0F766E]/15 dark:bg-[#2DD4BF]/15 animate-ping"
+                    className="absolute inset-0 rounded-full bg-[#0F766E]/15 pv-dark:bg-[#2DD4BF]/15 animate-ping"
                     style={{ animationDuration: '2.2s', animationIterationCount: 2 }}
                     aria-hidden="true"
                   />
@@ -2488,7 +2598,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   {isTestSession && (
                     <div className="flex justify-center pb-1">
                       <span
-                        className="inline-flex items-center px-3 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 text-xs font-extrabold tracking-wide"
+                        className="inline-flex items-center px-3 py-1 rounded-md bg-amber-100 pv-dark:bg-amber-950/60 text-amber-800 pv-dark:text-amber-200 border border-amber-300 pv-dark:border-amber-700/60 text-xs font-extrabold tracking-wide"
                         data-testid="checkout-paid-test-badge"
                       >
                         {sessionData?.testResult === 'verified_simulated' || sessionData?.simulated
@@ -2497,27 +2607,27 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                       </span>
                     </div>
                   )}
-                  <h2 className="text-xl font-bold" data-testid="checkout-paid-heading">
+                  <h2 className="text-xl font-bold text-[#102422] pv-dark:text-[#F1F7F6]" data-testid="checkout-paid-heading">
                     পেমেন্ট সফল হয়েছে
                   </h2>
-                  <p className="text-sm font-semibold text-[#3C5450] dark:text-[#A8C4C0]">
+                  <p className="text-sm font-semibold text-[#3C5450] pv-dark:text-[#CCE0DC]">
                     {storeName}
                   </p>
                 </div>
 
                 {/* Payment Details Card */}
                 <div
-                  className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-4 divide-y divide-[#E4EDEB] dark:divide-[#1B3834] text-sm text-left"
+                  className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] p-4 divide-y divide-[#E4EDEB] pv-dark:divide-[#1B3834] text-sm text-left"
                   data-testid="checkout-paid-details-card"
                 >
                   {displayOrderId && (
                     <div className="pb-3 flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-[11px] font-medium text-[#556B68] dark:text-[#9BB4B0]">
+                        <div className="text-[11px] font-medium text-[#556B68] pv-dark:text-[#C0D8D4]">
                           Order ID
                         </div>
                         <div
-                          className="font-mono text-base font-extrabold text-[#102422] dark:text-white tracking-tight truncate"
+                          className="font-mono text-base font-extrabold text-[#102422] pv-dark:text-white tracking-tight truncate"
                           data-testid="checkout-paid-order-id"
                         >
                           {displayOrderId}
@@ -2531,7 +2641,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                           void triggerCopyWithToast('paid-order-id', displayOrderId, 'Order ID কপি হয়েছে');
                         }}
                         data-testid="checkout-copy-order-id-btn"
-                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0E211F] border border-[#CBDAD7] dark:border-[#244743] text-xs font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:bg-teal-50 dark:hover:bg-[#16332F] transition-colors shrink-0"
+                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-white pv-dark:bg-[#0E211F] border border-[#CBDAD7] pv-dark:border-[#244743] text-xs font-bold text-[#0F766E] pv-dark:text-[#2DD4BF] hover:bg-teal-50 pv-dark:hover:bg-[#16332F] transition-colors shrink-0"
                       >
                         {copiedField === 'paid-order-id' ? (
                           <>
@@ -2549,15 +2659,15 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   )}
 
                   <div className="py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">পরিশোধিত পরিমাণ</span>
-                    <span className="font-extrabold text-[#0F766E] dark:text-[#2DD4BF] tabular-nums">
+                    <span className="text-[#556B68] pv-dark:text-[#C0D8D4] text-xs">পরিশোধিত পরিমাণ</span>
+                    <span className="font-extrabold text-[#0F766E] pv-dark:text-[#2DD4BF] tabular-nums">
                       {formattedAmount}
                     </span>
                   </div>
 
                   {paidBrand && paidMethodKey && (
                     <div className="py-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">মাধ্যম</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4] text-xs">মাধ্যম</span>
                       <span className="inline-flex items-center gap-2 font-bold">
                         <PaymentLogo method={paidMethodKey} size="sm" />
                         <span>{paidBrand.nameBn}</span>
@@ -2567,12 +2677,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
                   {displayPaidTrxId && (
                     <div className="py-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs shrink-0">
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4] text-xs shrink-0">
                         Transaction ID
                       </span>
                       <div className="inline-flex items-center gap-1.5 min-w-0">
                         <span
-                          className="font-mono font-bold text-[#102422] dark:text-white truncate"
+                          className="font-mono font-bold text-[#102422] pv-dark:text-white truncate"
                           data-testid="checkout-paid-trx-id"
                         >
                           {displayPaidTrxId}
@@ -2589,7 +2699,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                             );
                           }}
                           data-testid="checkout-copy-trx-id-btn"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-[#0E211F] border border-[#CBDAD7] dark:border-[#244743] text-[11px] font-bold text-[#0F766E] dark:text-[#2DD4BF] hover:bg-teal-50 dark:hover:bg-[#16332F] transition-colors shrink-0"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white pv-dark:bg-[#0E211F] border border-[#CBDAD7] pv-dark:border-[#244743] text-[11px] font-bold text-[#0F766E] pv-dark:text-[#2DD4BF] hover:bg-teal-50 pv-dark:hover:bg-[#16332F] transition-colors shrink-0"
                           aria-label="Transaction ID কপি করুন"
                         >
                           {copiedField === 'paid-trx-id' ? (
@@ -2610,9 +2720,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
                   {paidTimeLabelBn && (
                     <div className="py-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">পেমেন্টের সময়</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4] text-xs">পেমেন্টের সময়</span>
                       <span
-                        className="text-xs font-semibold text-[#102422] dark:text-[#EEF6F5] tabular-nums text-right"
+                        className="text-xs font-semibold text-[#102422] pv-dark:text-[#EEF6F5] tabular-nums text-right"
                         data-testid="checkout-paid-time"
                       >
                         {paidTimeLabelBn}
@@ -2622,9 +2732,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
                   {maskedPaidSender && (
                     <div className="pt-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[#556B68] dark:text-[#9BB4B0] text-xs">প্রেরক নম্বর</span>
+                      <span className="text-[#556B68] pv-dark:text-[#C0D8D4] text-xs">প্রেরক নম্বর</span>
                       <span
-                        className="font-mono text-xs font-bold text-[#102422] dark:text-[#EEF6F5]"
+                        className="font-mono text-xs font-bold text-[#102422] pv-dark:text-[#EEF6F5]"
                         data-testid="checkout-paid-sender"
                       >
                         {maskedPaidSender}
@@ -2640,7 +2750,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                     disabled={slipAction !== null}
                     onClick={() => void handleSlipAction('download')}
                     data-testid="checkout-download-slip-btn"
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl border border-[#0F766E]/30 dark:border-[#2DD4BF]/30 bg-teal-50/70 dark:bg-[#122D2A] text-[#0F766E] dark:text-[#2DD4BF] text-sm font-bold hover:bg-teal-100/70 dark:hover:bg-[#173935] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl border border-[#0F766E]/30 pv-dark:border-[#2DD4BF]/30 bg-teal-50/70 pv-dark:bg-[#122D2A] text-[#0F766E] pv-dark:text-[#2DD4BF] text-sm font-bold hover:bg-teal-100/70 pv-dark:hover:bg-[#173935] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                   >
                     {slipAction === 'download' ? (
                       <>
@@ -2661,7 +2771,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                       disabled={slipAction !== null}
                       onClick={() => void handleSlipAction('share')}
                       data-testid="checkout-share-slip-btn"
-                      className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl border border-[#CBDAD7] dark:border-[#244743] bg-white dark:bg-[#132A27] text-[#102422] dark:text-[#EEF6F5] text-sm font-bold hover:bg-[#F5F9F8] dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl border border-[#CBDAD7] pv-dark:border-[#244743] bg-white pv-dark:bg-[#132A27] text-[#102422] pv-dark:text-[#EEF6F5] text-sm font-bold hover:bg-[#F5F9F8] pv-dark:hover:bg-[#193531] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                     >
                       {slipAction === 'share' ? (
                         <>
@@ -2680,7 +2790,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                   {slipError && (
                     <p
                       role="alert"
-                      className="text-xs font-medium text-rose-700 dark:text-rose-400"
+                      className="text-xs font-medium text-rose-700 pv-dark:text-rose-300"
                     >
                       {slipError}
                     </p>
@@ -2691,12 +2801,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
                 <div className="space-y-3 pt-1">
                   {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
                     <div className="space-y-1.5" data-testid="checkout-paid-redirect-countdown">
-                      <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                      <p className="text-xs font-semibold text-[#0F766E] pv-dark:text-[#2DD4BF]">
                         {toBanglaDigits(redirectCountdown)} সেকেন্ডের মধ্যে দোকানে ফিরে যাচ্ছেন…
                       </p>
-                      <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] dark:bg-[#16312E] overflow-hidden">
+                      <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] pv-dark:bg-[#16312E] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
+                          className="h-full rounded-full bg-[#0F766E] pv-dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
                           style={{ width: `${countdownProgressPct}%` }}
                         />
                       </div>
@@ -2720,28 +2830,28 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* ─── FAILED STATE (amount_mismatch / trxid_used / generic) ─── */}
           {effectiveStep === 'failed' && (
             <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 space-y-5"
+              className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 space-y-5"
               data-testid="checkout-step-failed"
             >
               <div className="text-center space-y-2.5">
-                <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 pv-dark:bg-rose-950/60 text-rose-600 pv-dark:text-rose-300 flex items-center justify-center">
                   <XCircle className="w-8 h-8" />
                 </div>
-                <h2 className="text-lg font-bold" data-testid="checkout-failure-headline">
+                <h2 className="text-lg font-bold text-[#102422] pv-dark:text-[#F1F7F6]" data-testid="checkout-failure-headline">
                   {failureHeadlineBn}
                 </h2>
               </div>
 
               {submittedTrxId && (
-                <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-[#556B68] dark:text-[#9BB4B0]">Transaction ID</span>
+                <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#556B68] pv-dark:text-[#C0D8D4]">Transaction ID</span>
                   <span className="font-mono font-bold">{submittedTrxId}</span>
                 </div>
               )}
 
-              <div className="rounded-xl bg-[#F5F9F8] dark:bg-[#122926] border border-[#DCE6E4] dark:border-[#1F3F3B] p-4 space-y-2">
+              <div className="rounded-xl bg-[#F5F9F8] pv-dark:bg-[#122926] border border-[#DCE6E4] pv-dark:border-[#1F3F3B] p-4 space-y-2">
                 <div className="text-xs font-bold">সম্ভাব্য কারণসমূহ:</div>
-                <ul className="space-y-1.5 text-xs sm:text-sm text-[#39504D] dark:text-[#B4CCC8] list-disc pl-4">
+                <ul className="space-y-1.5 text-xs sm:text-sm text-[#39504D] pv-dark:text-[#D2E4E0] list-disc pl-4">
                   {failureInfo.reasons.map((r, i) => (
                     <li key={i}>{r}</li>
                   ))}
@@ -2750,12 +2860,12 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
               {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
                 <div className="space-y-1.5 text-center" data-testid="checkout-failed-redirect-countdown">
-                  <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  <p className="text-xs font-semibold text-rose-700 pv-dark:text-rose-300">
                     {toBanglaDigits(redirectCountdown)} সেকেন্ডে দোকানে ফিরে যাবেন…
                   </p>
-                  <div className="w-full h-1.5 rounded-full bg-rose-100 dark:bg-rose-950/60 overflow-hidden">
+                  <div className="w-full h-1.5 rounded-full bg-rose-100 pv-dark:bg-rose-950/60 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-rose-600 dark:bg-rose-400 transition-all duration-1000 ease-linear"
+                      className="h-full rounded-full bg-rose-600 pv-dark:bg-rose-400 transition-all duration-1000 ease-linear"
                       style={{
                         width: `${
                           cancelRedirectDelaySeconds > 0
@@ -2800,26 +2910,26 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* ─── EXPIRED STATE ─── */}
           {effectiveStep === 'expired' && (
             <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
+              className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
               data-testid="checkout-step-expired"
             >
-              <div className="w-14 h-14 mx-auto rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center">
+              <div className="w-14 h-14 mx-auto rounded-full bg-amber-100 pv-dark:bg-amber-950/60 text-amber-700 pv-dark:text-amber-300 flex items-center justify-center">
                 <Clock className="w-7 h-7" />
               </div>
               <div className="space-y-1.5">
-                <h2 className="text-xl font-bold">সময় শেষ হয়ে গেছে</h2>
-                <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0] leading-relaxed">
+                <h2 className="text-xl font-bold text-[#102422] pv-dark:text-[#F1F7F6]">সময় শেষ হয়ে গেছে</h2>
+                <p className="text-sm text-[#4F6360] pv-dark:text-[#C0D8D4] leading-relaxed">
                   এই পেমেন্ট সেশনের নির্ধারিত সময় শেষ হয়ে গেছে। নিরাপদ পেমেন্টের জন্য অনুগ্রহ করে দোকানে ফিরে নতুন করে অর্ডার করুন।
                 </p>
               </div>
               {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
                 <div className="space-y-1.5" data-testid="checkout-expired-redirect-countdown">
-                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  <p className="text-xs font-semibold text-amber-700 pv-dark:text-amber-300">
                     {toBanglaDigits(redirectCountdown)} সেকেন্ডে দোকানে ফিরে যাবেন…
                   </p>
-                  <div className="w-full h-1.5 rounded-full bg-amber-100 dark:bg-amber-950/60 overflow-hidden">
+                  <div className="w-full h-1.5 rounded-full bg-amber-100 pv-dark:bg-amber-950/60 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-amber-600 dark:bg-amber-400 transition-all duration-1000 ease-linear"
+                      className="h-full rounded-full bg-amber-600 pv-dark:bg-amber-400 transition-all duration-1000 ease-linear"
                       style={{
                         width: `${
                           cancelRedirectDelaySeconds > 0
@@ -2852,26 +2962,26 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           {/* ─── CANCELLED STATE ─── */}
           {effectiveStep === 'cancelled' && (
             <section
-              className="bg-white dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
+              className="bg-white pv-dark:bg-[#0E211F] rounded-2xl border border-[#DCE6E4] pv-dark:border-[#1D3A36] shadow-sm p-6 sm:p-7 text-center space-y-5"
               data-testid="checkout-step-cancelled"
             >
-              <div className="w-14 h-14 mx-auto rounded-full bg-slate-100 dark:bg-[#17302D] text-slate-600 dark:text-[#9BB4B0] flex items-center justify-center">
+              <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 pv-dark:bg-rose-950/60 text-rose-600 pv-dark:text-rose-300 flex items-center justify-center">
                 <XCircle className="w-7 h-7" />
               </div>
               <div className="space-y-1.5">
-                <h2 className="text-xl font-bold">পেমেন্ট বাতিল করা হয়েছে</h2>
-                <p className="text-sm text-[#4F6360] dark:text-[#9BB4B0]">
+                <h2 className="text-xl font-bold text-[#102422] pv-dark:text-[#F1F7F6]">পেমেন্ট বাতিল করা হয়েছে</h2>
+                <p className="text-sm text-[#4F6360] pv-dark:text-[#C0D8D4]">
                   আপনার কোনো টাকা কাটা হয়নি। প্রয়োজনে দোকানে ফিরে আবার চেষ্টা করতে পারেন।
                 </p>
               </div>
               {redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget && (
                 <div className="space-y-1.5" data-testid="checkout-cancelled-redirect-countdown">
-                  <p className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                  <p className="text-xs font-semibold text-[#0F766E] pv-dark:text-[#2DD4BF]">
                     {toBanglaDigits(redirectCountdown)} সেকেন্ডে দোকানে ফিরে যাবেন…
                   </p>
-                  <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] dark:bg-[#16312E] overflow-hidden">
+                  <div className="w-full h-1.5 rounded-full bg-[#E5EEEC] pv-dark:bg-[#16312E] overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-[#0F766E] dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
+                      className="h-full rounded-full bg-[#0F766E] pv-dark:bg-[#2DD4BF] transition-all duration-1000 ease-linear"
                       style={{
                         width: `${
                           cancelRedirectDelaySeconds > 0
@@ -2905,7 +3015,7 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
 
         {/* 7. FOOTER TRUST LINE — Lock icon + নিরাপদ পেমেন্ট • PayVerify + Store Name */}
         <footer className="mt-6 pb-2 text-center" data-testid="checkout-trust-footer">
-          <span className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#5B706D] dark:text-[#84A19D]">
+          <span className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#5B706D] pv-dark:text-[#B4CEC9]">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span>
               নিরাপদ পেমেন্ট • PayVerify{storeName ? ` • ${storeName}` : ''}
@@ -2920,9 +3030,9 @@ export const HostedPaymentPage: React.FC<HostedPaymentPageProps> = ({
           role="status"
           aria-live="polite"
           data-testid="checkout-copy-toast"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#102422] dark:bg-[#0F766E] text-white text-xs sm:text-sm font-semibold shadow-lg"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#102422] pv-dark:bg-[#0F766E] text-white text-xs sm:text-sm font-semibold shadow-lg"
         >
-          <Check className="w-4 h-4 text-emerald-400 dark:text-white shrink-0" />
+          <Check className="w-4 h-4 text-emerald-400 pv-dark:text-white shrink-0" />
           <span>{copyToast}</span>
         </div>
       )}

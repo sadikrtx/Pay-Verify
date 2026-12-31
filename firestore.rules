@@ -608,7 +608,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'accountId', 'ownerUid', 'ownerId', 'merchantId', 'ownerEmail', 'name', 'nameEn', 'type', 'numbers', 'numberEnabled',
           'paymentAccounts', 'paymentCategories', 'bankDetails', 'banglaQr',
-          'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
+          'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'paymentPageTheme', 'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
           'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt', 'lastWebhook',
           'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
           'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'memberRoles', 'memberEmails', 'memberUids',
@@ -640,6 +640,7 @@ service cloud.firestore {
         && data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120
         && (!data.keys().hasAny(['cancelRedirectDelaySeconds']) || (data.cancelRedirectDelaySeconds is int && data.cancelRedirectDelaySeconds >= 0 && data.cancelRedirectDelaySeconds <= 60))
         && (!data.keys().hasAny(['successRedirectDelaySeconds']) || (data.successRedirectDelaySeconds is int && data.successRedirectDelaySeconds >= 0 && data.successRedirectDelaySeconds <= 60))
+        && (!data.keys().hasAny(['paymentPageTheme']) || data.paymentPageTheme in ['system', 'dark', 'light'])
         && isValidSha256(data.storeKeyHash)
         && (!data.keys().hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
         && (!data.keys().hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp || data.storeKeyCreatedAt is int)
@@ -692,6 +693,7 @@ service cloud.firestore {
         && (!changed.hasAny(['sessionMinutes']) || (data.sessionMinutes is int && data.sessionMinutes >= 5 && data.sessionMinutes <= 120))
         && (!changed.hasAny(['cancelRedirectDelaySeconds']) || (data.cancelRedirectDelaySeconds is int && data.cancelRedirectDelaySeconds >= 0 && data.cancelRedirectDelaySeconds <= 60))
         && (!changed.hasAny(['successRedirectDelaySeconds']) || (data.successRedirectDelaySeconds is int && data.successRedirectDelaySeconds >= 0 && data.successRedirectDelaySeconds <= 60))
+        && (!changed.hasAny(['paymentPageTheme']) || data.paymentPageTheme in ['system', 'dark', 'light'])
         && (!changed.hasAny(['storeKeyHash']) || isValidSha256(data.storeKeyHash))
         && (!changed.hasAny(['storeKeyLegacy']) || data.storeKeyLegacy is bool)
         && (!changed.hasAny(['storeKeyCreatedAt']) || data.storeKeyCreatedAt == null || data.storeKeyCreatedAt is timestamp || data.storeKeyCreatedAt is int)
@@ -1376,7 +1378,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'webhookUrl', 'webhookSecretHash',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'paymentPageTheme', 'webhookUrl', 'webhookSecretHash',
               'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor',
@@ -1390,7 +1392,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'type', 'accountId', 'ownerUid', 'ownerEmail', 'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'status', 'suspended',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'paymentPageTheme', 'status', 'suspended',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1418,7 +1420,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'paymentPageTheme',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1434,7 +1436,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'paymentPageTheme',
               'storeKeyHash', 'storeKeyLegacy', 'storeKeyCreatedAt',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
@@ -1471,7 +1473,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'nameEn', 'numbers', 'numberEnabled', 'paymentAccounts',
               'paymentCategories', 'bankDetails', 'banglaQr',
-              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds',
+              'uniquePaisa', 'sessionMinutes', 'cancelRedirectDelaySeconds', 'successRedirectDelaySeconds', 'paymentPageTheme',
               'webhookUrl', 'webhookSecretHash', 'webhookSecretSet', 'webhookSecretTail', 'webhookSecretCreatedAt', 'webhookUpdatedAt',
               'lastWebhook', 'connectedWebsiteName', 'lastWebhookSuccessAt', 'webhookFailureCount',
               'logoUrl', 'logoDataUrl', 'websiteUrl', 'socialLinks', 'accentColor', 'liveConfirmedManually', 'updatedAt'
@@ -1492,6 +1494,48 @@ service cloud.firestore {
         && isStorePrimaryOwner(existing())
         && (!existing().keys().hasAny(['suspended']) || existing().suspended != true)
         && (!existing().keys().hasAny(['status']) || existing().status != 'suspended');
+    }
+
+    function isValidPayStoreTheme(data) {
+      return data.keys().hasAll(['storeId', 'theme', 'updatedAt'])
+        && data.keys().hasOnly(['storeId', 'theme', 'updatedAt'])
+        && isValidId(data.storeId)
+        && data.theme in ['system', 'dark', 'light']
+        && data.updatedAt is timestamp;
+    }
+
+    function canEditStoreTheme(storeId) {
+      let storePath = /databases/$(database)/documents/payStores/$(storeId);
+      return isSignedIn() && exists(storePath) && (
+        (storeId == 'store_platform_subscription' && (isSuperAdmin() || hasStaffRule('platform_store', 'edit'))) ||
+        (storeId != 'store_platform_subscription' && (
+          isSuperAdmin() ||
+          ((!get(storePath).data.keys().hasAny(['suspended']) || get(storePath).data.suspended != true)
+            && (!get(storePath).data.keys().hasAny(['status']) || get(storePath).data.status != 'suspended')
+            && (isStorePrimaryOwner(get(storePath).data) || storeMemberRole(get(storePath).data) == 'co-owner'))
+        ))
+      );
+    }
+
+    match /payStoreThemes/{themeKey} {
+      // Public zero-secret theme lookup (storeId + theme + updatedAt only) for hosted payment pages.
+      // Exact-get only; listing/scraping disabled. Writes require verified ownership of the referenced store.
+      allow get: if isValidId(themeKey);
+      allow list: if false;
+      allow create: if isValidId(themeKey)
+        && isSignedIn()
+        && isValidPayStoreTheme(incoming())
+        && incoming().updatedAt == request.time
+        && canEditStoreTheme(incoming().storeId);
+      allow update: if isValidId(themeKey)
+        && isSignedIn()
+        && isValidPayStoreTheme(incoming())
+        && incoming().updatedAt == request.time
+        && existing().storeId == incoming().storeId
+        && canEditStoreTheme(existing().storeId);
+      allow delete: if isValidId(themeKey)
+        && isSignedIn()
+        && canEditStoreTheme(existing().storeId);
     }
 
     match /paySessions/{sessionId} {

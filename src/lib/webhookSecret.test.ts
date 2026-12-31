@@ -157,7 +157,7 @@ test('store.tsx routes webhookSecret saves directly via Worker first and never w
   for (const fnName of ['saveStoreSettings', 'saveStoreWebhook']) {
     const startIdx = storeSource.indexOf(`const ${fnName} =`);
     assert.ok(startIdx > -1, `Missing ${fnName}`);
-    const section = storeSource.slice(startIdx, startIdx + 10000);
+    const section = storeSource.slice(startIdx, startIdx + 12000);
     const workerBranchIdx = section.indexOf('if (newSecretTrimmed) {');
     const updateDocIdx = section.indexOf("await updateDoc(doc(getDb(), 'payStores', storeId)");
     assert.ok(workerBranchIdx > -1, `${fnName} must check if (newSecretTrimmed)`);

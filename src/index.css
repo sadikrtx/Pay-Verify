@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant pv-dark (&:where([data-checkout-theme="dark"], [data-checkout-theme="dark"] *));
+
 @theme {
   --font-display: "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
@@ -40,6 +42,32 @@
     font-family: var(--font-display);
     color: #0F172A;
     text-wrap: balance;
+  }
+
+  html[data-pv-pay-route="1"][data-pv-pay-initial-theme="dark"],
+  html[data-pv-pay-route="1"][data-pv-pay-initial-theme="dark"] body {
+    background-color: #071413;
+    color: #EEF6F5;
+  }
+
+  html[data-pv-pay-route="1"][data-pv-pay-initial-theme="light"],
+  html[data-pv-pay-route="1"][data-pv-pay-initial-theme="light"] body {
+    background-color: #F2F6F5;
+    color: #102422;
+  }
+
+  [data-checkout-theme="dark"] h1,
+  [data-checkout-theme="dark"] h2,
+  [data-checkout-theme="dark"] h3,
+  [data-checkout-theme="dark"] h4 {
+    color: #F1F7F6;
+  }
+
+  [data-checkout-theme="light"] h1,
+  [data-checkout-theme="light"] h2,
+  [data-checkout-theme="light"] h3,
+  [data-checkout-theme="light"] h4 {
+    color: #102422;
   }
 
   button:focus-visible,

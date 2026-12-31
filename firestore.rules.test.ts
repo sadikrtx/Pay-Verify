@@ -710,3 +710,20 @@ test('firestore.rules recognizes legacy ownerId/merchantId and Google-verified o
   assert.match(storesBlock, /isStorePrimaryOwner\(existing\(\)\)/);
 });
 
+test('firestore.rules validates paymentPageTheme on payStores and guards public payStoreThemes lookup', () => {
+  assert.match(rules, /'paymentPageTheme'/);
+  assert.match(rules, /data\.paymentPageTheme in \['system', 'dark', 'light'\]/);
+
+  const themeBlock = rules.slice(
+    rules.indexOf('match /payStoreThemes/{themeKey}'),
+    rules.indexOf('match /paySessions/{sessionId}')
+  );
+  assert.match(themeBlock, /allow get: if isValidId\(themeKey\);/);
+  assert.match(themeBlock, /allow list: if false;/);
+  assert.match(themeBlock, /isValidPayStoreTheme\(incoming\(\)\)/);
+  assert.match(themeBlock, /existing\(\)\.storeId == incoming\(\)\.storeId/);
+  assert.match(themeBlock, /canEditStoreTheme\(incoming\(\)\.storeId\)/);
+  assert.match(themeBlock, /canEditStoreTheme\(existing\(\)\.storeId\)/);
+});
+
+

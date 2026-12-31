@@ -353,6 +353,14 @@ export async function fetchSessionStatus(
       data.successRedirectDelaySeconds,
       DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
     ),
+    ...(data.paymentPageTheme === 'system' ||
+    data.paymentPageTheme === 'dark' ||
+    data.paymentPageTheme === 'light'
+      ? { paymentPageTheme: data.paymentPageTheme }
+      : {}),
+    ...(typeof data.storeId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(data.storeId.trim())
+      ? { storeId: data.storeId.trim() }
+      : {}),
     enabledMethods: rawEnabled,
     ...(data.paymentCategories && typeof data.paymentCategories === 'object'
       ? { paymentCategories: normalizeStorePaymentCategories(data.paymentCategories) }

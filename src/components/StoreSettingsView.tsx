@@ -22,11 +22,15 @@ import { copyTextToClipboard } from '../lib/clipboard';
 import {
   createEmptyStoreSocialLinks,
   DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_PAYMENT_PAGE_THEME,
   DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   formatSocialLinkHref,
   formatStoreWebsiteDisplay,
+  normalizePaymentPageTheme,
   normalizeRedirectDelaySeconds,
   normalizeStoreSocialLinks,
+  PAYMENT_PAGE_THEME_LABELS_BN,
+  PAYMENT_PAGE_THEMES,
   STORE_SOCIAL_FIELDS,
   toBanglaDigits,
   validateRedirectDelaySecondsInput,
@@ -48,6 +52,7 @@ import {
 } from '../lib/storeSuspension';
 import {
   DEFAULT_STORE_ACCENT,
+  type PaymentPageTheme,
   type StoreMemberRole,
   type StoreSocialLinkKey,
 } from '../types/payment';
@@ -108,6 +113,9 @@ export const StoreSettingsView: React.FC = () => {
   );
   const [successRedirectDelayInput, setSuccessRedirectDelayInput] = useState(
     String(DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS)
+  );
+  const [paymentPageTheme, setPaymentPageTheme] = useState<PaymentPageTheme>(
+    DEFAULT_PAYMENT_PAGE_THEME
   );
 
   const [saving, setSaving] = useState(false);
@@ -229,6 +237,7 @@ export const StoreSettingsView: React.FC = () => {
           )
         )
       );
+      setPaymentPageTheme(normalizePaymentPageTheme(selectedStore.paymentPageTheme));
     }
   }, [selectedStore, editingSection]);
 
@@ -304,6 +313,7 @@ export const StoreSettingsView: React.FC = () => {
         )
       )
     );
+    setPaymentPageTheme(normalizePaymentPageTheme(selectedStore.paymentPageTheme));
     setSectionError(null);
     setSavedBanner(null);
     setEditingSection('session');
@@ -337,6 +347,7 @@ export const StoreSettingsView: React.FC = () => {
         )
       )
     );
+    setPaymentPageTheme(normalizePaymentPageTheme(selectedStore.paymentPageTheme));
     setEditingSection(null);
   };
 
@@ -379,6 +390,7 @@ export const StoreSettingsView: React.FC = () => {
           selectedStore.successRedirectDelaySeconds,
           DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
         ),
+        paymentPageTheme: normalizePaymentPageTheme(selectedStore.paymentPageTheme),
         logoUrl: logoCheck.normalized,
         logoDataUrl,
         websiteUrl: websiteCheck.normalized,
@@ -424,6 +436,7 @@ export const StoreSettingsView: React.FC = () => {
           selectedStore.successRedirectDelaySeconds,
           DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
         ),
+        paymentPageTheme: normalizePaymentPageTheme(selectedStore.paymentPageTheme),
         logoUrl: selectedStore.logoUrl || '',
         logoDataUrl: selectedStore.logoDataUrl || '',
         websiteUrl: selectedStore.websiteUrl || '',
@@ -484,6 +497,7 @@ export const StoreSettingsView: React.FC = () => {
         sessionMinutes,
         cancelRedirectDelaySeconds: cancelDelayCheck.value,
         successRedirectDelaySeconds: successDelayCheck.value,
+        paymentPageTheme,
         logoUrl: selectedStore.logoUrl || '',
         logoDataUrl: selectedStore.logoDataUrl || '',
         websiteUrl: selectedStore.websiteUrl || '',
@@ -1320,6 +1334,46 @@ export const StoreSettingsView: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="pt-3 border-t border-slate-100">
+                  <span
+                    id="store-settings-payment-page-theme-label"
+                    className="block text-sm font-semibold text-slate-800 mb-2"
+                  >
+                    পেমেন্ট পেজের থিম
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="store-settings-payment-page-theme-label"
+                    data-testid="store-settings-payment-page-theme"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+                  >
+                    {PAYMENT_PAGE_THEMES.map((option) => {
+                      const selected = paymentPageTheme === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={saving}
+                          data-testid={`store-settings-theme-option-${option}`}
+                          onClick={() => {
+                            setPaymentPageTheme(option);
+                            if (sectionError) setSectionError(null);
+                          }}
+                          className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm font-semibold text-center transition-colors disabled:opacity-60 ${
+                            selected
+                              ? 'border-[#0F766E] bg-teal-50 text-[#0F766E] ring-1 ring-[#0F766E]'
+                              : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                          }`}
+                        >
+                          {PAYMENT_PAGE_THEME_LABELS_BN[option]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                   <button
                     type="button"
@@ -1386,6 +1440,15 @@ export const StoreSettingsView: React.FC = () => {
                       )
                     )}{' '}
                     সেকেন্ড
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/80 px-3.5 py-3 sm:col-span-2">
+                  <dt className="text-xs font-semibold text-slate-600">পেমেন্ট পেজের থিম</dt>
+                  <dd
+                    data-testid="store-settings-payment-page-theme-value"
+                    className="mt-1 text-sm font-semibold text-slate-900"
+                  >
+                    {PAYMENT_PAGE_THEME_LABELS_BN[normalizePaymentPageTheme(selectedStore.paymentPageTheme)]}
                   </dd>
                 </div>
               </dl>

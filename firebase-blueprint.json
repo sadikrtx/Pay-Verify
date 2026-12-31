@@ -210,6 +210,7 @@
         "sessionMinutes": { "type": "integer" },
         "cancelRedirectDelaySeconds": { "type": "integer" },
         "successRedirectDelaySeconds": { "type": "integer" },
+        "paymentPageTheme": { "type": "string", "enum": ["system", "dark", "light"] },
         "storeKeyHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "storeKeyLegacy": { "type": "boolean" },
         "storeKeyCreatedAt": { "type": "string", "format": "date-time" },
@@ -549,6 +550,17 @@
         "createdAt",
         "lastActiveAt"
       ]
+    },
+    "PayStoreTheme": {
+      "title": "PayStoreTheme",
+      "description": "Public zero-secret lookup mapping storeId or normalized store-name SHA-256 key to the store's hosted payment page theme choice.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "maxLength": 128 },
+        "theme": { "type": "string", "enum": ["system", "dark", "light"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "theme", "updatedAt"]
     }
   },
   "firestore": {
@@ -635,6 +647,10 @@
     "/payUserSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/PayUserSession" },
       "description": "Per-tab/per-browser isolated login sessions strictly owned by request.auth.uid for multi-browser access and per-session revocation."
+    },
+    "/payStoreThemes/{themeKey}": {
+      "schema": { "$ref": "#/entities/PayStoreTheme" },
+      "description": "Public zero-secret lookup mapping storeId or normalized store-name SHA-256 key to a store's hosted payment page theme preference (system/dark/light). Exact-get only; writes require verified store ownership."
     }
   }
 }

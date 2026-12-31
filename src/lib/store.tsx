@@ -278,6 +278,7 @@ import {
   type PayCouponDoc,
   type PayDeviceDoc,
   type PaymentAccountsMap,
+  type PaymentPageTheme,
   type NormalizedPaymentAccountsMap,
   type PayPlanDoc,
   type PayPlanFeatures,
@@ -313,16 +314,19 @@ import {
   isValidLogoDataUrl,
   MAX_CLAIM_WAIT_SECONDS,
   DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
+  DEFAULT_PAYMENT_PAGE_THEME,
   DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   MIN_CLAIM_WAIT_SECONDS,
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizePaymentPageTheme,
   normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
   normalizeStoreSocialLinks,
+  normalizeStoreThemeLookupName,
   sanitizeCustomInstruction,
   syncLegacyNumbersFromAccounts,
   validateRedirectDelaySecondsInput,
@@ -581,6 +585,7 @@ interface PayVerifyContextValue {
       sessionMinutes: number;
       cancelRedirectDelaySeconds?: number;
       successRedirectDelaySeconds?: number;
+      paymentPageTheme?: PaymentPageTheme;
       logoUrl: string;
       logoDataUrl?: string;
       websiteUrl?: string;
@@ -5833,6 +5838,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes: 15,
         cancelRedirectDelaySeconds: DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
         successRedirectDelaySeconds: DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
+        paymentPageTheme: DEFAULT_PAYMENT_PAGE_THEME,
         storeKeyHash: keyHash,
         storeKeyLegacy: false,
         storeKeyCreatedAtMs: nowMs,
@@ -5880,6 +5886,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes: 15,
         cancelRedirectDelaySeconds: DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
         successRedirectDelaySeconds: DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
+        paymentPageTheme: DEFAULT_PAYMENT_PAGE_THEME,
         storeKeyHash: keyHash,
         storeKeyLegacy: false,
         storeKeyCreatedAt: serverTimestamp(),
@@ -6316,6 +6323,50 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ]
   );
 
+  const syncPublicStoreThemeMirror = useCallback(
+    async (
+      storeId: string,
+      theme: PaymentPageTheme,
+      nextName: string,
+      nextNameEn: string,
+      prevName: string,
+      prevNameEn: string
+    ) => {
+      try {
+        const activeDb = getDb();
+        const writes = new Set<string>([storeId]);
+        const nName = normalizeStoreThemeLookupName(nextName);
+        const nNameEn = normalizeStoreThemeLookupName(nextNameEn);
+        if (nName) writes.add(`n_${await sha256Hex(nName)}`);
+        if (nNameEn) writes.add(`n_${await sha256Hex(nNameEn)}`);
+
+        const oldKeys = new Set<string>();
+        const oName = normalizeStoreThemeLookupName(prevName);
+        const oNameEn = normalizeStoreThemeLookupName(prevNameEn);
+        if (oName) oldKeys.add(`n_${await sha256Hex(oName)}`);
+        if (oNameEn) oldKeys.add(`n_${await sha256Hex(oNameEn)}`);
+
+        const mirrorBatch = writeBatch(activeDb);
+        for (const key of writes) {
+          mirrorBatch.set(doc(activeDb, 'payStoreThemes', key), {
+            storeId,
+            theme,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const oldKey of oldKeys) {
+          if (!writes.has(oldKey)) {
+            mirrorBatch.delete(doc(activeDb, 'payStoreThemes', oldKey));
+          }
+        }
+        await mirrorBatch.commit();
+      } catch {
+        // Best-effort public lookup mirror; canonical payStores save already succeeded.
+      }
+    },
+    [getDb]
+  );
+
   const saveStoreSettings = useCallback(
     async (
       storeId: string,
@@ -6328,6 +6379,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes: number;
         cancelRedirectDelaySeconds?: number;
         successRedirectDelaySeconds?: number;
+        paymentPageTheme?: PaymentPageTheme;
         logoUrl: string;
         logoDataUrl?: string;
         websiteUrl?: string;
@@ -6401,6 +6453,10 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         successRedirectDelaySeconds = successCheck.value;
       }
+      const paymentPageTheme: PaymentPageTheme =
+        input.paymentPageTheme !== undefined
+          ? normalizePaymentPageTheme(input.paymentPageTheme)
+          : normalizePaymentPageTheme(target.paymentPageTheme);
       const logoCheck = validateStoreLogoUrl(input.logoUrl);
       if (!logoCheck.valid) {
         throw new Error(logoCheck.errorBn || 'লোগো URL অবশ্যই https:// বা http:// দিয়ে শুরু হতে হবে।');
@@ -6450,6 +6506,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes,
         cancelRedirectDelaySeconds,
         successRedirectDelaySeconds,
+        paymentPageTheme,
         logoUrl,
         logoDataUrl,
         websiteUrl,
@@ -6481,6 +6538,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               sessionMinutes,
               cancelRedirectDelaySeconds,
               successRedirectDelaySeconds,
+              paymentPageTheme,
               logoUrl,
               logoDataUrl,
               websiteUrl,
@@ -6565,6 +6623,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...patch,
           updatedAt: serverTimestamp(),
         });
+        void syncPublicStoreThemeMirror(
+          storeId,
+          paymentPageTheme,
+          name,
+          nameEn,
+          target.name,
+          target.nameEn || ''
+        );
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
         setAllStores((prev) => prev.map(applyLocal));

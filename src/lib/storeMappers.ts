@@ -9,6 +9,7 @@ import {
   isValidLogoDataUrl,
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
+  normalizePaymentPageTheme,
   normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
@@ -461,6 +462,7 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
       d.successRedirectDelaySeconds,
       DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS
     ),
+    paymentPageTheme: normalizePaymentPageTheme(d.paymentPageTheme),
     storeKeyHash: String(d.storeKeyHash || ''),
     storeKeyLegacy: Boolean(d.storeKeyLegacy),
     storeKeyCreatedAtMs: parseTimestampMs(d.storeKeyCreatedAt),

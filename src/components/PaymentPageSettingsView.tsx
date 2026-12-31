@@ -9,8 +9,10 @@ import {
   enforceEnabledRequiresSavedNumber,
   formatStoreWebsiteDisplay,
   normalizePaymentAccounts,
+  normalizePaymentPageTheme,
   normalizeRedirectDelaySeconds,
   PAYMENT_ACTION_LABELS_BN,
+  PAYMENT_PAGE_THEME_LABELS_BN,
   resolveStoreCheckoutOptions,
   toBanglaDigits,
   validateStoreWebsiteUrl,
@@ -185,6 +187,12 @@ export const PaymentPageSettingsView: React.FC<PaymentPageSettingsViewProps> = (
                 সেকেন্ড
               </strong>
             </div>
+            <div data-testid="payment-page-theme-summary">
+              পেমেন্ট পেজের থিম:{' '}
+              <strong className="text-slate-900">
+                {PAYMENT_PAGE_THEME_LABELS_BN[normalizePaymentPageTheme(selectedStore.paymentPageTheme)]}
+              </strong>
+            </div>
           </div>
         </div>
       </div>
@@ -286,6 +294,7 @@ export const PaymentPageSettingsView: React.FC<PaymentPageSettingsViewProps> = (
               banglaQr: selectedStore.banglaQr,
               storeSuspended: isStoreSuspended(selectedStore),
               storeInactive: isStoreOff(selectedStore),
+              paymentPageTheme: normalizePaymentPageTheme(selectedStore.paymentPageTheme),
               onClosePreview: () => setPreviewOpen(false),
             }}
           />

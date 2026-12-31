@@ -29,6 +29,7 @@ import {
   computeSquareCropRect,
   DEFAULT_CANCEL_REDIRECT_DELAY_SECONDS,
   DEFAULT_CLAIM_WAIT_SECONDS,
+  DEFAULT_PAYMENT_PAGE_THEME,
   DEFAULT_SUCCESS_REDIRECT_DELAY_SECONDS,
   deleteMethodNumberRow,
   enforceEnabledRequiresSavedNumber,
@@ -50,15 +51,20 @@ import {
   normalizeClaimWaitSeconds,
   normalizePaymentAccounts,
   normalizePaymentActionType,
+  normalizePaymentPageTheme,
   normalizeRedirectDelaySeconds,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
+  normalizeStoreThemeLookupName,
   PAID_REDIRECT_DELAY_SECONDS,
   parseCustomInstructionLines,
+  PAYMENT_PAGE_THEME_LABELS_BN,
+  PAYMENT_PAGE_THEMES,
   PRE_CLAIM_POLL_INTERVAL_MS,
   resolveClaimPollOutcome,
   resolveDisplayOrderId,
+  resolveEffectiveCheckoutTheme,
   resolveEnabledPaymentCategories,
   resolveHostedCheckoutEffectiveStep,
   resolveMerchantReturnTarget,
@@ -2174,5 +2180,85 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
     );
     assert.ok(hostedSrc.includes('redirectCountdown !== null && redirectCountdown > 0 && autoRedirectTarget'));
   });
+
+  it('Prompt 20: normalizes and resolves per-store payment page theme across all OS combinations', () => {
+    assert.deepEqual([...PAYMENT_PAGE_THEMES], ['system', 'dark', 'light']);
+    assert.equal(DEFAULT_PAYMENT_PAGE_THEME, 'system');
+    assert.equal(PAYMENT_PAGE_THEME_LABELS_BN.system, 'ডিফল্ট (সিস্টেম অনুযায়ী)');
+    assert.equal(PAYMENT_PAGE_THEME_LABELS_BN.dark, 'নাইট');
+    assert.equal(PAYMENT_PAGE_THEME_LABELS_BN.light, 'লাইট');
+
+    assert.equal(normalizePaymentPageTheme(undefined), 'system');
+    assert.equal(normalizePaymentPageTheme(null), 'system');
+    assert.equal(normalizePaymentPageTheme('invalid'), 'system');
+    assert.equal(normalizePaymentPageTheme('dark'), 'dark');
+    assert.equal(normalizePaymentPageTheme('light'), 'light');
+    assert.equal(normalizePaymentPageTheme('system'), 'system');
+
+    // System follows device live
+    assert.equal(resolveEffectiveCheckoutTheme('system', true), 'dark');
+    assert.equal(resolveEffectiveCheckoutTheme('system', false), 'light');
+    assert.equal(resolveEffectiveCheckoutTheme(undefined, true), 'dark');
+    assert.equal(resolveEffectiveCheckoutTheme(undefined, false), 'light');
+    // Merchant overrides ignore device theme
+    assert.equal(resolveEffectiveCheckoutTheme('dark', false), 'dark');
+    assert.equal(resolveEffectiveCheckoutTheme('dark', true), 'dark');
+    assert.equal(resolveEffectiveCheckoutTheme('light', true), 'light');
+    assert.equal(resolveEffectiveCheckoutTheme('light', false), 'light');
+
+    assert.equal(normalizeStoreThemeLookupName('  SendX   BD  '), 'sendx bd');
+    assert.equal(normalizeStoreThemeLookupName(''), '');
+
+    const defaultMapped = mapStore('s1', { name: 'Demo Store' });
+    assert.equal(defaultMapped.paymentPageTheme, 'system');
+    const darkMapped = mapStore('s2', { name: 'Demo Store', paymentPageTheme: 'dark' });
+    assert.equal(darkMapped.paymentPageTheme, 'dark');
+    const lightMapped = mapStore('s3', { name: 'Demo Store', paymentPageTheme: 'light' });
+    assert.equal(lightMapped.paymentPageTheme, 'light');
+  });
+
+  it('Prompt 20: enforces merchant-only theme UI, scoped pv-dark, no buyer toggle, and high contrast on all hosted screens', () => {
+    const storeSettingsSrc = readFileSync(
+      new URL('../components/StoreSettingsView.tsx', import.meta.url),
+      'utf8'
+    );
+    const previewSrc = readFileSync(
+      new URL('../components/PaymentPageSettingsView.tsx', import.meta.url),
+      'utf8'
+    );
+    const hostedSrc = readFileSync(
+      new URL('../components/HostedPaymentPage.tsx', import.meta.url),
+      'utf8'
+    );
+    const cssSrc = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
+    const htmlSrc = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+
+    // Merchant UI
+    assert.match(storeSettingsSrc, /পেমেন্ট পেজের থিম/);
+    assert.match(storeSettingsSrc, /PAYMENT_PAGE_THEME_LABELS_BN/);
+    assert.match(previewSrc, /paymentPageTheme:\s*normalizePaymentPageTheme\(selectedStore\.paymentPageTheme\)/);
+
+    // Scoped custom variant & no global merchant dark leak
+    assert.match(cssSrc, /@custom-variant pv-dark/);
+    assert.match(cssSrc, /\[data-checkout-theme="dark"\]/);
+    assert.match(cssSrc, /\[data-checkout-theme="light"\]/);
+    assert.match(htmlSrc, /data-pv-pay-initial-theme/);
+
+    // Hosted page uses pv-dark exclusively (zero raw dark: classes)
+    assert.equal((hostedSrc.match(/(?<![a-zA-Z0-9_-])dark:/g) || []).length, 0);
+    assert.ok((hostedSrc.match(/data-checkout-theme=\{effectiveTheme\}/g) || []).length >= 4);
+    assert.match(hostedSrc, /addEventListener\('change'/);
+
+    // No buyer theme toggle anywhere on HostedPaymentPage
+    assert.doesNotMatch(hostedSrc, /ThemeToggle|toggleTheme|থিম বদল|aria-label=".*থিম/);
+
+    // Every heading has explicit light+dark color class (fixes cancelled screen dark-on-dark defect)
+    assert.match(hostedSrc, /<h2 className="text-xl font-bold text-\[#102422\] pv-dark:text-\[#F1F7F6\]">পেমেন্ট বাতিল করা হয়েছে<\/h2>/);
+    assert.match(hostedSrc, /pv-dark:placeholder:text-\[#9BBDB7\]/);
+    assert.doesNotMatch(hostedSrc, /pv-dark:placeholder:text-\[#5B7A75\]/);
+    assert.doesNotMatch(hostedSrc, /pv-dark:text-\[#84A19D\]/);
+    assert.doesNotMatch(hostedSrc, /pv-dark:text-\[#8CA8A4\]/);
+  });
 });
+
 

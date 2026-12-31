@@ -344,6 +344,8 @@ export interface PayAccountDoc {
   createdAtMs: number;
 }
 
+export type PaymentPageTheme = 'system' | 'dark' | 'light';
+
 export interface PayStoreDoc {
   id: string;
   accountId: string; // Primary owner UID (exactly one primary owner)
@@ -367,6 +369,7 @@ export interface PayStoreDoc {
   sessionMinutes: number;
   cancelRedirectDelaySeconds?: number;
   successRedirectDelaySeconds?: number;
+  paymentPageTheme?: PaymentPageTheme;
   storeKeyHash: string;
   storeKeyLegacy?: boolean;
   storeKeyCreatedAtMs?: number | null;
@@ -670,6 +673,8 @@ export interface WorkerSessionStatusResponse {
   failUrl?: string | null;
   cancelRedirectDelaySeconds?: number;
   successRedirectDelaySeconds?: number;
+  paymentPageTheme?: PaymentPageTheme;
+  storeId?: string;
   enabledMethods?: WalletMethod[];
   paymentCategories?: StorePaymentCategories;
   bankDetails?: StoreBankDetails;
