@@ -400,6 +400,7 @@ export interface PayStoreDoc {
     createdAtMs: number;
   } | null;
   createdAtMs: number;
+  updatedAtMs?: number | null;
 }
 
 export interface PayActivityDoc {

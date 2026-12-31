@@ -537,6 +537,7 @@ export function mapStore(id: string, d: DocumentData): PayStoreDoc {
           }
         : null,
     createdAtMs: parseTimestampMs(d.createdAt) ?? Date.now(),
+    updatedAtMs: parseTimestampMs(d.updatedAt),
   };
 }
 

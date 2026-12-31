@@ -32,6 +32,7 @@ import {
   doc,
   documentId,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   onSnapshot,
@@ -227,6 +228,14 @@ import {
   writePersistedSelectedStoreId,
   type MerchantSection,
 } from './storeRouting';
+import {
+  applyStoreSettingsFreshOverlay,
+  applyStoreSettingsFreshOverlays,
+  clearAllStoreSettingsFreshOverlays,
+  clearStoreSettingsFreshOverlay,
+  pickNewerStoreDoc,
+  recordStoreSettingsFreshOverlay,
+} from './storeSettingsFreshness';
 import type { StoreSettingsTab } from './storeSettingsTabs';
 import {
   mapBrowserSession,
@@ -3178,11 +3187,15 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ownedBuckets.ownerEmail,
           ]) {
             for (const s of bucket) {
-              byId.set(s.id, s);
+              const existing = byId.get(s.id);
+              byId.set(s.id, existing ? pickNewerStoreDoc(existing, s) : s);
             }
           }
-          const merged = filterMerchantVisibleStores(
-            Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs)
+          const merged = applyStoreSettingsFreshOverlays(
+            filterMerchantVisibleStores(
+              Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs)
+            ),
+            { ownerScope: uid }
           );
           setOwnedStores(merged);
           if (haveAllBucketsSettled()) {
@@ -3330,10 +3343,13 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           query(collection(activeDb, 'payStores'), where('memberUids', 'array-contains', uid)),
           (snap) => {
             setSharedStores(
-              filterMerchantVisibleStores(
-                snap.docs
-                  .map((d) => mapStore(d.id, d.data()))
-                  .sort((a, b) => a.createdAtMs - b.createdAtMs)
+              applyStoreSettingsFreshOverlays(
+                filterMerchantVisibleStores(
+                  snap.docs
+                    .map((d) => mapStore(d.id, d.data()))
+                    .sort((a, b) => a.createdAtMs - b.createdAtMs)
+                ),
+                { ownerScope: uid }
               )
             );
             setSharedStoresLoaded(true);
@@ -3445,9 +3461,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const uAllStores = onSnapshot(
           collection(activeDb, 'payStores'),
           (snap) => {
-            const mapped = snap.docs
-              .map((d) => mapStore(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs);
+            const mapped = applyStoreSettingsFreshOverlays(
+              snap.docs
+                .map((d) => mapStore(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs),
+              { ownerScope: uid }
+            );
             if (!mapped.some((s) => s.id === PLATFORM_SUBSCRIPTION_STORE_ID)) {
               const legacyCandidate =
                 mapped.find((s) => s.id === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID) || null;
@@ -3789,9 +3808,12 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         onSnapshot(
           collection(activeDb, 'payStores'),
           (snap) => {
-            const mapped = snap.docs
-              .map((d) => mapStore(d.id, d.data()))
-              .sort((a, b) => b.createdAtMs - a.createdAtMs);
+            const mapped = applyStoreSettingsFreshOverlays(
+              snap.docs
+                .map((d) => mapStore(d.id, d.data()))
+                .sort((a, b) => b.createdAtMs - a.createdAtMs),
+              { ownerScope: activeAccountUidRef.current }
+            );
             if (!mapped.some((s) => s.id === PLATFORM_SUBSCRIPTION_STORE_ID)) {
               const legacyCandidate =
                 mapped.find((s) => s.id === LEGACY_MERCHANT_SUBSCRIPTION_STORE_ID) || null;
@@ -4203,6 +4225,33 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       cacheWorkerConfigLocally(platformConfig.workerBaseUrl, selectedStore.name);
     }
   }, [platformConfig.workerBaseUrl, selectedStore]);
+
+  // Server-authoritative store refresh on reload/switch so stale snapshots never stick
+  useEffect(() => {
+    if (isAutoTest || !storesLoaded || !fbUser?.uid || !selectedStoreId) return;
+    let cancelled = false;
+    const targetStoreId = selectedStoreId;
+    const ownerUid = fbUser.uid;
+    void (async () => {
+      try {
+        const snap = await getDocFromServer(doc(getDb(), 'payStores', targetStoreId));
+        if (cancelled || !snap.exists()) return;
+        const fresh = applyStoreSettingsFreshOverlay(mapStore(snap.id, snap.data()), {
+          ownerScope: ownerUid,
+        });
+        const mergeInto = (prev: PayStoreDoc[]) =>
+          prev.map((s) => (s.id === fresh.id ? pickNewerStoreDoc(s, fresh) : s));
+        setOwnedStores(mergeInto);
+        setSharedStores(mergeInto);
+        setAllStores(mergeInto);
+      } catch {
+        // Offline or permission-restricted; listeners and freshness overlay remain active.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAutoTest, storesLoaded, fbUser?.uid, selectedStoreId, getDb]);
 
 
 
@@ -5426,6 +5475,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // Non-fatal
       }
     }
+    clearAllStoreSettingsFreshOverlays();
     await signOut(targetAuth);
   }, [
     account?.id,
@@ -6560,6 +6610,28 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
           : s;
 
+      const commitFreshLocal = () => {
+        const entry = recordStoreSettingsFreshOverlay(
+          storeId,
+          {
+            paymentPageTheme,
+            cancelRedirectDelaySeconds,
+            successRedirectDelaySeconds,
+            sessionMinutes,
+            uniquePaisa: Boolean(input.uniquePaisa),
+          },
+          {
+            baselineUpdatedAtMs: target.updatedAtMs ?? null,
+            ownerScope: activeUser.uid,
+          }
+        );
+        const applyFresh = (s: PayStoreDoc): PayStoreDoc =>
+          s.id === storeId ? { ...applyLocal(s), updatedAtMs: entry.savedAtMs } : s;
+        setOwnedStores((prev) => prev.map(applyFresh));
+        setSharedStores((prev) => prev.map(applyFresh));
+        setAllStores((prev) => prev.map(applyFresh));
+      };
+
       if (isAutoTest) {
         setOwnedStores((prev) => prev.map(applyLocal));
         setSharedStores((prev) => prev.map(applyLocal));
@@ -6614,9 +6686,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             target.name,
             target.nameEn || ''
           );
-          setOwnedStores((prev) => prev.map(applyLocal));
-          setSharedStores((prev) => prev.map(applyLocal));
-          setAllStores((prev) => prev.map(applyLocal));
+          commitFreshLocal();
           return;
         }
         throw new Error(
@@ -6640,9 +6710,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           target.name,
           target.nameEn || ''
         );
-        setOwnedStores((prev) => prev.map(applyLocal));
-        setSharedStores((prev) => prev.map(applyLocal));
-        setAllStores((prev) => prev.map(applyLocal));
+        commitFreshLocal();
       } catch (err) {
         logStoreMutationDiagnostic({
           stage: 'firestore_initial',
@@ -6668,9 +6736,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               target.name,
               target.nameEn || ''
             );
-            setOwnedStores((prev) => prev.map(applyLocal));
-            setSharedStores((prev) => prev.map(applyLocal));
-            setAllStores((prev) => prev.map(applyLocal));
+            commitFreshLocal();
             return;
           } catch (retryErr) {
             finalErr = retryErr;
@@ -6701,9 +6767,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               target.name,
               target.nameEn || ''
             );
-            setOwnedStores((prev) => prev.map(applyLocal));
-            setSharedStores((prev) => prev.map(applyLocal));
-            setAllStores((prev) => prev.map(applyLocal));
+            commitFreshLocal();
             return;
           }
           if (workerRes.supported && !workerRes.ok) {
@@ -8246,6 +8310,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       const clearStoreLocalState = () => {
+        clearStoreSettingsFreshOverlay(storeId);
         setOwnedStores(remainingOwned);
         setSharedStores((prev) => prev.filter((s) => s.id !== storeId));
         setAllStores((prev) => prev.filter((s) => s.id !== storeId));
