@@ -4125,15 +4125,20 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   // Post-initialization guard: ONLY reacts if a previously selected store is deleted/removed
-  // or if all-stores overview shrinks to a single remaining store.
+  // or if all-stores overview shrinks to a single remaining store on a non-/stores/... URL.
   useEffect(() => {
     if (!storesLoaded || !isMerchantStoreSelectionContext) return;
+
+    const isExplicitAllStoresUrl =
+      typeof window !== 'undefined' &&
+      parseMerchantRouteUrl(window.location.pathname, window.location.search).kind ===
+        'all_stores_overview';
 
     if (selectedStoreId && !accessibleStores.some((s) => s.id === selectedStoreId)) {
       if (readPersistedSelectedStoreId(activeAccountUidForStore) === selectedStoreId) {
         clearPersistedSelectedStoreId(activeAccountUidForStore);
       }
-      if (accessibleStores.length >= 2) {
+      if (accessibleStores.length >= 2 || isExplicitAllStoresUrl) {
         selectAllStoresOverview({ replaceHistory: true });
       } else if (accessibleStores.length === 1) {
         setSelectedStoreId(accessibleStores[0].id, {
@@ -4148,7 +4153,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
-    if (isAllStoresOverview && accessibleStores.length === 1) {
+    if (isAllStoresOverview && accessibleStores.length === 1 && !isExplicitAllStoresUrl) {
       setSelectedStoreId(accessibleStores[0].id, {
         replaceHistory: true,
         skipStorageWrite: true,
@@ -4158,7 +4163,11 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     if (!selectedStoreId && !isAllStoresOverview && accessibleStores.length === 1) {
-      setSelectedStoreIdState(accessibleStores[0].id);
+      if (isExplicitAllStoresUrl) {
+        setIsAllStoresOverview(true);
+      } else {
+        setSelectedStoreIdState(accessibleStores[0].id);
+      }
     }
   }, [
     storesLoaded,

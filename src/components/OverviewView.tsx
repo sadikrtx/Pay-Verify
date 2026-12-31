@@ -75,7 +75,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   }, []);
 
   const isLoadingOverview = dataLoading || !storesLoaded;
-  const showingAllStores = isAllStoresOverview && accessibleStores.length > 1;
+  const showingAllStores = isAllStoresOverview;
   const ownerAccountId = account?.id ?? null;
 
   const combinedOverview = useMemo(

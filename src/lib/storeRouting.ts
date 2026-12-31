@@ -307,6 +307,19 @@ export function resolveInitialStoreSelection(input: {
   const { stores, parsedUrl, savedStoreId } = input;
   const trimmedSaved = savedStoreId?.trim() || null;
 
+  // (a) Explicit URL path: /stores/{section} ALWAYS stays in all-stores mode,
+  // even if the store list is transiently empty or has only 1 store during fresh-tab load.
+  // Never let localStorage or a partial snapshot collapse an explicit /stores/... URL to a single store.
+  if (parsedUrl.kind === 'all_stores_overview') {
+    return {
+      mode: 'all_stores',
+      selectedStoreId: null,
+      section: parsedUrl.section,
+      settingsTab: parsedUrl.settingsTab,
+      shouldClearSavedStorage: false,
+    };
+  }
+
   if (stores.length === 0) {
     return {
       mode: 'none',
@@ -317,7 +330,7 @@ export function resolveInitialStoreSelection(input: {
     };
   }
 
-  // (a) Explicit URL path: /store/{slug}/{section} or /stores/{section}
+  // (a) Explicit URL path: /store/{slug}/{section}
   if (parsedUrl.kind === 'store_route' && parsedUrl.storeSlug) {
     const matched = findStoreBySlug(parsedUrl.storeSlug, stores);
     if (matched) {
@@ -329,25 +342,6 @@ export function resolveInitialStoreSelection(input: {
         shouldClearSavedStorage: false,
       };
     }
-  }
-
-  if (parsedUrl.kind === 'all_stores_overview') {
-    if (stores.length >= 2) {
-      return {
-        mode: 'all_stores',
-        selectedStoreId: null,
-        section: parsedUrl.section,
-        settingsTab: parsedUrl.settingsTab,
-        shouldClearSavedStorage: false,
-      };
-    }
-    return {
-      mode: 'store',
-      selectedStoreId: stores[0].id,
-      section: parsedUrl.section,
-      settingsTab: parsedUrl.settingsTab,
-      shouldClearSavedStorage: false,
-    };
   }
 
   // (b) Saved localStorage selection (either ALL_STORES_SWITCHER_VALUE or a valid store id)

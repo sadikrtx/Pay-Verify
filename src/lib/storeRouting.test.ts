@@ -546,3 +546,99 @@ test('Scenario 9: Regression guards for multi-bucket load waiting, All-Stores na
   );
 });
 
+test('Scenario 10: Fresh-tab direct entry to /stores/overview, /stores/sessions, and /stores/sms-log NEVER redirects to a single store (even with 0 or 1 store loaded or stale localStorage)', () => {
+  const XONA_TEST_STORE = {
+    id: 'store_xona_test_1',
+    name: 'Xona Test',
+    nameEn: 'Xona Test',
+  };
+  const allStores = [PAYVERIFY_SUB_STORE, SENDX_STORE, XONA_TEST_STORE];
+
+  const directRoutes: Array<[string, 'overview' | 'sessions' | 'sms']> = [
+    ['/stores/overview', 'overview'],
+    ['/stores/sessions', 'sessions'],
+    ['/stores/sms-log', 'sms'],
+  ];
+
+  // Test across 0 stores, 1 store (PayVerify Subscription arriving first), and full store list,
+  // and across null / __all__ / single-store / stale deleted-store savedStoreId values.
+  const storeSnapshots = [[], [PAYVERIFY_SUB_STORE], allStores];
+  const savedValues: Array<string | null> = [
+    null,
+    ALL_STORES_SWITCHER_VALUE,
+    PAYVERIFY_SUB_STORE.id,
+    SENDX_STORE.id,
+    'store_deleted_legacy',
+  ];
+
+  for (const [urlPath, expectedSection] of directRoutes) {
+    assert.equal(resolveRouteFromPath(urlPath), 'merchant_store');
+    const parsedUrl = parseMerchantRouteUrl(urlPath, '');
+    assert.equal(parsedUrl.kind, 'all_stores_overview');
+    assert.equal(parsedUrl.section, expectedSection);
+
+    for (const snapshot of storeSnapshots) {
+      for (const savedStoreId of savedValues) {
+        const resolved = resolveInitialStoreSelection({
+          stores: snapshot,
+          parsedUrl,
+          savedStoreId,
+        });
+        assert.equal(resolved.mode, 'all_stores');
+        assert.equal(resolved.selectedStoreId, null);
+        assert.equal(resolved.section, expectedSection);
+        assert.equal(resolved.shouldClearSavedStorage, false);
+      }
+    }
+  }
+
+  // Explicit single-store direct links still override __all__ and PayVerify Subscription
+  for (const [urlPath, expectedStoreId, expectedSection] of [
+    ['/store/sendx-bd/overview', SENDX_STORE.id, 'overview'],
+    ['/store/xona-test/sms-log', XONA_TEST_STORE.id, 'sms'],
+  ] as const) {
+    const resolved = resolveInitialStoreSelection({
+      stores: allStores,
+      parsedUrl: parseMerchantRouteUrl(urlPath, ''),
+      savedStoreId: ALL_STORES_SWITCHER_VALUE,
+    });
+    assert.equal(resolved.mode, 'store');
+    assert.equal(resolved.selectedStoreId, expectedStoreId);
+    assert.equal(resolved.section, expectedSection);
+    assert.equal(resolved.shouldClearSavedStorage, false);
+  }
+
+  // Bare root "/" still uses localStorage (including collapsing __all__ when only 1 store exists)
+  const rootSingleWithAllSaved = resolveInitialStoreSelection({
+    stores: [PAYVERIFY_SUB_STORE],
+    parsedUrl: parseMerchantRouteUrl('/', ''),
+    savedStoreId: ALL_STORES_SWITCHER_VALUE,
+  });
+  assert.equal(rootSingleWithAllSaved.mode, 'store');
+  assert.equal(rootSingleWithAllSaved.selectedStoreId, PAYVERIFY_SUB_STORE.id);
+
+  // Source guards: post-init guard, OverviewView, and popstate must never collapse explicit /stores/... routes
+  const storeSource = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/store.tsx'), 'utf8');
+  assert.ok(
+    storeSource.includes('isExplicitAllStoresUrl'),
+    'Expected store.tsx post-init guard to protect explicit /stores/... URLs from collapsing to accessibleStores[0]'
+  );
+
+  const overviewSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/OverviewView.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    overviewSource.includes('const showingAllStores = isAllStoresOverview;'),
+    'Expected OverviewView to honor isAllStoresOverview directly without requiring accessibleStores.length > 1'
+  );
+
+  const shellSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/MerchantPortalShell.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    !shellSource.includes("parsed.kind === 'all_stores_overview' && accessibleStores.length > 1"),
+    'MerchantPortalShell popstate must not drop explicit /stores/... routes when accessibleStores.length <= 1'
+  );
+});

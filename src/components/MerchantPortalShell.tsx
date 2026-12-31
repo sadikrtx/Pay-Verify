@@ -187,7 +187,7 @@ export const MerchantPortalShell: React.FC<MerchantPortalShellProps> = ({
     const onPopState = () => {
       const parsed = parseMerchantRouteUrl(window.location.pathname, window.location.search);
       const nextTab = ALL_MERCHANT_TABS.includes(parsed.section) ? parsed.section : 'overview';
-      if (parsed.kind === 'all_stores_overview' && accessibleStores.length > 1) {
+      if (parsed.kind === 'all_stores_overview') {
         selectAllStoresOverview({
           section: nextTab,
           settingsTab: parsed.settingsTab,
