@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { usePayVerify } from '../lib/store';
 import {
+  normalizePaymentPageTheme,
   normalizeStoreBanglaQr,
   normalizeStoreBankDetails,
   normalizeStorePaymentCategories,
@@ -156,6 +157,7 @@ export const SuperAdminPlatformStoreTab: React.FC = () => {
         name: nameInput,
         uniquePaisa,
         sessionMinutes,
+        paymentPageTheme: normalizePaymentPageTheme(subStore.paymentPageTheme),
         logoUrl,
         accentColor,
       });

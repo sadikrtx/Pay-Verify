@@ -6582,6 +6582,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionMinutes,
         cancelRedirectDelaySeconds,
         successRedirectDelaySeconds,
+        paymentPageTheme,
         logoUrl,
         logoDataUrl,
         websiteUrl,
@@ -6605,6 +6606,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           workerPayload
         );
         if (workerRes.supported && workerRes.ok) {
+          void syncPublicStoreThemeMirror(
+            storeId,
+            paymentPageTheme,
+            name,
+            nameEn,
+            target.name,
+            target.nameEn || ''
+          );
           setOwnedStores((prev) => prev.map(applyLocal));
           setSharedStores((prev) => prev.map(applyLocal));
           setAllStores((prev) => prev.map(applyLocal));
@@ -6651,6 +6660,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               ...patch,
               updatedAt: serverTimestamp(),
             });
+            void syncPublicStoreThemeMirror(
+              storeId,
+              paymentPageTheme,
+              name,
+              nameEn,
+              target.name,
+              target.nameEn || ''
+            );
             setOwnedStores((prev) => prev.map(applyLocal));
             setSharedStores((prev) => prev.map(applyLocal));
             setAllStores((prev) => prev.map(applyLocal));
@@ -6676,6 +6693,14 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             workerPayload
           );
           if (workerRes.supported && workerRes.ok) {
+            void syncPublicStoreThemeMirror(
+              storeId,
+              paymentPageTheme,
+              name,
+              nameEn,
+              target.name,
+              target.nameEn || ''
+            );
             setOwnedStores((prev) => prev.map(applyLocal));
             setSharedStores((prev) => prev.map(applyLocal));
             setAllStores((prev) => prev.map(applyLocal));
@@ -6711,6 +6736,7 @@ export const PayVerifyProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       getDb,
       logStoreMutationDiagnostic,
       attemptStoreOwnerSelfRepair,
+      syncPublicStoreThemeMirror,
       reportFirestoreError,
     ]
   );

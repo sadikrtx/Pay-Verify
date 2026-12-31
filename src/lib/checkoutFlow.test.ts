@@ -2259,6 +2259,49 @@ describe('Cancel status, successUrl/failUrl persistence, and method QR acceptanc
     assert.doesNotMatch(hostedSrc, /pv-dark:text-\[#84A19D\]/);
     assert.doesNotMatch(hostedSrc, /pv-dark:text-\[#8CA8A4\]/);
   });
+
+  it('Prompt 20b: sends paymentPageTheme in workerPayload and mirrors public theme doc on every saveStoreSettings success path', () => {
+    const storeSrc = readFileSync(new URL('./store.tsx', import.meta.url), 'utf8');
+    const storeSettingsSrc = readFileSync(
+      new URL('../components/StoreSettingsView.tsx', import.meta.url),
+      'utf8'
+    );
+    const platformTabSrc = readFileSync(
+      new URL('../components/SuperAdminPlatformStoreTab.tsx', import.meta.url),
+      'utf8'
+    );
+
+    const startIdx = storeSrc.indexOf('const saveStoreSettings =');
+    const endIdx = storeSrc.indexOf('const saveStoreWebhook =');
+    assert.ok(startIdx > -1 && endIdx > startIdx);
+    const section = storeSrc.slice(startIdx, endIdx);
+
+    // workerPayload sent to saveStoreViaWorker(..., 'settings', ...) must include paymentPageTheme
+    const wpMatch = section.match(/const workerPayload: Record<string, unknown> = \{[\s\S]*?\};/);
+    assert.ok(wpMatch, 'Expected workerPayload in saveStoreSettings');
+    assert.match(wpMatch[0], /\bpaymentPageTheme\b/);
+
+    // syncPublicStoreThemeMirror must run on all 4 success branches:
+    // 1) webhook-secret Worker save, 2) direct Firestore save, 3) retry Firestore save, 4) normal Worker fallback save
+    const mirrorCalls = (section.match(/syncPublicStoreThemeMirror\(/g) || []).length;
+    assert.equal(mirrorCalls, 4, `Expected 4 syncPublicStoreThemeMirror calls in saveStoreSettings, got ${mirrorCalls}`);
+
+    // All saveStoreSettings call sites explicitly pass paymentPageTheme
+    const settingsSaveBlocks = storeSettingsSrc.match(/await saveStoreSettings\([\s\S]*?\n\s*\}\);/g) || [];
+    assert.equal(settingsSaveBlocks.length, 3);
+    for (const block of settingsSaveBlocks) {
+      assert.match(block, /\bpaymentPageTheme\b/);
+    }
+    assert.match(platformTabSrc, /paymentPageTheme:\s*normalizePaymentPageTheme\(subStore\.paymentPageTheme\)/);
+
+    // Failed saves throw and never call applyLocal inside catch/error branches
+    assert.match(section, /throw new Error\(workerRes\.error \|\| 'সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।'\);/);
+    assert.match(section, /reportFirestoreError\(finalErr, OperationType\.UPDATE, `payStores\/\$\{storeId\}`\);/);
+
+    // syncPublicStoreThemeMirror must be listed in useCallback dependencies
+    assert.match(section, /attemptStoreOwnerSelfRepair,\s*syncPublicStoreThemeMirror,\s*reportFirestoreError/);
+  });
 });
+
 
 
